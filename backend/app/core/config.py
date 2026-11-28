@@ -1,0 +1,109 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    """Centralized, validated application configuration."""
+
+    model_config = SettingsConfigDict(
+        env_file=".env",
+        env_file_encoding="utf-8",
+        case_sensitive=False,
+        extra="ignore",
+        validate_default=True,
+    )
+
+    # Application
+    app_name: str = "ForgeStruct"
+    app_env: Literal["development", "testing", "staging", "production"] = "development"
+    app_debug: bool = False
+    app_log_level: Literal["DEBUG", "INFO", "WARNING", "ERROR", "CRITICAL"] = "INFO"
+
+    # API
+    api_host: str = "127.0.0.1"
+    api_port: int = Field(default=8000, ge=1, le=65535)
+
+    # PostgreSQL
+    postgres_db: str = "forgestruct"
+    postgres_user: str = "forgestruct"
+    postgres_password: SecretStr
+    database_url: SecretStr
+
+    # Redis
+    redis_url: SecretStr
+
+    # Background processing
+    celery_broker_url: SecretStr
+    celery_result_backend: SecretStr
+
+    # Storage
+    storage_backend: Literal["local", "s3"] = "local"
+    storage_local_path: str = "./data/storage"
+
+    # AI providers
+    ai_provider: Literal["none", "openai", "anthropic", "local"] = "none"
+    openai_api_key: SecretStr | None = None
+    anthropic_api_key: SecretStr | None = None
+
+    # Security
+    secret_key: SecretStr
+
+    @field_validator("app_name")
+    @classmethod
+    def validate_app_name(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("APP_NAME cannot be empty.")
+        return value
+
+    @field_validator("storage_local_path")
+    @classmethod
+    def validate_storage_path(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("STORAGE_LOCAL_PATH cannot be empty.")
+        return value
+
+    @model_validator(mode="after")
+    def validate_security_configuration(self) -> "Settings":
+        """Reject known placeholder secrets and unsafe configuration."""
+
+        secret_values = {
+            "POSTGRES_PASSWORD": self.postgres_password.get_secret_value(),
+            "SECRET_KEY": self.secret_key.get_secret_value(),
+        }
+
+        for name, value in secret_values.items():
+            if not value.strip() or value.startswith("CHANGE_ME"):
+                raise ValueError(f"{name} must contain a real secret value.")
+
+        if self.app_env == "production":
+            if self.app_debug:
+                raise ValueError("APP_DEBUG must be disabled in production.")
+
+            if len(self.secret_key.get_secret_value()) < 32:
+                raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
+
+        if self.ai_provider == "openai":
+            if self.openai_api_key is None:
+                raise ValueError("OPENAI_API_KEY is required when AI_PROVIDER=openai.")
+            if not self.openai_api_key.get_secret_value().strip():
+                raise ValueError("OPENAI_API_KEY cannot be empty.")
+
+        if self.ai_provider == "anthropic":
+            if self.anthropic_api_key is None:
+                raise ValueError("ANTHROPIC_API_KEY is required when AI_PROVIDER=anthropic.")
+            if not self.anthropic_api_key.get_secret_value().strip():
+                raise ValueError("ANTHROPIC_API_KEY cannot be empty.")
+
+        return self
+
+
+@lru_cache(maxsize=1)
+def get_settings() -> Settings:
+    """Return the cached application settings instance."""
+
+    return Settings()

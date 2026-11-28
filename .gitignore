@@ -1,0 +1,90 @@
+
+# Python
+__pycache__/
+*.py[cod]
+*.pyd
+*.so
+*.egg-info/
+.eggs/
+wheels/
+dist/
+build/
+site/
+.pytest_cache/
+.mypy_cache/
+.pyright/
+.ruff_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+
+# Python tooling
+.python-version.local
+
+# Environment and secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+secrets/
+credentials/
+
+# IDEs
+.idea/
+.vscode/
+*.swp
+*.swo
+
+# Operating systems
+.DS_Store
+Thumbs.db
+Desktop.ini
+
+# Logs
+*.log
+logs/
+
+# Temporary files
+*.tmp
+*.temp
+*.bak
+
+# Test artifacts
+test-results/
+playwright-report/
+coverage/
+
+# Node.js
+node_modules/
+.npm/
+.pnpm-store/
+.parcel-cache/
+.next/
+out/
+
+# Frontend builds
+apps/web/dist/
+apps/web/build/
+apps/desktop/dist/
+apps/desktop/src-tauri/target/
+
+# Docker
+.docker/
+
+# Application data
+data/
+storage/
+uploads/
+artifacts/
+
+# Generated documentation
+docs/generated/

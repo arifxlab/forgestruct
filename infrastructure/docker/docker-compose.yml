@@ -1,0 +1,80 @@
+name: forgestruct
+
+services:
+  postgres:
+    image: postgres:17
+    container_name: forgestruct-postgres
+    restart: unless-stopped
+
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:-forgestruct}
+      POSTGRES_USER: ${POSTGRES_USER:-forgestruct}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?POSTGRES_PASSWORD must be configured}
+
+    ports:
+      - "127.0.0.1:5432:5432"
+
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+
+    healthcheck:
+      test:
+        - CMD-SHELL
+        - pg_isready -U "$$POSTGRES_USER" -d "$$POSTGRES_DB"
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+    networks:
+      - forgestruct-internal
+
+    security_opt:
+      - no-new-privileges:true
+
+  redis:
+    image: redis:8-alpine
+    container_name: forgestruct-redis
+    restart: unless-stopped
+
+    command:
+      - redis-server
+      - --appendonly
+      - "yes"
+      - --save
+      - "60"
+      - "1000"
+
+    ports:
+      - "127.0.0.1:6379:6379"
+
+    volumes:
+      - redis_data:/data
+
+    healthcheck:
+      test:
+        - CMD
+        - redis-cli
+        - ping
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 5s
+
+    networks:
+      - forgestruct-internal
+
+    security_opt:
+      - no-new-privileges:true
+
+volumes:
+  postgres_data:
+    name: forgestruct-postgres-data
+
+  redis_data:
+    name: forgestruct-redis-data
+
+networks:
+  forgestruct-internal:
+    name: forgestruct-internal
+    driver: bridge
