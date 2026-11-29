@@ -3,6 +3,7 @@ from contextvars import ContextVar
 from time import perf_counter
 from uuid import UUID, uuid4
 
+from backend.app.core.error_responses import build_error_response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _request_id_context: ContextVar[str | None] = ContextVar(
@@ -78,31 +79,26 @@ class RequestContextMiddleware:
 
         try:
             await self.app(scope, receive, send_with_request_id)
+
         except Exception as exc:
             exception_type = type(exc).__name__
 
             if response_started:
                 raise
 
-            body = b"Internal Server Error"
+            error_response = build_error_response(
+                status_code=500,
+                code="internal_server_error",
+                message="An unexpected error occurred.",
+                request_id=request_id,
+            )
 
-            await send_with_request_id(
-                {
-                    "type": "http.response.start",
-                    "status": 500,
-                    "headers": [
-                        (b"content-type", b"text/plain; charset=utf-8"),
-                        (b"content-length", str(len(body)).encode("ascii")),
-                    ],
-                }
+            await error_response(
+                scope,
+                receive,
+                send_with_request_id,
             )
-            await send(
-                {
-                    "type": "http.response.body",
-                    "body": body,
-                    "more_body": False,
-                }
-            )
+
         finally:
             duration_ms = round((perf_counter() - started_at) * 1000, 2)
 

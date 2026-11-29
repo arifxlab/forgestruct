@@ -1,0 +1,100 @@
+import logging
+from http import HTTPStatus
+
+from backend.app.core.error_responses import build_error_response
+from backend.app.core.request_context import get_request_id
+from backend.app.schemas.errors import ErrorDetail
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.responses import JSONResponse
+
+logger = logging.getLogger("forgestruct.exceptions")
+
+
+def _safe_http_error_message(status_code: int) -> str:
+    """Return a safe standard message for an HTTP status code."""
+
+    try:
+        return HTTPStatus(status_code).phrase
+    except ValueError:
+        return "The request could not be completed."
+
+
+def register_exception_handlers(app: FastAPI) -> None:
+    """Register centralized handlers for expected and unexpected API errors."""
+
+    @app.exception_handler(StarletteHTTPException)
+    async def handle_http_exception(
+        request: Request,
+        exc: StarletteHTTPException,
+    ) -> JSONResponse:
+        code_by_status = {
+            400: "bad_request",
+            401: "unauthorized",
+            403: "forbidden",
+            404: "resource_not_found",
+            405: "method_not_allowed",
+            409: "conflict",
+            413: "payload_too_large",
+            415: "unsupported_media_type",
+            422: "unprocessable_entity",
+            429: "rate_limit_exceeded",
+        }
+
+        return build_error_response(
+            status_code=exc.status_code,
+            code=code_by_status.get(exc.status_code, "http_error"),
+            message=_safe_http_error_message(exc.status_code),
+            request_id=get_request_id(),
+        )
+
+    @app.exception_handler(RequestValidationError)
+    async def handle_validation_exception(
+        request: Request,
+        exc: RequestValidationError,
+    ) -> JSONResponse:
+        details: list[ErrorDetail] = []
+
+        for error in exc.errors():
+            location = error.get("loc", ())
+            field = ".".join(str(part) for part in location)
+
+            details.append(
+                ErrorDetail(
+                    field=field or "request",
+                    message="The supplied value is invalid.",
+                )
+            )
+
+        return build_error_response(
+            status_code=422,
+            code="validation_error",
+            message="The submitted request contains invalid data.",
+            request_id=get_request_id(),
+            details=details,
+        )
+
+    @app.exception_handler(Exception)
+    async def handle_unexpected_exception(
+        request: Request,
+        exc: Exception,
+    ) -> JSONResponse:
+        request_id = get_request_id()
+
+        logger.error(
+            "Unhandled application exception",
+            extra={
+                "request_id": request_id,
+                "method": request.method,
+                "path": request.url.path,
+                "exception_type": type(exc).__name__,
+            },
+        )
+
+        return build_error_response(
+            status_code=500,
+            code="internal_server_error",
+            message="An unexpected error occurred.",
+            request_id=request_id,
+        )
