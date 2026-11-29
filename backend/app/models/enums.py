@@ -1,0 +1,41 @@
+from enum import StrEnum
+
+from sqlalchemy import Enum as SQLAlchemyEnum
+
+
+class ProjectStatus(StrEnum):
+    ACTIVE = "active"
+    ARCHIVED = "archived"
+
+
+class IngestionSourceType(StrEnum):
+    SINGLE_FILE = "single_file"
+    MULTIPLE_FILES = "multiple_files"
+    DIRECTORY = "directory"
+
+
+class IngestionStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+
+
+class FileAssetStatus(StrEnum):
+    REGISTERED = "registered"
+    AVAILABLE = "available"
+    FAILED = "failed"
+    DELETED = "deleted"
+
+
+def database_enum(enum_class: type[StrEnum], name: str) -> SQLAlchemyEnum:
+    """Create a portable SQLAlchemy enum backed by a database CHECK constraint."""
+
+    return SQLAlchemyEnum(
+        enum_class,
+        name=name,
+        native_enum=False,
+        create_constraint=True,
+        validate_strings=True,
+        values_callable=lambda members: [member.value for member in members],
+    )

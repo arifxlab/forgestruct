@@ -1,0 +1,123 @@
+from __future__ import annotations
+
+from uuid import UUID
+
+from backend.app.db.base import Base
+from backend.app.models.enums import FileAssetStatus, database_enum
+from backend.app.models.ingestion_batch import IngestionBatch
+from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.project import Project
+from sqlalchemy import (
+    BigInteger,
+    CheckConstraint,
+    ForeignKey,
+    ForeignKeyConstraint,
+    Index,
+    String,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
+
+
+class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A logical file registered within a ForgeStruct project."""
+
+    __tablename__ = "file_assets"
+
+    __table_args__ = (
+        CheckConstraint(
+            "length(trim(original_filename)) > 0",
+            name="original_filename_not_blank",
+        ),
+        CheckConstraint(
+            "size_bytes >= 0",
+            name="size_bytes_non_negative",
+        ),
+        CheckConstraint(
+            "length(sha256) = 64",
+            name="sha256_length_valid",
+        ),
+        CheckConstraint(
+            "length(trim(storage_key)) > 0",
+            name="storage_key_not_blank",
+        ),
+        UniqueConstraint(
+            "storage_backend",
+            "storage_key",
+            name="uq_file_assets_storage_location",
+        ),
+        ForeignKeyConstraint(
+            ["project_id", "ingestion_batch_id"],
+            ["ingestion_batches.project_id", "ingestion_batches.id"],
+            name="fk_file_assets_batch_project_consistency",
+            ondelete="RESTRICT",
+        ),
+        Index("ix_file_assets_sha256", "sha256"),
+    )
+
+    project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=False,
+        index=True,
+    )
+
+    ingestion_batch_id: Mapped[UUID | None] = mapped_column(
+        nullable=True,
+        index=True,
+    )
+
+    original_filename: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+    )
+
+    original_extension: Mapped[str | None] = mapped_column(
+        String(32),
+        nullable=True,
+    )
+
+    declared_media_type: Mapped[str | None] = mapped_column(
+        String(150),
+        nullable=True,
+    )
+
+    size_bytes: Mapped[int] = mapped_column(
+        BigInteger,
+        nullable=False,
+    )
+
+    sha256: Mapped[str] = mapped_column(
+        String(64),
+        nullable=False,
+    )
+
+    storage_backend: Mapped[str] = mapped_column(
+        String(30),
+        nullable=False,
+        default="local",
+        server_default="local",
+    )
+
+    storage_key: Mapped[str] = mapped_column(
+        String(1024),
+        nullable=False,
+    )
+
+    status: Mapped[FileAssetStatus] = mapped_column(
+        database_enum(FileAssetStatus, "file_asset_status"),
+        nullable=False,
+        default=FileAssetStatus.REGISTERED,
+        server_default=FileAssetStatus.REGISTERED.value,
+    )
+
+    project: Mapped[Project] = relationship(
+        "Project",
+        back_populates="file_assets",
+    )
+
+    ingestion_batch: Mapped[IngestionBatch | None] = relationship(
+        "IngestionBatch",
+        back_populates="file_assets",
+        primaryjoin=lambda: IngestionBatch.id == foreign(FileAsset.ingestion_batch_id),
+        overlaps="file_assets,project",
+    )

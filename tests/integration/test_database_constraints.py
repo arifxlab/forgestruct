@@ -1,0 +1,348 @@
+from datetime import UTC, datetime
+from uuid import uuid4
+
+import pytest
+from backend.app.models.enums import (
+    FileAssetStatus,
+    IngestionSourceType,
+    IngestionStatus,
+    ProjectStatus,
+)
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.ingestion_batch import IngestionBatch
+from backend.app.models.project import Project
+from backend.app.models.workspace import Workspace
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@pytest.fixture
+def workspace() -> Workspace:
+    return Workspace(name="Integrity Test Workspace")
+
+
+@pytest.fixture
+def project(workspace: Workspace) -> Project:
+    return Project(
+        workspace=workspace,
+        name="Integrity Test Project",
+    )
+
+
+async def persist(
+    session: AsyncSession,
+    *objects: object,
+) -> None:
+    session.add_all(objects)
+    await session.flush()
+
+
+async def create_project_pair(
+    session: AsyncSession,
+) -> tuple[Project, Project]:
+    workspace = Workspace(name="Ownership Test Workspace")
+    first_project = Project(
+        workspace=workspace,
+        name="Project Alpha",
+    )
+    second_project = Project(
+        workspace=workspace,
+        name="Project Beta",
+    )
+
+    await persist(session, workspace, first_project, second_project)
+
+    return first_project, second_project
+
+
+def make_batch(project: Project) -> IngestionBatch:
+    return IngestionBatch(
+        project=project,
+        source_type=IngestionSourceType.SINGLE_FILE,
+    )
+
+
+def make_file_asset(
+    project: Project,
+    *,
+    batch: IngestionBatch | None = None,
+    filename: str = "document.pdf",
+    size_bytes: int = 1024,
+    sha256: str = "a" * 64,
+    storage_key: str | None = None,
+) -> FileAsset:
+    return FileAsset(
+        project=project,
+        ingestion_batch=batch,
+        original_filename=filename,
+        original_extension=".pdf",
+        declared_media_type="application/pdf",
+        size_bytes=size_bytes,
+        sha256=sha256,
+        storage_backend="local",
+        storage_key=storage_key or f"test/{uuid4()}.pdf",
+        status=FileAssetStatus.REGISTERED,
+    )
+
+
+@pytest.mark.asyncio
+async def test_workspace_and_project_can_be_persisted(
+    db_session: AsyncSession,
+    project: Project,
+) -> None:
+    await persist(db_session, project)
+
+    assert project.id is not None
+    assert project.workspace.id is not None
+    assert project.status == ProjectStatus.ACTIVE
+
+
+@pytest.mark.asyncio
+async def test_file_asset_can_exist_without_ingestion_batch(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Standalone Workspace")
+    project = Project(workspace=workspace, name="Standalone Project")
+    asset = make_file_asset(project)
+
+    await persist(db_session, asset)
+
+    assert asset.id is not None
+    assert asset.ingestion_batch_id is None
+
+
+@pytest.mark.asyncio
+async def test_file_asset_accepts_batch_from_same_project(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Valid Batch Workspace")
+    project = Project(workspace=workspace, name="Valid Batch Project")
+    batch = make_batch(project)
+    asset = make_file_asset(project, batch=batch)
+
+    await persist(db_session, asset)
+
+    assert asset.id is not None
+    assert asset.ingestion_batch_id == batch.id
+
+
+@pytest.mark.asyncio
+async def test_file_asset_rejects_batch_from_another_project(
+    db_session: AsyncSession,
+) -> None:
+    first_project, second_project = await create_project_pair(db_session)
+    batch = make_batch(first_project)
+
+    await persist(db_session, batch)
+
+    asset = make_file_asset(second_project, batch=batch)
+
+    db_session.add(asset)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_file_asset_rejects_negative_size(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Negative Size Workspace")
+    project = Project(workspace=workspace, name="Negative Size Project")
+    asset = make_file_asset(project, size_bytes=-1)
+
+    db_session.add(asset)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_file_asset_rejects_invalid_sha256_length(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Invalid Hash Workspace")
+    project = Project(workspace=workspace, name="Invalid Hash Project")
+    asset = make_file_asset(project, sha256="invalid")
+
+    db_session.add(asset)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_file_asset_rejects_blank_filename(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Blank Filename Workspace")
+    project = Project(workspace=workspace, name="Blank Filename Project")
+    asset = make_file_asset(project, filename="   ")
+
+    db_session.add(asset)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_file_asset_rejects_duplicate_storage_location(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Storage Workspace")
+    project = Project(workspace=workspace, name="Storage Project")
+
+    await persist(db_session, workspace, project)
+
+    first_asset = make_file_asset(
+        project,
+        storage_key="same/object.pdf",
+    )
+    db_session.add(first_asset)
+    await db_session.flush()
+
+    second_asset = make_file_asset(
+        project,
+        storage_key="same/object.pdf",
+    )
+    db_session.add(second_asset)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_project_rejects_archived_status_without_timestamp(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Archive Workspace")
+    project = Project(
+        workspace=workspace,
+        name="Invalid Archive Project",
+        status=ProjectStatus.ARCHIVED,
+        archived_at=None,
+    )
+
+    db_session.add(project)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_project_accepts_archived_status_with_timestamp(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Valid Archive Workspace")
+    project = Project(
+        workspace=workspace,
+        name="Valid Archive Project",
+        status=ProjectStatus.ARCHIVED,
+        archived_at=datetime.now(UTC),
+    )
+
+    await persist(db_session, project)
+
+    assert project.archived_at is not None
+
+
+@pytest.mark.asyncio
+async def test_ingestion_batch_rejects_completed_without_timestamp(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Invalid Completion Workspace")
+    project = Project(workspace=workspace, name="Invalid Completion Project")
+    batch = IngestionBatch(
+        project=project,
+        source_type=IngestionSourceType.SINGLE_FILE,
+        status=IngestionStatus.COMPLETED,
+        completed_at=None,
+    )
+
+    db_session.add(batch)
+
+    with pytest.raises(IntegrityError):
+        await db_session.flush()
+
+    await db_session.rollback()
+
+
+@pytest.mark.asyncio
+async def test_ingestion_batch_accepts_completed_with_timestamp(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Valid Completion Workspace")
+    project = Project(workspace=workspace, name="Valid Completion Project")
+    batch = IngestionBatch(
+        project=project,
+        source_type=IngestionSourceType.SINGLE_FILE,
+        status=IngestionStatus.COMPLETED,
+        completed_at=datetime.now(UTC),
+    )
+
+    await persist(db_session, batch)
+
+    assert batch.completed_at is not None
+
+
+@pytest.mark.asyncio
+async def test_database_rejects_invalid_file_asset_status(
+    db_session: AsyncSession,
+) -> None:
+    workspace = Workspace(name="Invalid Enum Workspace")
+    project = Project(workspace=workspace, name="Invalid Enum Project")
+
+    await persist(db_session, project)
+
+    with pytest.raises(IntegrityError):
+        await db_session.execute(
+            text(
+                """
+                INSERT INTO file_assets (
+                    id,
+                    project_id,
+                    original_filename,
+                    size_bytes,
+                    sha256,
+                    storage_backend,
+                    storage_key,
+                    status,
+                    created_at,
+                    updated_at
+                )
+                VALUES (
+                    :id,
+                    :project_id,
+                    'invalid.pdf',
+                    100,
+                    :sha256,
+                    'local',
+                    :storage_key,
+                    'bogus',
+                    NOW(),
+                    NOW()
+                )
+                """
+            ),
+            {
+                "id": uuid4(),
+                "project_id": project.id,
+                "sha256": "b" * 64,
+                "storage_key": f"test/{uuid4()}.pdf",
+            },
+        )
+
+    await db_session.rollback()
