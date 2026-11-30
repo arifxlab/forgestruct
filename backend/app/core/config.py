@@ -42,6 +42,7 @@ class Settings(BaseSettings):
     # Storage
     storage_backend: Literal["local", "s3"] = "local"
     storage_local_path: str = "./data/storage"
+    max_upload_size_bytes: int = Field(default=104857600, gt=0)
 
     # AI providers
     ai_provider: Literal["none", "openai", "anthropic", "local"] = "none"

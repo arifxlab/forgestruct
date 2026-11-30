@@ -3,7 +3,8 @@ from redis.asyncio import Redis, from_url
 
 settings = get_settings()
 
-redis_client: Redis = from_url(
+# redis-py's URL factory is currently exposed as untyped to Mypy.
+redis_client: Redis = from_url(  # type: ignore[no-untyped-call]
     settings.redis_url.get_secret_value(),
     encoding="utf-8",
     decode_responses=True,

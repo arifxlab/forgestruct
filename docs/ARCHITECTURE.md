@@ -518,28 +518,87 @@ The database remains authoritative for durable job state.
 
 ## 10. Storage Architecture
 
-Storage must be accessed through a defined abstraction.
+File storage is accessed through a defined abstraction so application services
+remain independent of the underlying storage provider.
 
-Initial implementation:
+### 10.1 Storage Interface
 
-- Local filesystem storage.
+The `StorageBackend` structural protocol defines the storage operations:
 
-Future implementations may include:
+- `store(source, storage_key)` — persist a file under an application-generated key.
+- `delete(storage_key)` — remove a stored object.
+- `exists(storage_key)` — check whether an object exists.
 
-- S3-compatible object storage.
-- Other cloud object storage providers.
+Application services should depend on this protocol rather than concrete
+storage implementations.
 
-Storage responsibilities include:
+### 10.2 Local Storage Implementation
 
-- Controlled file creation.
-- Resource isolation.
-- Metadata association.
-- Integrity checks.
-- Artifact management.
-- Access control.
-- Cleanup policies.
+`LocalStorageBackend` provides the initial filesystem implementation.
 
-Storage keys should not be directly controlled by untrusted user-provided paths.
+Its current behavior includes:
+
+- Uses a configurable storage root through `STORAGE_LOCAL_PATH`.
+- Accepts canonical UUID storage keys rather than user-controlled paths.
+- Keeps original filenames separate from physical storage keys.
+- Writes objects to temporary files inside the storage root.
+- Publishes completed objects atomically using a hard link.
+- Prevents overwriting an existing storage object.
+- Cleans up temporary files after success or failure.
+- Rejects invalid keys, symbolic links, and non-regular files.
+- Offloads blocking filesystem operations through `asyncio.to_thread`.
+
+The storage root must remain application-controlled. The current implementation
+does not attempt to protect against every possible race involving a hostile
+local process with filesystem access.
+
+### 10.3 Storage Backend Factory
+
+`create_storage_backend(settings)` selects the configured implementation.
+
+Currently supported:
+
+- `local` — creates `LocalStorageBackend`.
+
+The `s3` configuration is recognized but not implemented. Selecting it raises
+an explicit `UnsupportedStorageBackendError`. The application must never
+silently fall back to local storage when a requested backend is unavailable.
+
+### 10.4 Configuration
+
+Storage configuration is managed through application settings:
+
+- `STORAGE_BACKEND` — configured storage provider.
+- `STORAGE_LOCAL_PATH` — local storage root.
+- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum upload size, defaulting to
+  100 MiB.
+
+The upload-size setting is available, but acquisition-time enforcement has not
+yet been implemented.
+
+### 10.5 Registration and Transaction Consistency
+
+The storage abstraction and local adapter are implemented independently of
+the file registration workflow.
+
+The upcoming registration service must coordinate storage operations with
+database persistence.
+
+Filesystem operations and PostgreSQL transactions cannot participate in one
+atomic transaction. Therefore, if an object is successfully stored but its
+database transaction fails, the service must attempt to delete the stored
+object as compensation.
+
+The registration workflow must also define behavior for cleanup failures so
+orphaned objects can be detected and reconciled.
+
+### 10.6 Future Implementations
+
+The abstraction allows additional providers, including S3-compatible object
+storage, without coupling application services to provider-specific APIs.
+
+New implementations must preserve the storage interface's safety and
+consistency expectations.
 
 ## 11. AI Provider Architecture
 

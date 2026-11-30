@@ -68,6 +68,7 @@ fail_under = 0
 
 [tool.mypy]
 python_version = "3.12"
+plugins = ["pydantic.mypy"]
 strict = true
 warn_unused_configs = true
 show_error_codes = true

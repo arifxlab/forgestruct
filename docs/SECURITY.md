@@ -55,7 +55,7 @@ Use multiple controls at acquisition, storage, parsing, execution, transformatio
 - Original files are preserved.
 - Destructive operations require explicit approval.
 - Unsupported formats fail safely.
-- Resource limits are enforced.
+- Resource limits must be enforced.
 
 ### 3.5 Fail Securely
 
@@ -377,6 +377,19 @@ Generated artifacts must be checked before delivery.
 
 Download operations must enforce ownership and authorization.
 
+### 6.6 Upload Security — Remaining Work
+
+`MAX_UPLOAD_SIZE_BYTES` is configurable and defaults to 100 MiB. However,
+upload-time enforcement is not implemented yet.
+
+The upcoming acquisition workflow must:
+
+- Enforce size limits while streaming data.
+- Avoid trusting `Content-Length` as the sole size check.
+- Reject oversized files and clean up temporary data.
+- Calculate cryptographic hashes during acquisition.
+- Preserve storage/database consistency through compensating cleanup.
+
 ## 7. Authentication and Authorization
 
 The production architecture must support:
@@ -391,6 +404,15 @@ The production architecture must support:
 Authorization must be checked at the application boundary and enforced by relevant services.
 
 An API route must never assume that possession of a file or job identifier proves access rights.
+
+### Access Control Status
+
+File registration and upload APIs are not implemented yet, and authentication
+and authorization are not available.
+
+The backend must remain internal or development-only until access control and
+resource-level authorization are implemented. UUID storage keys are not
+authorization credentials and must not be treated as proof of ownership.
 
 ## 8. Desktop Security
 
@@ -428,14 +450,23 @@ The desktop application must not expose arbitrary filesystem access to untrusted
 - Avoid storing sensitive file content unnecessarily.
 - Treat queued task payloads as potentially sensitive.
 
-### Storage
+### Storage Security — Current Implementation
 
-- Separate original files and generated artifacts.
-- Enforce access controls.
-- Validate storage references.
-- Protect backups.
-- Record integrity metadata.
-- Avoid exposing internal storage paths.
+The local storage adapter currently enforces the following controls:
+
+- Storage keys must be canonical UUIDs.
+- Original filenames are metadata only and are never used as storage paths.
+- Source files must be regular files and must not be symbolic links.
+- Existing storage objects are inspected using `lstat`.
+- Symbolic links and non-regular destination objects are rejected.
+- Objects are written to temporary files inside the storage root.
+- Completed objects are published atomically without overwriting existing objects.
+- Temporary files are cleaned up after storage operations.
+- Unsupported storage providers fail explicitly rather than silently falling back.
+
+The storage root must be controlled by the application. Protection against
+hostile local processes racing filesystem operations remains outside the
+current implementation's guarantees.
 
 ## 10. Logging and Auditability
 
@@ -555,8 +586,10 @@ Before the first production release:
 
 **Status:** Proposed security baseline.
 
-**Implementation status:** Not yet implemented.
+**Implementation status:** Partially implemented. The local storage controls
+described in Section 9 are implemented. Upload-time enforcement, file
+registration, authentication, and authorization remain unimplemented.
 
-This threat model will evolve as the authentication model, storage implementation, adapter runtime, and deployment architecture become concrete.
+This threat model will evolve as the authentication model, additional storage providers, adapter runtime, and deployment architecture become concrete.
 
 Security requirements must be translated into implementation tasks and automated tests rather than remaining documentation-only promises.

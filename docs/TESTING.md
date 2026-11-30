@@ -527,3 +527,40 @@ The testing strategy is considered implemented when:
 **Status:** Proposed testing strategy.
 
 **Implementation status:** Testing infrastructure and application test suites will be introduced incrementally during the engineering milestones.
+
+## Current Verified Baseline
+
+The Sprint 4 storage foundation has passed the following verification checks:
+
+### Automated Tests
+
+- 62 tests passed.
+- 2 tests skipped.
+- Warnings treated as errors.
+- Storage behavior, invalid storage keys, collision handling, cleanup,
+  factory behavior, and configuration are covered by unit tests.
+
+Two symbolic-link tests are skipped on Windows because the environment
+does not permit their creation without additional permissions.
+
+### Static Analysis
+
+The following checks passed:
+
+- `uv run ruff check .`
+- `uv run ruff format --check .`
+- `uv run mypy --explicit-package-bases backend`
+
+Mypy reported no issues across 30 source files.
+
+### Remaining Test Coverage
+
+The following areas still require implementation and verification:
+
+- Streaming upload size enforcement.
+- File hashing during acquisition.
+- File registration service.
+- Database and storage compensation behavior.
+- File registration API.
+- Complete upload workflow integration tests.
+- Database failure and recovery scenarios.

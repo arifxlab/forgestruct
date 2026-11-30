@@ -46,6 +46,8 @@ Milestones are dependency-driven rather than tied to arbitrary calendar deadline
 
 **Status:** In Progress
 
+GitHub Actions CI and clean-checkout verification remain outstanding.
+
 ### Objective
 
 Establish a professional monorepo, development environment, engineering documentation, and reproducible infrastructure.
@@ -82,7 +84,9 @@ Establish a professional monorepo, development environment, engineering document
 
 ## 4. Milestone M1 — Backend Foundation
 
-**Status:** Planned
+**Status:** Completed
+
+The backend application, configuration, health checks, database integration, migrations, and automated quality checks are implemented.
 
 ### Objective
 
@@ -118,7 +122,7 @@ Establish the backend application architecture and operational API foundation.
 
 ## 5. Milestone M2 — File Management Foundation
 
-**Status:** Planned
+**Status:** In Progress
 
 ### Objective
 
@@ -137,6 +141,31 @@ Establish secure file registration, metadata management, and storage abstraction
 - File lifecycle states.
 - Initial upload and registration workflows.
 
+### Implemented Foundation
+
+The following components have been implemented and verified:
+
+- Workspace, Project, IngestionBatch, and FileAsset persistence models.
+- StorageBackend structural protocol.
+- Local filesystem storage implementation.
+- UUID-based storage keys independent of original filenames.
+- Atomic object publication without overwriting existing objects.
+- Explicit storage errors and cleanup of temporary objects.
+- Storage backend factory with explicit rejection of unsupported S3 configuration.
+- Configurable maximum file size setting, defaulting to 100 MiB.
+- Unit tests for storage behavior, invalid keys, collision handling, and configuration.
+
+### Remaining Work
+
+- Streaming file acquisition and size enforcement.
+- Cryptographic file hashing during acquisition.
+- File registration application service.
+- Database persistence and storage compensation on transaction failure.
+- File registration API.
+- File inventory endpoints.
+- Upload and registration workflows.
+- Integration tests for complete registration workflows.
+
 ### Exit Criteria
 
 - Supported files can be registered.
@@ -146,6 +175,7 @@ Establish secure file registration, metadata management, and storage abstraction
 - Invalid and oversized files are rejected.
 - Original files remain protected.
 - File registration tests pass.
+- Storage and database failure paths preserve consistency.
 
 ---
 
@@ -510,10 +540,20 @@ Every milestone must have explicit deliverables and measurable exit criteria.
 
 ## 17. Current Project Status
 
-**Current milestone:** M0 — Engineering Foundation.
+**Current milestone:** M2 — File Management Foundation.
 
-**Current sprint:** Sprint 0.
+**Current sprint:** Sprint 4 — Storage Foundation.
 
-**Next milestone:** M1 — Backend Foundation.
+**Completed milestones:**
 
-ForgeStruct remains in its foundational development stage. No future milestone should be represented as completed until its acceptance criteria are verified.
+- M1 — Backend Foundation.
+
+**Current implementation focus:**
+
+Establishing the storage infrastructure and preparing the file acquisition and registration workflow.
+
+The domain persistence models, local storage adapter, storage abstraction, backend factory, and configurable upload-size setting are implemented and tested.
+
+File acquisition, hashing, registration services, registration APIs, and complete workflow integration remain outstanding.
+
+M2 must not be marked complete until its documented exit criteria have been implemented and verified.

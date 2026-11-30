@@ -1,3 +1,5 @@
+from typing import Any
+
 from backend.app.core.redis import redis_client
 from backend.app.db.session import engine
 from backend.app.schemas.errors import ErrorResponse
@@ -8,7 +10,9 @@ from sqlalchemy.exc import SQLAlchemyError
 
 router = APIRouter(tags=["Health"])
 
-INTERNAL_ERROR_RESPONSE = {
+ResponseMetadata = dict[int | str, dict[str, Any]]
+
+INTERNAL_ERROR_RESPONSE: ResponseMetadata = {
     500: {
         "model": ErrorResponse,
         "description": "An unexpected internal server error.",

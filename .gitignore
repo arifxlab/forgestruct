@@ -82,7 +82,7 @@ apps/desktop/src-tauri/target/
 
 # Application data
 data/
-storage/
+/storage/
 uploads/
 artifacts/
 
