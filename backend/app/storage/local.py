@@ -6,6 +6,10 @@ import tempfile
 from pathlib import Path
 from uuid import UUID
 
+from backend.app.core.logging import get_logger
+
+logger = get_logger(__name__)
+
 
 class StorageError(Exception):
     """Base exception for storage-related failures."""
@@ -89,33 +93,58 @@ class LocalStorageBackend:
         self._validate_source(source)
 
         try:
-            descriptor, temporary_name = tempfile.mkstemp(
-                prefix=".upload-",
-                suffix=".tmp",
-                dir=self._root,
-            )
-            temporary_path = Path(temporary_name)
+            try:
+                descriptor, temporary_name = tempfile.mkstemp(
+                    prefix=".upload-",
+                    suffix=".tmp",
+                    dir=self._root,
+                )
+                temporary_path = Path(temporary_name)
 
-            with os.fdopen(descriptor, "wb") as temporary_file:
-                with source.open("rb") as source_file:
-                    shutil.copyfileobj(source_file, temporary_file)
+                with os.fdopen(descriptor, "wb") as temporary_file:
+                    with source.open("rb") as source_file:
+                        shutil.copyfileobj(source_file, temporary_file)
 
-                temporary_file.flush()
-                os.fsync(temporary_file.fileno())
+                    temporary_file.flush()
+                    os.fsync(temporary_file.fileno())
 
-            # Hard-link creation is atomic and fails if the destination exists.
-            # The temporary file is in the same directory/filesystem.
-            os.link(temporary_path, destination)
+                # Hard-link creation atomically publishes the complete object
+                # and fails if the destination already exists.
+                os.link(temporary_path, destination)
 
-        except FileExistsError as exc:
-            raise StorageObjectAlreadyExistsError(
-                "A storage object already exists for this key."
-            ) from exc
-        except OSError as exc:
-            raise StorageBackendError("Unable to persist the staged file.") from exc
+            except FileExistsError as exc:
+                raise StorageObjectAlreadyExistsError(
+                    "A storage object already exists for this key."
+                ) from exc
+
+            except OSError as exc:
+                raise StorageBackendError("Unable to persist the staged file.") from exc
+
         finally:
             if temporary_path is not None:
-                temporary_path.unlink(missing_ok=True)
+                cleanup_error: Exception | None = None
+
+                for _ in range(2):
+                    try:
+                        temporary_path.unlink(missing_ok=True)
+                        cleanup_error = None
+                        break
+                    except Exception as exc:
+                        cleanup_error = exc
+
+                if cleanup_error is not None:
+                    logger.warning(
+                        "Unable to clean up temporary storage file",
+                        extra={
+                            "storage_key": storage_key,
+                            "temporary_path": str(temporary_path),
+                        },
+                        exc_info=(
+                            type(cleanup_error),
+                            cleanup_error,
+                            cleanup_error.__traceback__,
+                        ),
+                    )
 
     def _delete_sync(self, storage_key: str) -> None:
         """Delete a stored object without following symlinks."""

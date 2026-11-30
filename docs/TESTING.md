@@ -530,15 +530,31 @@ The testing strategy is considered implemented when:
 
 ## Current Verified Baseline
 
-The Sprint 4 storage foundation has passed the following verification checks:
+The file staging and registration sprint has passed the following verification
+checks.
 
 ### Automated Tests
 
-- 62 tests passed.
+- 97 tests passed.
 - 2 tests skipped.
+- 99 tests collected.
 - Warnings treated as errors.
-- Storage behavior, invalid storage keys, collision handling, cleanup,
-  factory behavior, and configuration are covered by unit tests.
+
+Coverage includes:
+
+- Local storage behavior and storage-key validation.
+- Storage collision handling and temporary-file cleanup.
+- Storage factory and configuration behavior.
+- Streaming file staging and incremental size enforcement.
+- SHA-256 calculation during staging.
+- Staged-file metadata and content verification.
+- File registration metadata validation.
+- Project and ingestion-batch validation.
+- Database persistence and storage integration.
+- Compensation after database flush failure.
+- Cancellation behavior during storage and registration.
+- Cancellation during staging writes and temporary-file cleanup.
+- Waiting for in-flight filesystem worker operations before cleanup.
 
 Two symbolic-link tests are skipped on Windows because the environment
 does not permit their creation without additional permissions.
@@ -551,16 +567,39 @@ The following checks passed:
 - `uv run ruff format --check .`
 - `uv run mypy --explicit-package-bases backend`
 
-Mypy reported no issues across 30 source files.
+Mypy reported no issues across 32 source files.
 
-### Remaining Test Coverage
+### Implemented File Management Foundation
 
-The following areas still require implementation and verification:
+The following service-layer capabilities are implemented:
 
-- Streaming upload size enforcement.
-- File hashing during acquisition.
+- Asynchronous chunk-based file staging.
+- Incremental upload-size enforcement.
+- Incremental SHA-256 calculation.
+- Temporary staging-file cleanup.
+- Staged-file metadata and content verification.
 - File registration service.
-- Database and storage compensation behavior.
-- File registration API.
-- Complete upload workflow integration tests.
-- Database failure and recovery scenarios.
+- Project-state validation.
+- Optional ingestion-batch ownership and state validation.
+- Local persistent storage integration.
+- Database registration and best-effort storage compensation.
+- Unit and integration tests for the implemented workflows.
+
+### Remaining Work
+
+The following capabilities still require implementation and verification:
+
+- File registration and upload API endpoints.
+- Authentication and resource-level authorization.
+- File inventory and retrieval endpoints.
+- Durable reconciliation of orphaned storage objects and database records
+  referencing missing objects.
+- Recovery handling for ambiguous database commit outcomes.
+- Actual file-format identification and classification.
+- Malware scanning and quarantine workflows.
+- Complete client-facing upload workflow.
+- Multi-file and directory acquisition.
+- Production-grade cross-system consistency guarantees.
+
+The file management milestone remains in progress until its remaining
+acceptance criteria are satisfied.

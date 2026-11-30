@@ -100,7 +100,8 @@ For example, a read-only analysis request does not need to execute a transformat
 
 ### Objective
 
-Accept files, multiple files, directories, or project-level inputs from an authorized client.
+Accept file content from an authorized client and place it in a controlled
+temporary staging area before persistent storage and registration.
 
 ### Possible Sources
 
@@ -110,9 +111,12 @@ Accept files, multiple files, directories, or project-level inputs from an autho
 - Existing managed workspace.
 - Future supported external storage integrations.
 
+These are planned acquisition sources. An HTTP upload endpoint and client-facing
+acquisition APIs are not implemented yet.
+
 ### Input Metadata
 
-The acquisition layer may collect:
+The acquisition and registration workflow may collect:
 
 - Original filename.
 - Relative path when applicable.
@@ -124,9 +128,25 @@ The acquisition layer may collect:
 
 User-provided metadata must be treated as untrusted.
 
+### Current Staging Implementation
+
+The file staging service:
+
+1. Creates a temporary staging file.
+2. Consumes asynchronous byte chunks incrementally.
+3. Enforces `MAX_UPLOAD_SIZE_BYTES` while streaming.
+4. Calculates SHA-256 incrementally.
+5. Records the final size and digest.
+6. Flushes and synchronizes the staged file.
+7. Removes the temporary file when its staging context exits.
+
+The staging service does not load the entire upload into memory. It rejects
+invalid chunk types and oversized uploads.
+
 ### Rules
 
-- Enforce configured upload limits.
+- Enforce configured upload limits while streaming.
+- Do not rely on `Content-Length` as the sole size check.
 - Reject invalid input references.
 - Avoid trusting filenames as identifiers.
 - Prevent path traversal.
@@ -137,17 +157,34 @@ User-provided metadata must be treated as untrusted.
 
 ### Objective
 
-Determine whether the input can safely enter the processing lifecycle.
+Determine whether staged input is eligible for persistent registration.
 
-### Validation Checks
+### Current Registration Validation
 
-- Input exists.
-- Input is readable.
-- Input size is within configured limits.
-- Filename is valid for the target environment.
-- Path is within an authorized scope.
-- File content can be accessed.
-- Relevant resource constraints are satisfied.
+- Validates staged-file size and SHA-256 metadata.
+- Independently reads the staged file to verify its actual size and digest.
+- Rejects staged paths that are symbolic links or non-regular files.
+- Sanitizes the original filename to a basename.
+- Validates filename, extension, media-type, and storage-backend metadata.
+- Validates that the target project exists and is active.
+- Validates that an optional ingestion batch belongs to the target project
+  and is in a writable state.
+
+Project and ingestion-batch rows are locked during the relevant state checks.
+
+### Remaining Validation Work
+
+The current service-layer checks do not implement the complete future
+validation pipeline.
+
+The following capabilities remain separate work:
+
+- Actual file-format identification.
+- Content-based classification.
+- Malware scanning and quarantine policy.
+- Parser-specific validation.
+- Resource limits for extraction and processing.
+- API-level authentication and authorization.
 
 ### Possible Outcomes
 
@@ -164,20 +201,26 @@ Validation failures should provide structured reasons.
 
 ### Objective
 
-Create a stable logical identity for each accepted file.
+Create a stable logical identity for each accepted file and associate it
+with its project and persistent storage object.
 
-### Processing
+### Current Processing
 
-1. Calculate a cryptographic content hash.
-2. Record basic file metadata.
-3. Assign a platform-controlled identifier.
-4. Associate the file with its project or workspace.
-5. Record its storage reference.
-6. Persist the registration record.
+1. Validate the staged-file metadata.
+2. Independently verify the staged file's actual size and SHA-256 digest.
+3. Generate a platform-controlled file identifier and storage key.
+4. Validate and lock the target project.
+5. Validate and, when supplied, lock the associated ingestion batch.
+6. Persist the file through the configured storage backend.
+7. Create the `FileAsset` database record.
+8. Flush the database changes and commit the registration transaction.
+
+The registration service owns its database transaction and expects a session
+without an already active transaction.
 
 ### Initial Integrity Strategy
 
-SHA-256 will be used for content integrity identification.
+SHA-256 is used for content integrity verification.
 
 The hash identifies file content, not user ownership or authorization.
 
@@ -187,6 +230,23 @@ The hash identifies file content, not user ownership or authorization.
 - Storage location is separate from logical identity.
 - Identical content may exist in multiple projects.
 - Deduplication must respect authorization and isolation boundaries.
+- A storage key is not an authorization credential.
+
+### Transaction Consistency
+
+PostgreSQL transactions and persistent storage operations cannot participate
+in one atomic transaction.
+
+The current registration workflow uses best-effort compensation. If
+registration fails after an object is stored, the service attempts to delete
+that object.
+
+This does not guarantee atomic consistency. An ambiguous database commit
+outcome can leave a database record referencing a deleted object, while
+failed compensation can leave an orphaned object.
+
+Durable reconciliation for missing objects and orphaned storage objects
+remains future work.
 
 ### Expected Result
 
@@ -204,21 +264,28 @@ A registered file with:
 
 ### Objective
 
-Store accepted source files safely.
+Store accepted source files safely under application-controlled storage keys.
 
 ### Initial Implementation
 
-Local filesystem storage.
+Local filesystem storage through the `StorageBackend` abstraction.
 
-### Storage Rules
+### Current Storage Rules
 
-- Generate controlled storage keys.
+- Generate canonical UUID storage keys.
 - Do not use raw user filenames as storage paths.
-- Prevent path traversal.
-- Separate original inputs from generated artifacts.
-- Restrict access to authorized application components.
-- Preserve file integrity.
-- Record storage failures.
+- Reject symbolic links and non-regular source files.
+- Write objects to temporary files inside the storage root.
+- Flush and synchronize completed temporary file contents.
+- Publish completed objects atomically without overwriting existing objects.
+- Inspect existing objects using `lstat`.
+- Attempt temporary-file cleanup after storage operations.
+- Log persistent temporary-file cleanup failures.
+- Fail explicitly when an unsupported storage provider is selected.
+
+The storage root must remain application-controlled. The implementation does
+not guarantee protection against hostile local processes racing filesystem
+operations.
 
 ### Storage Categories
 
@@ -227,7 +294,8 @@ Local filesystem storage.
 - Generated artifacts.
 - Quarantined files.
 
-Temporary files must have explicit cleanup policies.
+Temporary files must have explicit cleanup policies. Durable reconciliation
+of abandoned storage artifacts is not yet implemented.
 
 ## 8. Stage 5 — Processing Job Creation
 

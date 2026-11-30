@@ -377,18 +377,37 @@ Generated artifacts must be checked before delivery.
 
 Download operations must enforce ownership and authorization.
 
-### 6.6 Upload Security — Remaining Work
+### 6.6 Upload Security — Current Implementation
 
-`MAX_UPLOAD_SIZE_BYTES` is configurable and defaults to 100 MiB. However,
-upload-time enforcement is not implemented yet.
+The acquisition and registration services implement the initial upload
+security boundary.
 
-The upcoming acquisition workflow must:
+Current controls include:
 
-- Enforce size limits while streaming data.
-- Avoid trusting `Content-Length` as the sole size check.
-- Reject oversized files and clean up temporary data.
-- Calculate cryptographic hashes during acquisition.
-- Preserve storage/database consistency through compensating cleanup.
+- Enforce `MAX_UPLOAD_SIZE_BYTES` incrementally while consuming asynchronous
+  upload chunks.
+- Do not rely on `Content-Length` as the sole size check.
+- Reject non-byte chunks and oversized uploads.
+- Remove temporary staging files when the staging context exits, including
+  failure paths.
+- Calculate SHA-256 incrementally during staging.
+- Independently verify the staged file's actual size and SHA-256 digest
+  before registration.
+- Reject staged paths that are symbolic links or non-regular files.
+- Sanitize the original filename to a basename rather than using it as a
+  storage path.
+- Generate application-controlled storage keys.
+- Attempt compensating storage cleanup if database registration fails after
+  the object has been stored.
+
+The registration workflow uses best-effort compensation. It does not provide
+atomic consistency between PostgreSQL and persistent storage. Ambiguous
+database commit outcomes and failed compensation can leave missing objects
+or orphaned storage objects. Durable reconciliation remains future work.
+
+The staging and registration services are internal service-layer components.
+An HTTP upload endpoint and its request-level security controls have not yet
+been implemented.
 
 ## 7. Authentication and Authorization
 
@@ -407,12 +426,17 @@ An API route must never assume that possession of a file or job identifier prove
 
 ### Access Control Status
 
-File registration and upload APIs are not implemented yet, and authentication
-and authorization are not available.
+File staging and registration service-layer components are implemented.
+However, file registration and upload APIs are not implemented yet, and
+authentication and authorization are not available.
 
-The backend must remain internal or development-only until access control and
-resource-level authorization are implemented. UUID storage keys are not
+The backend must remain internal or development-only until access control
+and resource-level authorization are implemented. UUID storage keys are not
 authorization credentials and must not be treated as proof of ownership.
+
+Registration validates project state and optional ingestion-batch ownership
+within the service layer. These checks do not replace user authentication,
+project membership validation, or API-level authorization.
 
 ## 8. Desktop Security
 
@@ -460,13 +484,25 @@ The local storage adapter currently enforces the following controls:
 - Existing storage objects are inspected using `lstat`.
 - Symbolic links and non-regular destination objects are rejected.
 - Objects are written to temporary files inside the storage root.
-- Completed objects are published atomically without overwriting existing objects.
-- Temporary files are cleaned up after storage operations.
-- Unsupported storage providers fail explicitly rather than silently falling back.
+- Completed objects are published atomically without overwriting existing
+  objects.
+- Temporary-file cleanup is attempted after storage operations.
+- Persistent temporary-file cleanup failures are logged; a published
+  canonical object remains available when cleanup fails.
+- Unsupported storage providers fail explicitly rather than silently
+  falling back.
+
+The file staging service enforces the configured size limit while streaming
+and calculates SHA-256 incrementally. The registration service independently
+verifies the staged file's size and digest before persistent storage.
 
 The storage root must be controlled by the application. Protection against
 hostile local processes racing filesystem operations remains outside the
 current implementation's guarantees.
+
+Database/storage consistency is best-effort. Compensation is attempted when
+registration fails after storage succeeds, but durable reconciliation of
+orphaned objects and missing objects is not implemented.
 
 ## 10. Logging and Auditability
 

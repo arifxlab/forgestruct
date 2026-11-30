@@ -3,7 +3,7 @@
 **Document:** Product and Engineering Roadmap
 **Version:** 0.1
 **Status:** Proposed
-**Last Updated:** 2026-11-28
+**Last Updated:** 2026-11-30
 
 ---
 
@@ -150,21 +150,31 @@ The following components have been implemented and verified:
 - Local filesystem storage implementation.
 - UUID-based storage keys independent of original filenames.
 - Atomic object publication without overwriting existing objects.
-- Explicit storage errors and cleanup of temporary objects.
+- Explicit storage errors and temporary-file cleanup handling.
 - Storage backend factory with explicit rejection of unsupported S3 configuration.
-- Configurable maximum file size setting, defaulting to 100 MiB.
-- Unit tests for storage behavior, invalid keys, collision handling, and configuration.
+- Configurable maximum file size, defaulting to 100 MiB.
+- Asynchronous chunk-based file staging.
+- Incremental upload-size enforcement and SHA-256 calculation.
+- Temporary staging-file cleanup.
+- Staged-file metadata and content verification.
+- File registration application service.
+- Project-state and optional ingestion-batch validation.
+- Database persistence and best-effort storage compensation.
+- Unit and integration tests for staging, storage, and registration workflows.
 
 ### Remaining Work
 
-- Streaming file acquisition and size enforcement.
-- Cryptographic file hashing during acquisition.
-- File registration application service.
-- Database persistence and storage compensation on transaction failure.
-- File registration API.
-- File inventory endpoints.
-- Upload and registration workflows.
-- Integration tests for complete registration workflows.
+- File registration and upload API endpoints.
+- Authentication and resource-level authorization.
+- File inventory and retrieval endpoints.
+- Complete client-facing upload and registration workflows.
+- Durable reconciliation of orphaned storage objects and database records
+  referencing missing objects.
+- Recovery handling for ambiguous database commit outcomes.
+- Production-grade cross-system consistency guarantees.
+- Actual file-format identification and classification.
+- Malware scanning and quarantine workflows.
+- Multi-file and directory acquisition.
 
 ### Exit Criteria
 
@@ -175,7 +185,7 @@ The following components have been implemented and verified:
 - Invalid and oversized files are rejected.
 - Original files remain protected.
 - File registration tests pass.
-- Storage and database failure paths preserve consistency.
+- Storage and database failure paths are tested, with durable recovery and reconciliation mechanisms implemented.
 
 ---
 
@@ -542,18 +552,29 @@ Every milestone must have explicit deliverables and measurable exit criteria.
 
 **Current milestone:** M2 — File Management Foundation.
 
-**Current sprint:** Sprint 4 — Storage Foundation.
+**Current sprint:** Sprint 4 — File Staging and Registration Foundation.
 
 **Completed milestones:**
 
 - M1 — Backend Foundation.
 
-**Current implementation focus:**
+**Implemented and verified:**
 
-Establishing the storage infrastructure and preparing the file acquisition and registration workflow.
+The domain persistence models, storage abstraction, local storage adapter,
+backend factory, asynchronous file staging service, incremental size
+enforcement, SHA-256 calculation, file registration service, and initial
+database/storage integration tests are implemented.
 
-The domain persistence models, local storage adapter, storage abstraction, backend factory, and configurable upload-size setting are implemented and tested.
+The latest verified test baseline is 97 passed and 2 skipped (99 collected),
+with Ruff linting, formatting, and Mypy checks passing.
 
-File acquisition, hashing, registration services, registration APIs, and complete workflow integration remain outstanding.
+File staging waits for in-flight filesystem worker operations to complete
+before propagating cancellation, preventing write/cleanup races.
 
-M2 must not be marked complete until its documented exit criteria have been implemented and verified.
+**Remaining implementation focus:**
+
+Client-facing upload and registration APIs, file inventory, authentication
+and authorization, and durable cross-system storage/database reconciliation.
+
+M2 remains in progress. Its exit criteria must be satisfied before the
+milestone can be marked complete.

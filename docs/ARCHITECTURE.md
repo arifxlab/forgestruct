@@ -525,9 +525,14 @@ remain independent of the underlying storage provider.
 
 The `StorageBackend` structural protocol defines the storage operations:
 
-- `store(source, storage_key)` — persist a file under an application-generated key.
+- `store(source, storage_key)` — atomically persist a file under an
+  application-generated key.
 - `delete(storage_key)` — remove a stored object.
 - `exists(storage_key)` — check whether an object exists.
+
+The storage contract requires implementations to publish complete objects
+atomically. A failed store operation must not publish a new object or modify
+an existing object at the requested key.
 
 Application services should depend on this protocol rather than concrete
 storage implementations.
@@ -541,12 +546,20 @@ Its current behavior includes:
 - Uses a configurable storage root through `STORAGE_LOCAL_PATH`.
 - Accepts canonical UUID storage keys rather than user-controlled paths.
 - Keeps original filenames separate from physical storage keys.
+- Rejects source paths that are symbolic links or non-regular files.
 - Writes objects to temporary files inside the storage root.
+- Flushes and synchronizes completed temporary file contents.
 - Publishes completed objects atomically using a hard link.
 - Prevents overwriting an existing storage object.
-- Cleans up temporary files after success or failure.
-- Rejects invalid keys, symbolic links, and non-regular files.
+- Inspects existing objects using `lstat`.
+- Rejects symbolic links and non-regular destination objects.
 - Offloads blocking filesystem operations through `asyncio.to_thread`.
+
+Temporary-file cleanup is attempted after storage operations. If cleanup
+continues to fail after retries, the storage operation can still succeed
+when the canonical object has already been published. The remaining temporary
+artifact is logged and is not exposed as a storage object through the
+canonical storage-key interface.
 
 The storage root must remain application-controlled. The current implementation
 does not attempt to protect against every possible race involving a hostile
@@ -566,39 +579,85 @@ silently fall back to local storage when a requested backend is unavailable.
 
 ### 10.4 Configuration
 
-Storage configuration is managed through application settings:
+Storage and acquisition configuration are managed through application settings:
 
 - `STORAGE_BACKEND` — configured storage provider.
 - `STORAGE_LOCAL_PATH` — local storage root.
-- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum upload size, defaulting to
-  100 MiB.
+- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum staged upload size,
+  defaulting to 100 MiB.
 
-The upload-size setting is available, but acquisition-time enforcement has not
-yet been implemented.
+The staging service enforces the configured size limit incrementally while
+consuming asynchronous byte chunks. It does not rely on a declared
+`Content-Length` value.
 
-### 10.5 Registration and Transaction Consistency
+### 10.5 File Staging
 
-The storage abstraction and local adapter are implemented independently of
-the file registration workflow.
+The file staging service provides a temporary acquisition boundary before
+persistent storage and database registration.
 
-The upcoming registration service must coordinate storage operations with
-database persistence.
+Its current responsibilities include:
 
-Filesystem operations and PostgreSQL transactions cannot participate in one
-atomic transaction. Therefore, if an object is successfully stored but its
-database transaction fails, the service must attempt to delete the stored
-object as compensation.
+- Create a temporary staging file.
+- Consume asynchronous byte chunks without loading the entire upload into
+  memory.
+- Enforce the configured maximum size while streaming.
+- Calculate a SHA-256 digest incrementally.
+- Record the final size and digest.
+- Flush and synchronize the staged file.
+- Remove the temporary file when the staging context exits, including
+  failure paths.
 
-The registration workflow must also define behavior for cleanup failures so
-orphaned objects can be detected and reconciled.
+The staging service does not expose an HTTP upload endpoint. API-level
+request handling, authentication, authorization, and upload orchestration
+remain separate implementation work.
 
-### 10.6 Future Implementations
+### 10.6 File Registration and Transaction Consistency
+
+The file registration service coordinates project validation, optional
+ingestion-batch validation, persistent storage, and database registration.
+
+Its current workflow:
+
+1. Validate the staged-file metadata and digest.
+2. Verify the staged path refers to a regular file and independently
+   calculate its actual size and SHA-256 digest.
+3. Validate the target project and, when supplied, its ingestion batch.
+4. Store the file using an application-generated storage key.
+5. Create and flush the `FileAsset` database record.
+6. Commit the database transaction.
+
+Project and ingestion-batch rows are locked during registration to protect
+the relevant state checks. The service owns its database transaction and
+expects a session without an already active transaction.
+
+Filesystem storage and PostgreSQL cannot participate in one atomic
+transaction. The current implementation therefore uses best-effort
+compensation: if registration fails after storage succeeds, it attempts to
+delete the newly stored object.
+
+This is not a guarantee of atomic consistency across the database and storage
+systems. In particular, an ambiguous database commit outcome can make it
+impossible for the service to know whether the database transaction committed
+before compensation runs. A successful database commit followed by a lost
+commit acknowledgement could therefore leave a database record whose object
+was deleted during compensation.
+
+Cleanup can also fail, leaving an orphaned storage object.
+
+Production-grade cross-system consistency requires durable reconciliation
+for both orphaned storage objects and database records referencing missing
+objects. A durable registration-operation record or transactional outbox
+may be needed to support that recovery process. These mechanisms are not
+implemented yet.
+
+### 10.7 Future Implementations
 
 The abstraction allows additional providers, including S3-compatible object
 storage, without coupling application services to provider-specific APIs.
 
 New implementations must preserve the storage interface's safety and
-consistency expectations.
+consistency expectations, including atomic publication and no-overwrite
+behavior.
 
 ## 11. AI Provider Architecture
 
