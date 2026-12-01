@@ -1,17 +1,17 @@
 # ForgeStruct — System Architecture
 
 **Document:** System Architecture
-**Version:** 0.1
-**Status:** Proposed
-**Last Updated:** 2026-11-28
+**Version:** 0.2
+**Status:** Active — Evolving
+**Last Updated:** 2026-12-01
 
 ---
 
 ## 1. Purpose
 
-This document defines the initial technical architecture of ForgeStruct.
+This document defines the technical architecture of ForgeStruct.
 
-It establishes the responsibilities, boundaries, communication patterns, and architectural constraints of the platform.
+It establishes the responsibilities, boundaries, communication patterns, implementation constraints, and architectural direction of the platform.
 
 The architecture must support:
 
@@ -22,14 +22,23 @@ The architecture must support:
 - Controlled transformations.
 - Independent verification.
 - Future desktop and web clients.
+- Reliable file acquisition, registration, and recovery.
 
-The initial implementation will use a modular monolith rather than distributed microservices.
+The initial implementation uses a modular monolith rather than distributed microservices.
+
+This document distinguishes between:
+
+- **Implemented:** capabilities present in the current codebase.
+- **Designed:** architectural decisions and contracts established for future implementation.
+- **Planned:** capabilities that remain future implementation work.
+
+A component appearing in an architecture diagram does not imply that it is already implemented.
 
 ## 2. Architectural Principles
 
 ### 2.1 Modular Monolith
 
-The initial backend will run as one deployable application with clearly separated internal modules.
+The initial backend runs as one deployable application with clearly separated internal modules.
 
 Modules communicate through explicit interfaces and contracts.
 
@@ -41,7 +50,7 @@ Services can be extracted later if measured operational requirements justify doi
 
 Communication between application layers must use explicit, validated contracts.
 
-Pydantic models will define API and processing boundaries.
+Pydantic models define API and processing boundaries.
 
 Internal domain models and persistence models must remain conceptually separate.
 
@@ -79,6 +88,22 @@ Overwriting or deleting source files requires explicit authorization and appropr
 
 Every processing operation should have traceable state, structured errors, timestamps, and relevant execution metadata.
 
+### 2.8 Durable State and Recoverability
+
+Durable application state must be stored in PostgreSQL.
+
+Background processing must tolerate worker interruption, duplicate delivery, and uncertain execution outcomes.
+
+Redis may accelerate scheduling and coordination, but must not become the authoritative source of durable operation state.
+
+### 2.9 Explicit Cross-System Consistency
+
+PostgreSQL and filesystem or object storage cannot participate in one ordinary atomic transaction.
+
+Operations spanning these systems must use explicit consistency and recovery mechanisms.
+
+The architecture must not describe best-effort compensation as atomic consistency.
+
 ## 3. High-Level System Architecture
 
 ForgeStruct consists of five major architectural areas.
@@ -103,6 +128,7 @@ flowchart TB
         AUTH["Authentication and Authorization"]
         PROJECTS["Project Management"]
         FILES["File Management"]
+        REGISTRATION["Registration Operations"]
         JOBS["Job Management"]
     end
 
@@ -135,8 +161,9 @@ flowchart TB
     subgraph Infrastructure["Infrastructure"]
         DB["PostgreSQL"]
         REDIS["Redis"]
-        WORKER["Background Worker"]
-        STORAGE["Storage"]
+        WORKER["Background Workers"]
+        STAGING["Durable Staging"]
+        STORAGE["Permanent Storage"]
     end
 
     WEB --> API
@@ -145,15 +172,24 @@ flowchart TB
     API --> AUTH
     API --> PROJECTS
     API --> FILES
+    API --> REGISTRATION
     API --> JOBS
 
-    FILES --> STORAGE
     PROJECTS --> DB
+    REGISTRATION --> DB
+    REGISTRATION --> STAGING
+    REGISTRATION --> STORAGE
+    FILES --> DB
+    FILES --> STORAGE
     JOBS --> DB
     JOBS --> REDIS
 
-    API --> ORCHESTRATOR
+    WORKER --> DB
+    WORKER --> STAGING
+    WORKER --> STORAGE
     WORKER --> ORCHESTRATOR
+
+    API --> ORCHESTRATOR
 
     ORCHESTRATOR --> CLASSIFY
     CLASSIFY --> EXTRACT
@@ -175,7 +211,9 @@ flowchart TB
     AI --> CLOUD
 ```
 
-This diagram describes logical responsibilities, not a requirement to deploy every component separately.
+This diagram describes the intended logical architecture, not a requirement to deploy every component separately.
+
+The durable registration worker and staging components represent the designed architecture. They are not yet implemented as an operational workflow.
 
 ## 4. Client Applications
 
@@ -225,7 +263,7 @@ The web and desktop applications should share compatible request and response de
 
 **Technology:** Python and FastAPI.
 
-The backend will follow a layered architecture.
+The backend follows a layered architecture.
 
 ### 5.1 API Layer
 
@@ -253,7 +291,7 @@ Responsibilities:
 - Initiate processing jobs.
 - Apply authorization rules.
 
-Application services represent user-facing operations such as registering files, creating projects, and requesting analysis.
+Application services represent operations such as registering files, creating projects, and requesting analysis.
 
 ### 5.3 Domain Layer
 
@@ -452,13 +490,15 @@ Failure in one adapter must not corrupt unrelated processing operations.
 
 ### 8.1 PostgreSQL
 
-PostgreSQL is the primary relational database.
+PostgreSQL is the primary relational database and the authoritative source of durable application state.
 
-It will store:
+It stores or is intended to store:
 
 - User and authorization records.
-- Projects and workspaces.
+- Workspaces and projects.
 - File metadata.
+- Ingestion batches.
+- File registration operations.
 - Processing jobs.
 - Analysis results.
 - Transformation plans.
@@ -467,21 +507,37 @@ It will store:
 
 Large binary files should not be stored directly in relational records by default.
 
+**Current implementation:**
+
+The initial domain schema includes:
+
+- Workspaces.
+- Projects.
+- Ingestion batches.
+- File assets.
+- File registration operations.
+
+The registration-operation schema provides durable state representation, but does not by itself provide a working recovery worker or complete registration workflow.
+
 ### 8.2 SQLAlchemy
 
-SQLAlchemy 2 will provide database interaction.
+SQLAlchemy 2 provides database interaction.
 
-Repositories will isolate persistence operations from business logic.
+Repositories and application services isolate persistence operations from business logic.
+
+The backend uses asynchronous SQLAlchemy sessions for database operations.
 
 ### 8.3 Alembic
 
-Alembic will manage schema migrations.
+Alembic manages schema migrations.
 
 Database schema changes must be version-controlled.
 
+Migrations must be reviewed and tested against the supported database environment.
+
 ### 8.4 Redis
 
-Redis will initially support:
+Redis initially supports:
 
 - Background job brokering.
 - Job coordination.
@@ -490,9 +546,13 @@ Redis will initially support:
 
 Redis must not become the authoritative store for durable application records.
 
+**Architectural rule:** Losing Redis must not make accepted durable registration operations undiscoverable or permanently unrecoverable.
+
+Workers must be able to discover unfinished operations from PostgreSQL.
+
 ## 9. Background Processing
 
-**Technology:** Celery and Redis.
+**Intended technology:** Celery and Redis.
 
 File processing can be resource-intensive and should not block HTTP request handling.
 
@@ -514,28 +574,112 @@ Workers must be designed for retries and duplicate-delivery scenarios.
 
 Operations that may be repeated must use appropriate idempotency safeguards.
 
-The database remains authoritative for durable job state.
+The database remains authoritative for durable job and operation state.
+
+### 9.1 Durable Registration Recovery
+
+File registration requires stronger recovery guarantees than ordinary best-effort task retries.
+
+The designed recovery architecture uses PostgreSQL as its source of truth.
+
+A recovery worker will periodically discover unfinished registration operations directly from the database.
+
+Redis and Celery may accelerate execution, but correctness must not depend on a queued message remaining available.
+
+The worker must be able to recover after:
+
+- Process termination.
+- Machine restart.
+- Duplicate task delivery.
+- Worker lease expiration.
+- Temporary storage unavailability.
+- Temporary database connectivity failures.
+- Ambiguous transaction outcomes.
+
+### 9.2 Worker Claiming and Fencing
+
+Workers claim eligible operations through database transactions using row locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
+
+A successful claim:
+
+1. Locks an eligible operation.
+2. Increments its `lease_generation`.
+3. Assigns a `lease_owner`.
+4. Sets `lease_expires_at`.
+5. Increments `attempt_count`.
+6. Commits the claim.
+
+Every subsequent state-changing database operation must be conditioned on:
+
+- Operation ID.
+- Current lease generation.
+- `PROCESSING` status.
+
+If the update affects zero rows, the worker is stale and must not finalize the operation.
+
+Lease expiry permits another worker to reclaim the operation with a higher generation. It does not automatically mean that the operation has failed.
+
+PostgreSQL time is authoritative for lease-expiration decisions.
+
+Leases may be renewed during long-running work.
+
+Fencing protects database state from stale workers. Deterministic storage keys and idempotent storage operations protect storage side effects.
+
+### 9.3 Retry and Failure Policy
+
+The designed registration lifecycle distinguishes:
+
+- **Transient failures:** temporary storage or database unavailability.
+- **Ambiguous outcomes:** the operation may have succeeded even though confirmation was lost.
+- **Permanent failures:** definitive validation or unsupported-operation failures.
+- **Integrity failures:** mismatched content or unexpected existing objects.
+- **Operational failures:** missing staging data, permissions problems, or cleanup failures.
+
+Recoverable failures should enter a scheduled retry state.
+
+Integrity uncertainty should require investigation rather than an unsafe automatic retry.
+
+After the configured automatic-attempt limit, an operation should enter `NEEDS_ATTENTION` rather than being silently discarded.
+
+The initial proposed operational defaults are:
+
+| Setting | Proposed value |
+|---|---:|
+| Maximum automatic claims | 8 |
+| Initial retry delay | 5 seconds |
+| Backoff multiplier | 2 |
+| Maximum retry delay | 15 minutes |
+| Retry jitter | ±20% |
+| Lease duration | 2 minutes |
+| Lease renewal interval | 30 seconds |
+
+These are design defaults, not currently operational worker configuration.
 
 ## 10. Storage Architecture
 
-File storage is accessed through a defined abstraction so application services
-remain independent of the underlying storage provider.
+File storage is accessed through defined abstractions so application services remain independent of the underlying storage provider.
 
 ### 10.1 Storage Interface
 
-The `StorageBackend` structural protocol defines the storage operations:
+The `StorageBackend` structural protocol defines the current storage operations:
 
-- `store(source, storage_key)` — atomically persist a file under an
-  application-generated key.
+- `store(source, storage_key)` — atomically persist a file under an application-generated key.
 - `delete(storage_key)` — remove a stored object.
 - `exists(storage_key)` — check whether an object exists.
 
-The storage contract requires implementations to publish complete objects
-atomically. A failed store operation must not publish a new object or modify
-an existing object at the requested key.
+The storage contract requires implementations to publish complete objects atomically.
 
-Application services should depend on this protocol rather than concrete
-storage implementations.
+A failed store operation must not publish a new object or modify an existing object at the requested key.
+
+Application services should depend on this protocol rather than concrete storage implementations.
+
+**Future extension:**
+
+Durable registration requires storage content verification, including actual size and SHA-256 digest.
+
+The storage abstraction must be extended with an explicit inspection or verification capability before the durable worker relies on it.
+
+The existing three-method protocol does not yet provide this complete capability.
 
 ### 10.2 Local Storage Implementation
 
@@ -548,22 +692,20 @@ Its current behavior includes:
 - Keeps original filenames separate from physical storage keys.
 - Rejects source paths that are symbolic links or non-regular files.
 - Writes objects to temporary files inside the storage root.
-- Flushes and synchronizes completed temporary file contents.
+- Flushes and synchronizes completed temporary-file contents.
 - Publishes completed objects atomically using a hard link.
 - Prevents overwriting an existing storage object.
 - Inspects existing objects using `lstat`.
 - Rejects symbolic links and non-regular destination objects.
 - Offloads blocking filesystem operations through `asyncio.to_thread`.
 
-Temporary-file cleanup is attempted after storage operations. If cleanup
-continues to fail after retries, the storage operation can still succeed
-when the canonical object has already been published. The remaining temporary
-artifact is logged and is not exposed as a storage object through the
-canonical storage-key interface.
+Temporary-file cleanup is attempted after storage operations. If cleanup continues to fail after retries, the storage operation can still succeed when the canonical object has already been published.
 
-The storage root must remain application-controlled. The current implementation
-does not attempt to protect against every possible race involving a hostile
-local process with filesystem access.
+The remaining temporary artifact is logged and is not exposed as a storage object through the canonical storage-key interface.
+
+The storage root must remain application-controlled.
+
+The current implementation does not attempt to protect against every possible race involving a hostile local process with filesystem access.
 
 ### 10.3 Storage Backend Factory
 
@@ -573,9 +715,11 @@ Currently supported:
 
 - `local` — creates `LocalStorageBackend`.
 
-The `s3` configuration is recognized but not implemented. Selecting it raises
-an explicit `UnsupportedStorageBackendError`. The application must never
-silently fall back to local storage when a requested backend is unavailable.
+The `s3` configuration is recognized but not implemented.
+
+Selecting it raises an explicit `UnsupportedStorageBackendError`.
+
+The application must never silently fall back to local storage when a requested backend is unavailable.
 
 ### 10.4 Configuration
 
@@ -583,81 +727,277 @@ Storage and acquisition configuration are managed through application settings:
 
 - `STORAGE_BACKEND` — configured storage provider.
 - `STORAGE_LOCAL_PATH` — local storage root.
-- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum staged upload size,
-  defaulting to 100 MiB.
+- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum staged upload size, defaulting to 100 MiB.
 
-The staging service enforces the configured size limit incrementally while
-consuming asynchronous byte chunks. It does not rely on a declared
-`Content-Length` value.
+The staging service enforces the configured size limit incrementally while consuming asynchronous byte chunks.
+
+It does not rely on a declared `Content-Length` value.
 
 ### 10.5 File Staging
 
-The file staging service provides a temporary acquisition boundary before
-persistent storage and database registration.
+The current file staging service provides an ephemeral acquisition boundary before persistent storage and database registration.
 
-Its current responsibilities include:
+Its responsibilities include:
 
 - Create a temporary staging file.
-- Consume asynchronous byte chunks without loading the entire upload into
-  memory.
+- Consume asynchronous byte chunks without loading the entire upload into memory.
 - Enforce the configured maximum size while streaming.
 - Calculate a SHA-256 digest incrementally.
 - Record the final size and digest.
 - Flush and synchronize the staged file.
-- Remove the temporary file when the staging context exits, including
-  failure paths.
+- Remove the temporary file when the staging context exits, including failure paths.
 
-The staging service does not expose an HTTP upload endpoint. API-level
-request handling, authentication, authorization, and upload orchestration
-remain separate implementation work.
+This staging mechanism is temporary and scoped to the current staging workflow.
 
-### 10.6 File Registration and Transaction Consistency
+It is not durable across process termination and must not be treated as the durable staging subsystem required by the future registration recovery architecture.
 
-The file registration service coordinates project validation, optional
-ingestion-batch validation, persistent storage, and database registration.
+The staging service does not expose an HTTP upload endpoint.
+
+API-level request handling, authentication, authorization, and upload orchestration remain separate implementation work.
+
+### 10.6 Durable Registration Architecture
+
+**Status: Database model and schema implemented; processing workflow designed but not implemented.**
+
+The durable registration architecture separates three concepts:
+
+- `FileRegistrationOperation` — durable intent and execution state.
+- `FileAsset` — successfully registered file metadata.
+- `IngestionBatch` — grouping and lifecycle of accepted file registrations.
+
+PostgreSQL is authoritative for registration-operation state.
+
+The operation record must exist before asynchronous processing begins.
+
+#### 10.6.1 Registration Operation Model
+
+The implemented `FileRegistrationOperation` model records:
+
+- Operation UUID.
+- Project ID.
+- Optional ingestion-batch ID.
+- Registration status.
+- Storage backend and deterministic storage key.
+- Durable staging key.
+- Original filename and extension.
+- Declared media type.
+- File size and SHA-256 digest.
+- Attempt count.
+- Lease generation.
+- Lease owner and expiration.
+- Next retry time.
+- Idempotency key.
+- Request fingerprint.
+- Last error and error code.
+- Creation and update timestamps.
+
+The database enforces important invariants, including:
+
+- Project-scoped idempotency-key uniqueness.
+- Unique staging keys.
+- Unique operation storage locations.
+- Nonnegative attempt count, lease generation, and file size.
+- Lease fields being present only for `PROCESSING`.
+- Retry scheduling being present only for `RETRY_WAIT`.
+- Project and ingestion-batch ownership consistency.
+- Valid registration status values.
+- A nullable, unique `FileAsset.registration_operation_id` relationship.
+
+The nullable operation reference permits existing or unmanaged file assets to remain valid.
+
+One registration operation can be associated with at most one `FileAsset`.
+
+#### 10.6.2 Registration State Machine
+
+The database model supports six states:
+
+| State | Meaning |
+|---|---|
+| `PENDING` | Durable registration intent accepted and awaiting processing. |
+| `PROCESSING` | A worker currently owns the operation lease. |
+| `RETRY_WAIT` | A recoverable failure occurred and retry is scheduled. |
+| `COMPLETED` | Permanent object verified and FileAsset committed. |
+| `FAILED` | Definitive permanent failure with no retained permanent object or FileAsset. |
+| `NEEDS_ATTENTION` | Integrity or recovery uncertainty requires investigation. |
+
+Designed transitions:
+
+```mermaid
+stateDiagram-v2
+    [*] --> PENDING
+
+    PENDING --> PROCESSING
+    RETRY_WAIT --> PROCESSING
+
+    PROCESSING --> COMPLETED
+    PROCESSING --> RETRY_WAIT
+    PROCESSING --> FAILED
+    PROCESSING --> NEEDS_ATTENTION
+
+    NEEDS_ATTENTION --> PENDING: Authorized repair and requeue
+
+    COMPLETED --> [*]
+    FAILED --> [*]
+```
+
+Lease reclamation is a new processing claim with a higher fencing generation, not a separate business status.
+
+`COMPLETED` and `FAILED` are terminal states.
+
+A failed terminal operation is not silently reopened. A new attempt after terminal failure requires a new registration operation.
+
+`NEEDS_ATTENTION` must not be automatically reset without an explicit recovery decision.
+
+#### 10.6.3 Idempotent Admission
+
+Registration admission must accept an idempotency key scoped to a project.
+
+The intended behavior is:
+
+- Same project and same key with the same request fingerprint: return the existing operation.
+- Same project and same key with a different fingerprint: return a conflict.
+- Same key in different projects: independent operations are allowed.
+
+The request fingerprint identifies the logical registration request and its content.
+
+The unique database constraint prevents concurrent admissions from creating duplicate operations for the same project and key.
+
+The admission transaction must lock and validate the target project.
+
+A project must be `ACTIVE` when a registration intent is accepted.
+
+Once accepted, an operation may finish even if the project is archived later. Archiving prevents new registration admission; it does not invalidate previously accepted work.
+
+#### 10.6.4 Deterministic Storage Publication
+
+Each registration operation receives an immutable, deterministic storage key.
+
+Workers must never overwrite an existing permanent object.
+
+The designed publication behavior is:
+
+1. If no object exists, publish the staged content.
+2. If an object exists and its actual size and SHA-256 match the operation, treat publication as successful.
+3. If an object exists with different content, treat it as an integrity conflict.
+4. If object integrity cannot be determined, retry safely or enter `NEEDS_ATTENTION`.
+
+Storage verification must inspect actual content rather than trusting metadata supplied by the caller.
+
+#### 10.6.5 Database Finalization
+
+After permanent storage publication and verification, the worker creates the `FileAsset` record and marks the registration operation `COMPLETED` in the same PostgreSQL transaction.
+
+The operation must not become `COMPLETED` unless its corresponding asset is committed.
+
+A unique operation reference on `FileAsset` prevents multiple assets from being associated with the same registration operation.
+
+The database transaction does not include the filesystem operation. Recovery must therefore handle failures between publication and database finalization.
+
+#### 10.6.6 Ambiguous Commit Recovery
+
+A worker can lose its database connection after PostgreSQL commits but before the worker receives confirmation.
+
+The worker must not interpret a missing acknowledgement as proof that the transaction failed.
+
+In particular, it must not blindly delete a published object after an ambiguous finalization outcome.
+
+Recovery must inspect authoritative database state:
+
+- If the operation is `COMPLETED`, treat registration as successful.
+- If it remains `PROCESSING` and its lease expires, reclaim it with a higher generation.
+- If the permanent object exists and matches the expected content, finalize the database state.
+- If the object is missing but durable staging is available, publish it again.
+- If the object exists with unexpected content, enter `NEEDS_ATTENTION`.
+
+This avoids treating uncertain commit outcomes as ordinary failures.
+
+#### 10.6.7 Durable Staging
+
+The future durable staging subsystem is separate from the current ephemeral staging service.
+
+Its proposed layout is:
+
+```text
+data/
+├── staging/
+│   ├── incoming/
+│   │   └── <staging-key>.part
+│   └── ready/
+│       └── <staging-key>
+└── storage/
+    └── <storage-key>
+```
+
+Responsibilities:
+
+- Write incomplete uploads under `incoming`.
+- Enforce upload limits while streaming.
+- Flush and synchronize completed content.
+- Atomically rename completed uploads into `ready`.
+- Keep staging and permanent storage roots logically separate.
+- Preserve ready content while a nonterminal registration operation references it.
+- Support idempotent cleanup.
+
+The incoming-to-ready rename requires both directories to reside on the same filesystem.
+
+Durable staging and permanent storage do not need to share a filesystem.
+
+A committed registration operation referencing a staging key represents the durable claim on that staged content. A separate staging database record is not required by the initial design.
+
+Incomplete uploads that have not been admitted do not have registration-operation records. A staging janitor must remove abandoned partial uploads only after a conservative expiration period.
+
+Cleanup of ready staging content must coordinate with registration admission.
+
+The proposed mechanism uses a PostgreSQL transaction-scoped advisory lock keyed by staging identity. Admission and cleanup must use the same locking convention so cleanup cannot remove content concurrently being admitted.
+
+Nonterminal registration operations protect their staging objects.
+
+Completed or failed operations with leftover staging files may be cleaned up asynchronously.
+
+A missing staging object referenced by an unfinished operation is a recovery condition, not permission to silently discard the operation.
+
+Cleanup failure must remain observable and retryable. It must never reverse a successfully completed registration.
+
+Filesystem synchronization improves durability but does not guarantee survival under every hardware, filesystem, or operating-system failure.
+
+### 10.7 Current File Registration Implementation
+
+The existing `register_staged_file` service coordinates project validation, optional ingestion-batch validation, persistent storage, and database registration.
 
 Its current workflow:
 
-1. Validate the staged-file metadata and digest.
-2. Verify the staged path refers to a regular file and independently
-   calculate its actual size and SHA-256 digest.
+1. Validate staged-file metadata and digest.
+2. Verify the staged path refers to a regular file and independently calculate its actual size and SHA-256 digest.
 3. Validate the target project and, when supplied, its ingestion batch.
 4. Store the file using an application-generated storage key.
 5. Create and flush the `FileAsset` database record.
 6. Commit the database transaction.
 
-Project and ingestion-batch rows are locked during registration to protect
-the relevant state checks. The service owns its database transaction and
-expects a session without an already active transaction.
+Project and ingestion-batch rows are locked during registration to protect the relevant state checks.
 
-Filesystem storage and PostgreSQL cannot participate in one atomic
-transaction. The current implementation therefore uses best-effort
-compensation: if registration fails after storage succeeds, it attempts to
-delete the newly stored object.
+The service owns its database transaction and expects a session without an already active transaction.
 
-This is not a guarantee of atomic consistency across the database and storage
-systems. In particular, an ambiguous database commit outcome can make it
-impossible for the service to know whether the database transaction committed
-before compensation runs. A successful database commit followed by a lost
-commit acknowledgement could therefore leave a database record whose object
-was deleted during compensation.
+Filesystem storage and PostgreSQL cannot participate in one atomic transaction.
+
+The current implementation therefore uses best-effort compensation: if registration fails after storage succeeds, it attempts to delete the newly stored object.
+
+This is not a guarantee of atomic consistency across the database and storage systems.
+
+In particular, an ambiguous database commit outcome can make it impossible for the service to know whether the database transaction committed before compensation runs.
+
+A successful database commit followed by a lost commit acknowledgement could therefore leave a database record whose object was deleted during compensation.
 
 Cleanup can also fail, leaving an orphaned storage object.
 
-Production-grade cross-system consistency requires durable reconciliation
-for both orphaned storage objects and database records referencing missing
-objects. A durable registration-operation record or transactional outbox
-may be needed to support that recovery process. These mechanisms are not
-implemented yet.
+The current service is a transitional implementation. The durable operation architecture in Section 10.6 is intended to replace blind compensation as the foundation for recoverable registration.
 
-### 10.7 Future Implementations
+The durable worker, durable staging, idempotent admission workflow, and reconciliation process are not implemented yet.
 
-The abstraction allows additional providers, including S3-compatible object
-storage, without coupling application services to provider-specific APIs.
+### 10.8 Future Storage Implementations
 
-New implementations must preserve the storage interface's safety and
-consistency expectations, including atomic publication and no-overwrite
-behavior.
+The abstraction allows additional providers, including S3-compatible object storage, without coupling application services to provider-specific APIs.
+
+New implementations must preserve the storage interface's safety and consistency expectations, including atomic publication, content verification, and no-overwrite behavior.
 
 ## 11. AI Provider Architecture
 
@@ -748,11 +1088,23 @@ Untrusted files must be treated as potentially hostile.
 
 Parsing and transformation should be isolated appropriately, with stronger process isolation introduced for higher-risk adapters.
 
+Registration operations must also enforce:
+
+- Project ownership and authorization at the API boundary.
+- Project state validation during admission.
+- Project-scoped idempotency.
+- Immutable storage-key assignment.
+- Lease-generation fencing.
+- No-overwrite storage behavior.
+- Explicit handling of integrity conflicts.
+
+Service-layer project validation is not a substitute for authentication or API-level resource authorization.
+
 ## 14. Observability
 
 The platform should produce structured operational information.
 
-Initial observability capabilities:
+Initial observability capabilities include:
 
 - Structured application logs.
 - Processing job identifiers.
@@ -763,11 +1115,23 @@ Initial observability capabilities:
 - Storage errors.
 - Provider errors.
 
+Durable registration observability should additionally include:
+
+- Registration operation ID.
+- Operation state transitions.
+- Attempt count.
+- Lease generation.
+- Lease ownership and expiration.
+- Retry scheduling.
+- Error classification.
+- Reconciliation outcomes.
+- Staging cleanup failures.
+
 Sensitive file content, credentials, and API keys must not be written into logs.
 
 ## 15. Testing Architecture
 
-Testing will operate at several levels.
+Testing operates at several levels.
 
 ### Unit Tests
 
@@ -783,6 +1147,10 @@ Validate interactions between:
 - Adapters and engine orchestration.
 - Storage and application services.
 
+Database integration tests must verify database-enforced constraints, not only application-level validation.
+
+Durable registration integration tests must eventually verify transaction boundaries, concurrent admission, lease ownership, fencing, and recovery.
+
 ### End-to-End Tests
 
 Validate complete user workflows.
@@ -794,6 +1162,26 @@ Ensure each adapter satisfies its declared contracts and expected failure behavi
 ### Security and Resource Tests
 
 Evaluate malicious inputs, oversized files, archive expansion, timeouts, and resource consumption.
+
+### Recovery and Failure-Injection Tests
+
+The durable registration implementation must eventually test:
+
+- Worker termination during publication.
+- Worker termination during finalization.
+- Lease expiration and reclaim.
+- Stale worker fencing.
+- Duplicate delivery.
+- Concurrent idempotent admission.
+- Same idempotency key with conflicting content.
+- Ambiguous database commit acknowledgement.
+- Existing object with matching content.
+- Existing object with mismatched content.
+- Missing durable staging content.
+- Storage unavailability.
+- Cleanup failure after successful registration.
+
+These are future test requirements, not claims of currently implemented recovery coverage.
 
 ## 16. Initial Repository Mapping
 
@@ -820,9 +1208,11 @@ Evaluate malicious inputs, oversized files, archive expansion, timeouts, and res
 
 This mapping is an initial responsibility allocation. Module boundaries may be refined as implementation reveals actual dependencies.
 
+The presence of a directory in this mapping describes its intended responsibility and does not necessarily indicate that the directory or component has been implemented.
+
 ## 17. Architectural Constraints
 
-The following constraints govern initial implementation:
+The following constraints govern implementation:
 
 1. No premature microservices.
 2. No mandatory AI dependency.
@@ -834,6 +1224,12 @@ The following constraints govern initial implementation:
 8. No assumption that successful execution proves output correctness.
 9. No direct use of Redis as the durable source of application truth.
 10. No claim of universal file-format support without tested implementations.
+11. No claim of atomic consistency between PostgreSQL and external storage.
+12. No blind deletion of a published object after an ambiguous database commit.
+13. No worker finalization without validating its current lease generation.
+14. No overwriting permanent objects during idempotent publication.
+15. No automatic disposal of unfinished operations whose recovery outcome is uncertain.
+16. No removal of staging content while a nonterminal operation depends on it.
 
 ## 18. Future Architectural Evolution
 
@@ -848,17 +1244,56 @@ Potential future improvements include:
 - Object storage integration.
 - Local model orchestration.
 - Enterprise access controls.
+- Durable registration workers and reconciliation.
+- Staging lifecycle management.
+- Operational repair and recovery tooling.
 
 These are architectural extension points, not commitments to implement them immediately.
 
----
-
 ## 19. Architecture Status
 
-**Current status:** Proposed architecture.
+**Document status:** Active — Evolving.
 
-**Implementation status:** Foundation stage.
+**Current implementation milestone:** M2 — File Management Foundation.
 
-The architecture will be reviewed and refined as concrete implementation decisions are made.
+**Current engineering focus:** Sprint 5A — Durable File Registration Database Foundation.
 
-Significant changes must be recorded as architectural decision records under `docs/decisions/`.
+### Implemented Foundations
+
+- Modular FastAPI backend foundation.
+- Structured logging and request tracing.
+- Standardized API error handling.
+- Initial PostgreSQL domain schema.
+- SQLAlchemy models and Alembic migrations.
+- Local storage abstraction and implementation.
+- Ephemeral asynchronous file staging.
+- Staged-file verification.
+- Existing best-effort file registration service.
+- Durable `FileRegistrationOperation` database model.
+- Six-state registration status model.
+- Database constraints for registration invariants.
+- Project-scoped idempotency uniqueness.
+- FileAsset-to-registration-operation relationship.
+
+### Designed but Not Yet Implemented
+
+- Durable staging subsystem.
+- Registration admission service using idempotency keys.
+- Registration worker and lease claiming.
+- Lease renewal and fencing enforcement.
+- Idempotent content-aware storage publication.
+- Atomic database finalization of FileAsset and operation state.
+- Automatic retry scheduling.
+- Ambiguous-commit recovery.
+- Staging janitor and safe cleanup coordination.
+- Automated storage/database reconciliation.
+
+### Current Status
+
+The database foundation for durable registration has been implemented and migrated.
+
+The state model and recovery architecture have been defined, but the complete durable registration workflow is still future implementation work.
+
+The existing registration service retains its best-effort compensation behavior until the durable workflow replaces it.
+
+Significant architectural changes must be recorded as architectural decision records under `docs/decisions/`.

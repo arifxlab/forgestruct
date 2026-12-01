@@ -85,6 +85,7 @@ data/
 /storage/
 uploads/
 artifacts/
+backups/
 
 # Generated documentation
 docs/generated/

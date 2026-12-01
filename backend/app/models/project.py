@@ -7,17 +7,14 @@ from uuid import UUID
 from backend.app.db.base import Base
 from backend.app.models.enums import ProjectStatus, database_enum
 from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    String,
-    Text,
-)
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, String, Text
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
+    from backend.app.models.file_registration_operation import (
+        FileRegistrationOperation,
+    )
     from backend.app.models.ingestion_batch import IngestionBatch
     from backend.app.models.workspace import Workspace
 
@@ -80,6 +77,12 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     file_assets: Mapped[list[FileAsset]] = relationship(
         "FileAsset",
+        back_populates="project",
+        passive_deletes=True,
+    )
+
+    registration_operations: Mapped[list[FileRegistrationOperation]] = relationship(
+        "FileRegistrationOperation",
         back_populates="project",
         passive_deletes=True,
     )

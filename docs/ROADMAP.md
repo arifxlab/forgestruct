@@ -1,9 +1,10 @@
+
 # ForgeStruct — Product and Engineering Roadmap
 
 **Document:** Product and Engineering Roadmap
-**Version:** 0.1
-**Status:** Proposed
-**Last Updated:** 2026-11-30
+**Version:** 0.2
+**Status:** Active — Evolving
+**Last Updated:** 2026-12-01
 
 ---
 
@@ -20,6 +21,8 @@ Development will follow these principles:
 - Preserve original user data throughout transformations.
 - Verify every meaningful capability.
 - Avoid premature microservices and unnecessary dependencies.
+- Treat data integrity and recovery as architectural requirements, not optional hardening.
+- Distinguish implemented capabilities from designed and planned capabilities.
 
 Milestones are dependency-driven rather than tied to arbitrary calendar deadlines.
 
@@ -126,66 +129,140 @@ Establish the backend application architecture and operational API foundation.
 
 ### Objective
 
-Establish secure file registration, metadata management, and storage abstractions.
+Establish secure file registration, metadata management, durable storage, and reliable file lifecycle management.
 
 ### Deliverables
 
-- Project data model.
+- Workspace and project data models.
+- Ingestion batch model.
 - File metadata model.
+- Durable file registration operation model.
 - File registration API.
 - Storage abstraction.
 - Local storage implementation.
+- Durable staging subsystem.
 - Cryptographic hashing.
 - File size enforcement.
-- File inventory.
+- File inventory and retrieval.
 - File lifecycle states.
+- Idempotent registration.
+- Registration recovery and reconciliation.
 - Initial upload and registration workflows.
 
-### Implemented Foundation
+### 5.1 Implemented Foundation
 
-The following components have been implemented and verified:
+The following components have been implemented and verified.
+
+**Domain persistence**
 
 - Workspace, Project, IngestionBatch, and FileAsset persistence models.
+- Project and ingestion-batch ownership relationships.
+- Database constraints for file and batch integrity.
+- File lifecycle status definitions.
+- SQLAlchemy asynchronous database integration.
+
+**Storage**
+
 - StorageBackend structural protocol.
 - Local filesystem storage implementation.
 - UUID-based storage keys independent of original filenames.
 - Atomic object publication without overwriting existing objects.
 - Explicit storage errors and temporary-file cleanup handling.
 - Storage backend factory with explicit rejection of unsupported S3 configuration.
+
+**File acquisition and registration**
+
 - Configurable maximum file size, defaulting to 100 MiB.
 - Asynchronous chunk-based file staging.
 - Incremental upload-size enforcement and SHA-256 calculation.
 - Temporary staging-file cleanup.
 - Staged-file metadata and content verification.
 - File registration application service.
-- Project-state and optional ingestion-batch validation.
+- Project-state validation.
+- Optional ingestion-batch ownership and state validation.
 - Database persistence and best-effort storage compensation.
-- Unit and integration tests for staging, storage, and registration workflows.
+- Cancellation handling for in-flight filesystem operations.
 
-### Remaining Work
+**Durable registration database foundation — Sprint 5A**
+
+- FileRegistrationOperation persistence model.
+- Six registration operation states:
+  - PENDING.
+  - PROCESSING.
+  - RETRY_WAIT.
+  - COMPLETED.
+  - FAILED.
+  - NEEDS_ATTENTION.
+- Project-scoped idempotency-key uniqueness.
+- Durable staging-key identity.
+- Deterministic registration storage-location identity.
+- Lease and retry-schedule database constraints.
+- Nonnegative counter and file-size constraints.
+- Project and ingestion-batch ownership integrity.
+- Nullable unique FileAsset-to-registration-operation relationship.
+- Alembic migration for the durable registration operation schema.
+- PostgreSQL integration tests for registration operation constraints and relationships.
+
+The database model and constraints establish the persistence foundation for recovery. They do not mean that the durable worker, staging lifecycle, or reconciliation workflow is already operational.
+
+### 5.2 Remaining Work
+
+**Durable registration lifecycle**
+
+- Dedicated durable staging subsystem.
+- Separation of incomplete uploads from ready staging objects.
+- Durable registration admission and idempotency handling.
+- PostgreSQL-backed worker claiming.
+- Worker lease renewal and expiration recovery.
+- Lease-generation fencing against stale workers.
+- Deterministic, idempotent permanent storage publication.
+- Existing-object content verification.
+- Atomic database finalization of FileAsset and registration operation.
+- Recovery from ambiguous database commit outcomes.
+- Retry classification and backoff.
+- NEEDS_ATTENTION investigation workflow.
+
+**Staging and storage recovery**
+
+- Staging cleanup coordination with registration admission.
+- Safe cleanup of abandoned incomplete uploads.
+- Cleanup of unreferenced ready staging objects.
+- Recovery handling for missing staging content.
+- Reconciliation of orphaned permanent storage objects.
+- Detection of database references to missing permanent objects.
+- Observable and retryable cleanup failures.
+
+**Application interfaces**
 
 - File registration and upload API endpoints.
 - Authentication and resource-level authorization.
 - File inventory and retrieval endpoints.
 - Complete client-facing upload and registration workflows.
-- Durable reconciliation of orphaned storage objects and database records
-  referencing missing objects.
-- Recovery handling for ambiguous database commit outcomes.
-- Production-grade cross-system consistency guarantees.
+
+**File processing and security**
+
 - Actual file-format identification and classification.
 - Malware scanning and quarantine workflows.
 - Multi-file and directory acquisition.
 
-### Exit Criteria
+### 5.3 Exit Criteria
 
-- Supported files can be registered.
-- Metadata is persisted.
-- File hashes are calculated correctly.
+- Supported files can be registered through the application interface.
+- Metadata is persisted correctly.
+- File hashes are calculated and verified.
 - Storage access is abstracted from application services.
 - Invalid and oversized files are rejected.
 - Original files remain protected.
-- File registration tests pass.
-- Storage and database failure paths are tested, with durable recovery and reconciliation mechanisms implemented.
+- Registration is idempotent within its defined project scope.
+- Durable staging survives application-process interruption within documented storage durability limits.
+- Worker recovery handles expired leases and stale workers safely.
+- Ambiguous database outcomes can be reconciled without blindly deleting potentially committed objects.
+- Storage and database failure paths are tested.
+- Orphaned and missing storage references can be detected and reconciled.
+- Authentication and resource-level authorization protect file operations.
+- Required unit and integration tests pass.
+
+M2 remains in progress until its acceptance criteria are satisfied.
 
 ---
 
@@ -517,12 +594,16 @@ The following requirements apply throughout development.
 - Database migration discipline.
 - Reproducible dependencies.
 - Original data preservation.
+- Explicit recovery behavior for cross-system operations.
+- Observable cleanup and reconciliation failures.
 
 ### Documentation
 
 Every significant implementation should update relevant documentation.
 
 Architecture changes must be recorded in architectural decision records.
+
+Documentation must distinguish implemented behavior from architectural decisions and future requirements.
 
 ### Git Discipline
 
@@ -533,6 +614,8 @@ Each completed sprint should have:
 - Passing quality checks.
 - A meaningful commit.
 - A successful push.
+
+A sprint must not be marked complete solely because its code has been written.
 
 ---
 
@@ -546,35 +629,98 @@ Changes affecting security, product scope, data integrity, or architectural boun
 
 Every milestone must have explicit deliverables and measurable exit criteria.
 
+Progress reporting must distinguish:
+
+- **Implemented:** Code or configuration exists.
+- **Verified:** Relevant tests or operational checks provide evidence.
+- **Designed:** An architectural approach has been defined but not implemented.
+- **Planned:** Work remains to be designed or implemented.
+
+A database schema supporting a future workflow must not be reported as proof that the workflow is operational.
+
 ---
 
 ## 17. Current Project Status
 
 **Current milestone:** M2 — File Management Foundation.
 
-**Current sprint:** Sprint 4 — File Staging and Registration Foundation.
+**Current work:** Sprint 5A — Durable File Registration Database Foundation.
 
 **Completed milestones:**
 
 - M1 — Backend Foundation.
 
-**Implemented and verified:**
+### 17.1 Implemented and Verified
 
-The domain persistence models, storage abstraction, local storage adapter,
-backend factory, asynchronous file staging service, incremental size
-enforcement, SHA-256 calculation, file registration service, and initial
-database/storage integration tests are implemented.
+The following capabilities are implemented:
 
-The latest verified test baseline is 97 passed and 2 skipped (99 collected),
-with Ruff linting, formatting, and Mypy checks passing.
+- Domain persistence models.
+- Storage abstraction and local storage adapter.
+- Backend storage factory.
+- Asynchronous file staging.
+- Incremental size enforcement.
+- SHA-256 calculation.
+- Staged-file verification.
+- File registration service.
+- Project and ingestion-batch validation.
+- Database/storage integration.
+- Durable registration operation model.
+- Six-state registration lifecycle definitions.
+- Database-enforced registration operation constraints.
+- Project-scoped idempotency uniqueness.
+- Staging and storage-location uniqueness.
+- FileAsset-to-registration-operation relationship.
+- PostgreSQL migration and integration tests.
 
-File staging waits for in-flight filesystem worker operations to complete
-before propagating cancellation, preventing write/cleanup races.
+### 17.2 Current Verification Baseline
 
-**Remaining implementation focus:**
+Latest verified results as of 2026-12-01:
 
-Client-facing upload and registration APIs, file inventory, authentication
-and authorization, and durable cross-system storage/database reconciliation.
+| Verification | Result |
+|---|---|
+| Pytest | 118 passed, 2 skipped |
+| Total collected tests | 120 |
+| Ruff lint | Passed |
+| Ruff formatting | 60 files already formatted |
+| Mypy | No issues in 33 source files |
+| Alembic consistency check | No new upgrade operations |
+| Database migration | `b8128cf55e81` applied |
+| Migration head | `b8128cf55e81` |
 
-M2 remains in progress. Its exit criteria must be satisfied before the
-milestone can be marked complete.
+The two skipped tests concern symbolic-link creation on Windows under the current environment's permissions.
+
+### 17.3 Designed but Not Yet Implemented
+
+The following architecture has been defined but is not operational:
+
+- Dedicated durable staging subsystem.
+- Durable registration admission workflow.
+- PostgreSQL-backed recovery worker.
+- Worker leases and lease renewal.
+- Lease-generation fencing.
+- Deterministic storage publication and content reconciliation.
+- Atomic FileAsset and operation finalization.
+- Recovery from ambiguous commit outcomes.
+- Retry scheduling and backoff.
+- Staging cleanup coordination.
+- Automatic orphan and missing-object reconciliation.
+- NEEDS_ATTENTION investigation workflow.
+
+### 17.4 Remaining Implementation Focus
+
+The immediate M2 focus is to implement the durable staging and registration lifecycle using PostgreSQL as the source of truth.
+
+Subsequent work will implement worker recovery, storage reconciliation, API admission, authentication and authorization, file inventory, and complete upload workflows.
+
+Actual file-format identification, malware scanning, and multi-file acquisition remain additional M2 requirements.
+
+### 17.5 Project Progress
+
+- M0 — Engineering Foundation: In Progress.
+- M1 — Backend Foundation: Completed.
+- M2 — File Management Foundation: In Progress.
+- M3–M11: Planned.
+
+M2 must satisfy its documented exit criteria before the project advances to M3.
+
+The current Sprint 5A database foundation is a verified step toward durable registration, not completion of the file management milestone.

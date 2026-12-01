@@ -12,16 +12,14 @@ from backend.app.models.enums import (
 )
 from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 from backend.app.models.project import Project
-from sqlalchemy import (
-    CheckConstraint,
-    DateTime,
-    ForeignKey,
-    UniqueConstraint,
-)
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, UniqueConstraint
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
+    from backend.app.models.file_registration_operation import (
+        FileRegistrationOperation,
+    )
 
 
 class IngestionBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -78,4 +76,15 @@ class IngestionBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         passive_deletes=True,
         overlaps="file_assets,project",
+    )
+
+    registration_operations: Mapped[list[FileRegistrationOperation]] = relationship(
+        "FileRegistrationOperation",
+        back_populates="ingestion_batch",
+        primaryjoin=lambda: (
+            IngestionBatch.id
+            == foreign(Base.metadata.tables["file_registration_operations"].c.ingestion_batch_id)
+        ),
+        passive_deletes=True,
+        overlaps="registration_operations,project",
     )

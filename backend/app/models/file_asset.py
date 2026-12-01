@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from typing import TYPE_CHECKING
 from uuid import UUID
 
 from backend.app.db.base import Base
@@ -17,6 +18,11 @@ from sqlalchemy import (
     UniqueConstraint,
 )
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
+
+if TYPE_CHECKING:
+    from backend.app.models.file_registration_operation import (
+        FileRegistrationOperation,
+    )
 
 
 class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -46,6 +52,10 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "storage_key",
             name="uq_file_assets_storage_location",
         ),
+        UniqueConstraint(
+            "registration_operation_id",
+            name="uq_file_assets_registration_operation_id",
+        ),
         ForeignKeyConstraint(
             ["project_id", "ingestion_batch_id"],
             ["ingestion_batches.project_id", "ingestion_batches.id"],
@@ -64,6 +74,14 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     ingestion_batch_id: Mapped[UUID | None] = mapped_column(
         nullable=True,
         index=True,
+    )
+
+    registration_operation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "file_registration_operations.id",
+            ondelete="RESTRICT",
+        ),
+        nullable=True,
     )
 
     original_filename: Mapped[str] = mapped_column(
@@ -120,4 +138,9 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         back_populates="file_assets",
         primaryjoin=lambda: IngestionBatch.id == foreign(FileAsset.ingestion_batch_id),
         overlaps="file_assets,project",
+    )
+
+    registration_operation: Mapped[FileRegistrationOperation | None] = relationship(
+        "FileRegistrationOperation",
+        back_populates="file_asset",
     )
