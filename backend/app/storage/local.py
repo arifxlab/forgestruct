@@ -1,4 +1,5 @@
 import asyncio
+import hashlib
 import os
 import shutil
 import stat
@@ -7,6 +8,7 @@ from pathlib import Path
 from uuid import UUID
 
 from backend.app.core.logging import get_logger
+from backend.app.storage.types import StoredObjectMetadata
 
 logger = get_logger(__name__)
 
@@ -25,6 +27,10 @@ class StorageBackendError(StorageError):
 
 class StorageObjectAlreadyExistsError(StorageError):
     """Raised when a storage key is already occupied."""
+
+
+class StorageObjectNotFoundError(StorageError):
+    """Raised when a required storage object does not exist."""
 
 
 class LocalStorageBackend:
@@ -50,12 +56,20 @@ class LocalStorageBackend:
         return canonical_key
 
     def _ensure_root(self) -> None:
-        """Create the configured storage root if it does not exist."""
+        """Create and validate the configured storage root."""
 
-        self._root.mkdir(parents=True, exist_ok=True)
+        try:
+            self._root.mkdir(parents=True, exist_ok=True)
+            root_stat = self._root.lstat()
+        except OSError as exc:
+            raise StorageBackendError(
+                "Unable to create or inspect the configured storage root."
+            ) from exc
 
-        if not self._root.is_dir():
-            raise StorageBackendError("Configured storage root is not a directory.")
+        if not stat.S_ISDIR(root_stat.st_mode):
+            raise StorageBackendError(
+                "Configured storage root must be a real directory, not a symlink."
+            )
 
     def _get_object_path(self, storage_key: str) -> Path:
         """Resolve a validated storage key inside the storage root."""
@@ -146,6 +160,41 @@ class LocalStorageBackend:
                         ),
                     )
 
+    def _inspect_sync(self, storage_key: str) -> StoredObjectMetadata:
+        """Calculate actual size and SHA-256 without following symlinks."""
+
+        destination = self._get_object_path(storage_key)
+        self._ensure_root()
+
+        try:
+            object_stat = destination.lstat()
+        except FileNotFoundError as exc:
+            raise StorageObjectNotFoundError(
+                "The requested storage object does not exist."
+            ) from exc
+        except OSError as exc:
+            raise StorageBackendError("Unable to inspect stored object.") from exc
+
+        if not stat.S_ISREG(object_stat.st_mode):
+            raise StorageBackendError("Stored object is not a regular file.")
+
+        digest = hashlib.sha256()
+        actual_size = 0
+
+        try:
+            with destination.open("rb") as stored_file:
+                while chunk := stored_file.read(1024 * 1024):
+                    actual_size += len(chunk)
+                    digest.update(chunk)
+        except OSError as exc:
+            raise StorageBackendError("Unable to read stored object.") from exc
+
+        return StoredObjectMetadata(
+            storage_key=storage_key,
+            size_bytes=actual_size,
+            sha256=digest.hexdigest(),
+        )
+
     def _delete_sync(self, storage_key: str) -> None:
         """Delete a stored object without following symlinks."""
 
@@ -186,9 +235,14 @@ class LocalStorageBackend:
         return True
 
     async def store(self, source: Path, storage_key: str) -> None:
-        """Persist a staged file under a platform-generated storage key."""
+        """Persist a staged file under a platform-generated key."""
 
         await asyncio.to_thread(self._store_sync, source, storage_key)
+
+    async def inspect(self, storage_key: str) -> StoredObjectMetadata:
+        """Verify actual stored-object content metadata."""
+
+        return await asyncio.to_thread(self._inspect_sync, storage_key)
 
     async def delete(self, storage_key: str) -> None:
         """Delete a stored object by its storage key."""

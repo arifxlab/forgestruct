@@ -45,3 +45,77 @@ def test_max_upload_size_can_be_configured_using_environment_name(
     settings = build_settings()
 
     assert settings.max_upload_size_bytes == 209715200
+
+
+def test_default_staging_path_is_separate_from_storage() -> None:
+    settings = build_settings()
+
+    assert settings.storage_local_path == "./data/storage"
+    assert settings.staging_local_path == "./data/staging"
+
+
+def test_supports_custom_staging_path(tmp_path) -> None:
+    staging_path = tmp_path / "custom-staging"
+
+    settings = build_settings(staging_local_path=str(staging_path))
+
+    assert settings.staging_local_path == str(staging_path)
+
+
+def test_rejects_empty_staging_path() -> None:
+    with pytest.raises(ValidationError, match="STAGING_LOCAL_PATH"):
+        build_settings(staging_local_path="   ")
+
+
+def test_rejects_identical_staging_and_storage_paths(tmp_path) -> None:
+    shared_path = tmp_path / "shared"
+
+    with pytest.raises(ValidationError, match="separate directory trees"):
+        build_settings(
+            storage_local_path=str(shared_path),
+            staging_local_path=str(shared_path),
+        )
+
+
+def test_rejects_staging_nested_inside_storage(tmp_path) -> None:
+    storage_path = tmp_path / "data" / "storage"
+    staging_path = storage_path / "staging"
+
+    with pytest.raises(ValidationError, match="separate directory trees"):
+        build_settings(
+            storage_local_path=str(storage_path),
+            staging_local_path=str(staging_path),
+        )
+
+
+def test_rejects_storage_nested_inside_staging(tmp_path) -> None:
+    staging_path = tmp_path / "data" / "staging"
+    storage_path = staging_path / "storage"
+
+    with pytest.raises(ValidationError, match="separate directory trees"):
+        build_settings(
+            storage_local_path=str(storage_path),
+            staging_local_path=str(staging_path),
+        )
+
+
+def test_accepts_sibling_staging_and_storage_directories(tmp_path) -> None:
+    settings = build_settings(
+        storage_local_path=str(tmp_path / "storage"),
+        staging_local_path=str(tmp_path / "staging"),
+    )
+
+    assert settings.storage_local_path == str(tmp_path / "storage")
+    assert settings.staging_local_path == str(tmp_path / "staging")
+
+
+def test_staging_path_can_be_configured_using_environment_name(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    staging_path = tmp_path / "environment-staging"
+    monkeypatch.setenv("STAGING_LOCAL_PATH", str(staging_path))
+
+    settings = build_settings()
+
+    assert settings.staging_local_path == str(staging_path)

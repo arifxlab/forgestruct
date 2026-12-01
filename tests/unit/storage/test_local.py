@@ -6,6 +6,7 @@ from backend.app.storage.local import (
     LocalStorageBackend,
     StorageBackendError,
     StorageObjectAlreadyExistsError,
+    StorageObjectNotFoundError,
 )
 
 
@@ -271,3 +272,94 @@ async def test_store_succeeds_when_temp_cleanup_persistently_fails(
     assert await storage.exists(storage_key) is True
     assert cleanup_attempts == 2
     assert len(temporary_files) == 1
+
+
+@pytest.mark.asyncio
+async def test_inspect_rejects_missing_object(storage) -> None:
+    storage_key = "12345678-1234-5678-1234-567812345678"
+
+    with pytest.raises(StorageObjectNotFoundError, match="does not exist"):
+        await storage.inspect(storage_key)
+
+
+@pytest.mark.asyncio
+async def test_inspect_creates_missing_storage_root(storage, tmp_path) -> None:
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    storage_root = tmp_path / "storage"
+
+    with pytest.raises(StorageObjectNotFoundError, match="does not exist"):
+        await storage.inspect(storage_key)
+
+    assert storage_root.is_dir()
+
+
+@pytest.mark.asyncio
+async def test_inspect_rejects_symlink_storage_root(tmp_path) -> None:
+    storage_root = tmp_path / "storage"
+    storage = LocalStorageBackend(storage_root)
+    external_directory = tmp_path / "external"
+    external_directory.mkdir()
+    storage_key = "12345678-1234-5678-1234-567812345678"
+
+    try:
+        storage_root.symlink_to(external_directory, target_is_directory=True)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symbolic link creation is unavailable.")
+
+    with pytest.raises(StorageBackendError, match="real directory"):
+        await storage.inspect(storage_key)
+
+
+@pytest.mark.asyncio
+async def test_inspect_detects_modified_object(storage, tmp_path) -> None:
+    import hashlib
+
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"original content")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    await storage.store(source, storage_key)
+
+    destination = tmp_path / "storage" / storage_key
+    modified_content = b"modified content"
+    destination.write_bytes(modified_content)
+
+    metadata = await storage.inspect(storage_key)
+
+    assert metadata.size_bytes == len(modified_content)
+    assert metadata.sha256 == hashlib.sha256(modified_content).hexdigest()
+
+
+@pytest.mark.asyncio
+async def test_inspect_rejects_symlink_object(storage, tmp_path) -> None:
+    storage_root = tmp_path / "storage"
+    storage_root.mkdir()
+    external_file = tmp_path / "external.txt"
+    external_file.write_text("outside storage", encoding="utf-8")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+
+    try:
+        (storage_root / storage_key).symlink_to(external_file)
+    except (OSError, NotImplementedError):
+        pytest.skip("Symbolic link creation is unavailable.")
+
+    with pytest.raises(StorageBackendError, match="regular file"):
+        await storage.inspect(storage_key)
+
+
+@pytest.mark.asyncio
+async def test_inspect_returns_actual_size_and_sha256(storage, tmp_path) -> None:
+    import hashlib
+
+    source = tmp_path / "source.txt"
+    content = b"ForgeStruct storage inspection"
+    source.write_bytes(content)
+
+    storage_key = "12345678-1234-5678-1234-567812345678"
+
+    await storage.store(source, storage_key)
+
+    metadata = await storage.inspect(storage_key)
+
+    assert metadata.storage_key == storage_key
+    assert metadata.size_bytes == len(content)
+    assert metadata.sha256 == hashlib.sha256(content).hexdigest()

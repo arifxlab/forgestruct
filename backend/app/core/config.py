@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator, model_validator
@@ -34,14 +35,17 @@ class Settings(BaseSettings):
 
     # Redis
     redis_url: SecretStr
-
-    # Background processing
     celery_broker_url: SecretStr
     celery_result_backend: SecretStr
+
+    # Background processing
+    # Redis/Celery will accelerate scheduling but PostgreSQL remains the
+    # source of truth for durable file-registration operations.
 
     # Storage
     storage_backend: Literal["local", "s3"] = "local"
     storage_local_path: str = "./data/storage"
+    staging_local_path: str = "./data/staging"
     max_upload_size_bytes: int = Field(default=104857600, gt=0)
 
     # AI providers
@@ -68,9 +72,17 @@ class Settings(BaseSettings):
             raise ValueError("STORAGE_LOCAL_PATH cannot be empty.")
         return value
 
+    @field_validator("staging_local_path")
+    @classmethod
+    def validate_staging_path(cls, value: str) -> str:
+        value = value.strip()
+        if not value:
+            raise ValueError("STAGING_LOCAL_PATH cannot be empty.")
+        return value
+
     @model_validator(mode="after")
     def validate_security_configuration(self) -> "Settings":
-        """Reject known placeholder secrets and unsafe configuration."""
+        """Reject unsafe configuration and invalid filesystem boundaries."""
 
         secret_values = {
             "POSTGRES_PASSWORD": self.postgres_password.get_secret_value(),
@@ -100,7 +112,24 @@ class Settings(BaseSettings):
             if not self.anthropic_api_key.get_secret_value().strip():
                 raise ValueError("ANTHROPIC_API_KEY cannot be empty.")
 
+        self.validate_storage_boundaries()
+
         return self
+
+    def validate_storage_boundaries(self) -> None:
+        """Keep staging and permanent storage in separate directory trees."""
+
+        storage_root = Path(self.storage_local_path).expanduser().resolve()
+        staging_root = Path(self.staging_local_path).expanduser().resolve()
+
+        storage_contains_staging = staging_root.is_relative_to(storage_root)
+        staging_contains_storage = storage_root.is_relative_to(staging_root)
+
+        if storage_contains_staging or staging_contains_storage:
+            raise ValueError(
+                "STAGING_LOCAL_PATH and STORAGE_LOCAL_PATH must be separate "
+                "directory trees; neither path may contain the other."
+            )
 
 
 @lru_cache(maxsize=1)
