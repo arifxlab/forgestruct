@@ -1,0 +1,555 @@
+import asyncio
+from collections.abc import AsyncGenerator, AsyncIterable
+from dataclasses import replace
+from datetime import UTC, datetime
+from pathlib import Path
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.models.enums import (
+    FileRegistrationStatus,
+    IngestionSourceType,
+    IngestionStatus,
+    ProjectStatus,
+)
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.ingestion_batch import IngestionBatch
+from backend.app.models.project import Project
+from backend.app.models.workspace import Workspace
+from backend.app.services.file_registration_admission import (
+    IdempotencyConflictError,
+    IngestionBatchNotFoundError,
+    IngestionBatchNotWritableError,
+    ProjectArchivedError,
+    StagedObjectMetadataMismatchError,
+    StagingObjectAlreadyClaimedError,
+    admit_file_registration,
+)
+from backend.app.staging.local import LocalDurableStaging
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
+async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
+    yield
+    await dispose_database_engine()
+
+
+async def create_project(session: AsyncSession) -> Project:
+    """Create and persist a project for an admission test."""
+
+    workspace = Workspace(name=f"Admission Workspace {uuid4()}")
+    project = Project(
+        workspace=workspace,
+        name="Admission Test Project",
+    )
+
+    session.add(project)
+    await session.flush()
+    await session.commit()
+
+    return project
+
+
+async def create_batch(
+    session: AsyncSession,
+    project: Project,
+    *,
+    status: IngestionStatus = IngestionStatus.PENDING,
+) -> IngestionBatch:
+    """Create a batch with a database-consistent status."""
+    batch = IngestionBatch(
+        project=project,
+        source_type=IngestionSourceType.SINGLE_FILE,
+        status=status,
+        completed_at=(
+            datetime.now(UTC)
+            if status in (IngestionStatus.COMPLETED, IngestionStatus.FAILED)
+            else None
+        ),
+    )
+    session.add(batch)
+    await session.flush()
+    await session.commit()
+    return batch
+
+
+async def make_staged_object(
+    staging: LocalDurableStaging,
+    content: bytes,
+):
+    """Publish test content through the durable staging adapter."""
+
+    async def chunks() -> AsyncIterable[bytes]:
+        yield content
+
+    return await staging.stage(
+        chunks(),
+        staging_key=str(uuid4()),
+        max_size_bytes=1024 * 1024,
+    )
+
+
+async def create_committed_projects(count: int) -> tuple[UUID, list[UUID]]:
+    """Create committed projects visible to independent database sessions."""
+    workspace = Workspace(name=f"Concurrency Workspace {uuid4()}")
+    projects = [
+        Project(
+            workspace=workspace,
+            name=f"Concurrency Project {index} {uuid4()}",
+        )
+        for index in range(count)
+    ]
+    async with AsyncSessionFactory() as session:
+        session.add_all([workspace, *projects])
+        await session.flush()
+        workspace_id = workspace.id
+        project_ids = [project.id for project in projects]
+        await session.commit()
+    return workspace_id, project_ids
+
+
+async def cleanup_committed_projects(
+    workspace_id: UUID,
+    project_ids: list[UUID],
+) -> None:
+    """Remove committed concurrency-test records in foreign-key-safe order."""
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            delete(FileRegistrationOperation).where(
+                FileRegistrationOperation.project_id.in_(project_ids)
+            )
+        )
+        await session.execute(delete(Project).where(Project.id.in_(project_ids)))
+        await session.execute(delete(Workspace).where(Workspace.id == workspace_id))
+
+
+async def admit_with_independent_session(
+    staging: LocalDurableStaging,
+    *,
+    project_id: UUID,
+    staged_object,
+    idempotency_key: str,
+) -> FileRegistrationOperation:
+    async with AsyncSessionFactory() as session:
+        return await admit_file_registration(
+            session,
+            staging,
+            project_id=project_id,
+            staged_object=staged_object,
+            idempotency_key=idempotency_key,
+            original_filename="concurrent.pdf",
+            storage_backend="local",
+            declared_media_type="application/pdf",
+        )
+
+
+@pytest.mark.asyncio
+async def test_admission_persists_pending_operation_without_creating_asset(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    content = b"ForgeStruct durable registration admission"
+    project = await create_project(db_session)
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(staging, content)
+
+    operation = await admit_file_registration(
+        db_session,
+        staging,
+        project_id=project.id,
+        staged_object=staged_object,
+        idempotency_key="admission-success-001",
+        original_filename="documents/report.PDF",
+        storage_backend="local",
+        declared_media_type="application/pdf",
+    )
+
+    assert operation.id is not None
+    assert operation.project_id == project.id
+    assert operation.status == FileRegistrationStatus.PENDING
+    assert operation.idempotency_key == "admission-success-001"
+    assert operation.staging_key == staged_object.staging_key
+    assert operation.original_filename == "report.PDF"
+    assert operation.original_extension == ".pdf"
+    assert operation.declared_media_type == "application/pdf"
+    assert operation.size_bytes == len(content)
+    assert operation.sha256 == staged_object.sha256
+    assert operation.storage_backend == "local"
+    assert operation.storage_key == str(operation.id)
+    assert operation.attempt_count == 0
+    assert operation.lease_generation == 0
+
+    persisted_operation = await db_session.scalar(
+        select(FileRegistrationOperation).where(FileRegistrationOperation.id == operation.id)
+    )
+
+    assert persisted_operation is not None
+    assert persisted_operation.status == FileRegistrationStatus.PENDING
+
+    asset_count = await db_session.scalar(
+        select(func.count()).select_from(FileAsset).where(FileAsset.project_id == project.id)
+    )
+
+    assert asset_count == 0
+
+
+@pytest.mark.asyncio
+async def test_identical_replay_returns_existing_operation_after_staging_cleanup(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    content = b"ForgeStruct idempotent admission replay"
+    project = await create_project(db_session)
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(staging, content)
+
+    first_operation = await admit_file_registration(
+        db_session,
+        staging,
+        project_id=project.id,
+        staged_object=staged_object,
+        idempotency_key="admission-replay-001",
+        original_filename="report.pdf",
+        storage_backend="local",
+        declared_media_type="application/pdf",
+    )
+
+    await staging.delete_ready(staged_object.staging_key)
+
+    replayed_operation = await admit_file_registration(
+        db_session,
+        staging,
+        project_id=project.id,
+        staged_object=staged_object,
+        idempotency_key="admission-replay-001",
+        original_filename="report.pdf",
+        storage_backend="local",
+        declared_media_type="application/pdf",
+    )
+
+    assert replayed_operation.id == first_operation.id
+    assert replayed_operation.request_fingerprint == first_operation.request_fingerprint
+
+
+@pytest.mark.asyncio
+async def test_reusing_idempotency_key_for_different_content_raises_conflict(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    project = await create_project(db_session)
+    staging = LocalDurableStaging(tmp_path / "staging")
+
+    first_staged_object = await make_staged_object(
+        staging,
+        b"First document content",
+    )
+    second_staged_object = await make_staged_object(
+        staging,
+        b"Different document content",
+    )
+
+    await admit_file_registration(
+        db_session,
+        staging,
+        project_id=project.id,
+        staged_object=first_staged_object,
+        idempotency_key="admission-conflict-001",
+        original_filename="report.pdf",
+        storage_backend="local",
+        declared_media_type="application/pdf",
+    )
+
+    with pytest.raises(IdempotencyConflictError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=project.id,
+            staged_object=second_staged_object,
+            idempotency_key="admission-conflict-001",
+            original_filename="report.pdf",
+            storage_backend="local",
+            declared_media_type="application/pdf",
+        )
+
+    second_metadata = await staging.inspect(second_staged_object.staging_key)
+
+    assert second_metadata.size_bytes == second_staged_object.size_bytes
+    assert second_metadata.sha256 == second_staged_object.sha256
+
+
+@pytest.mark.asyncio
+async def test_staging_object_cannot_be_claimed_by_two_operations(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    from backend.app.services.file_registration_admission import (
+        StagingObjectAlreadyClaimedError,
+    )
+
+    project = await create_project(db_session)
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(
+        staging,
+        b"One staging object, one registration operation",
+    )
+
+    first_operation = await admit_file_registration(
+        db_session,
+        staging,
+        project_id=project.id,
+        staged_object=staged_object,
+        idempotency_key="staging-ownership-001",
+        original_filename="first.pdf",
+        storage_backend="local",
+    )
+
+    with pytest.raises(StagingObjectAlreadyClaimedError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=project.id,
+            staged_object=staged_object,
+            idempotency_key="staging-ownership-002",
+            original_filename="second.pdf",
+            storage_backend="local",
+        )
+
+    persisted_operation = await db_session.scalar(
+        select(FileRegistrationOperation).where(
+            FileRegistrationOperation.staging_key == staged_object.staging_key
+        )
+    )
+
+    assert persisted_operation is not None
+    assert persisted_operation.id == first_operation.id
+
+
+@pytest.mark.asyncio
+async def test_admission_rejects_staged_metadata_that_does_not_match_content(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    project = await create_project(db_session)
+    project_id = project.id
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(
+        staging,
+        b"Original staged content",
+    )
+    tampered_object = replace(
+        staged_object,
+        size_bytes=staged_object.size_bytes + 1,
+    )
+
+    with pytest.raises(StagedObjectMetadataMismatchError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=project_id,
+            staged_object=tampered_object,
+            idempotency_key="admission-tampered-metadata-001",
+            original_filename="report.pdf",
+            storage_backend="local",
+        )
+
+    operation_count = await db_session.scalar(
+        select(func.count())
+        .select_from(FileRegistrationOperation)
+        .where(FileRegistrationOperation.project_id == project_id)
+    )
+    assert operation_count == 0
+
+
+@pytest.mark.asyncio
+async def test_batch_from_another_project_rejects_new_registration_admission(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    first_project = await create_project(db_session)
+    foreign_project = await create_project(db_session)
+    foreign_batch = await create_batch(db_session, foreign_project)
+    first_project_id = first_project.id
+    foreign_batch_id = foreign_batch.id
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(staging, b"Cross-project batch document")
+
+    with pytest.raises(IngestionBatchNotFoundError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=first_project_id,
+            staged_object=staged_object,
+            idempotency_key="admission-foreign-batch-001",
+            original_filename="report.pdf",
+            storage_backend="local",
+            ingestion_batch_id=foreign_batch_id,
+        )
+
+    operation_count = await db_session.scalar(
+        select(func.count())
+        .select_from(FileRegistrationOperation)
+        .where(FileRegistrationOperation.project_id == first_project_id)
+    )
+    assert operation_count == 0
+
+
+@pytest.mark.parametrize(
+    "batch_status",
+    [IngestionStatus.COMPLETED, IngestionStatus.FAILED],
+)
+@pytest.mark.asyncio
+async def test_terminal_batch_rejects_new_registration_admission(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    batch_status: IngestionStatus,
+) -> None:
+    project = await create_project(db_session)
+    batch = await create_batch(db_session, project, status=batch_status)
+    project_id = project.id
+    batch_id = batch.id
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(staging, b"Terminal batch document")
+
+    with pytest.raises(IngestionBatchNotWritableError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=project_id,
+            staged_object=staged_object,
+            idempotency_key=f"admission-terminal-{batch_status.value}",
+            original_filename="report.pdf",
+            storage_backend="local",
+            ingestion_batch_id=batch_id,
+        )
+
+    operation_count = await db_session.scalar(
+        select(func.count())
+        .select_from(FileRegistrationOperation)
+        .where(FileRegistrationOperation.ingestion_batch_id == batch_id)
+    )
+    assert operation_count == 0
+
+
+@pytest.mark.asyncio
+async def test_archived_project_rejects_new_registration_admission(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    project = await create_project(db_session)
+    project_id = project.id
+    project.status = ProjectStatus.ARCHIVED
+    project.archived_at = datetime.now(UTC)
+    await db_session.commit()
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_object = await make_staged_object(
+        staging,
+        b"Archived project document",
+    )
+
+    with pytest.raises(ProjectArchivedError):
+        await admit_file_registration(
+            db_session,
+            staging,
+            project_id=project_id,
+            staged_object=staged_object,
+            idempotency_key="admission-archived-001",
+            original_filename="report.pdf",
+            storage_backend="local",
+        )
+
+    operation_count = await db_session.scalar(
+        select(func.count())
+        .select_from(FileRegistrationOperation)
+        .where(FileRegistrationOperation.project_id == project_id)
+    )
+    assert operation_count == 0
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_concurrent_admission_with_same_idempotency_key_creates_one_operation(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(1)
+    project_id = project_ids[0]
+    try:
+        staging = LocalDurableStaging(tmp_path / "staging")
+        content = b"Concurrent idempotent registration"
+        first_staged_object = await make_staged_object(staging, content)
+        second_staged_object = await make_staged_object(staging, content)
+        first_result, second_result = await asyncio.gather(
+            admit_with_independent_session(
+                staging,
+                project_id=project_id,
+                staged_object=first_staged_object,
+                idempotency_key="concurrent-idempotency-001",
+            ),
+            admit_with_independent_session(
+                staging,
+                project_id=project_id,
+                staged_object=second_staged_object,
+                idempotency_key="concurrent-idempotency-001",
+            ),
+        )
+        assert first_result.id == second_result.id
+        assert first_result.request_fingerprint == second_result.request_fingerprint
+        async with AsyncSessionFactory() as session:
+            operation_count = await session.scalar(
+                select(func.count())
+                .select_from(FileRegistrationOperation)
+                .where(
+                    FileRegistrationOperation.project_id == project_id,
+                    FileRegistrationOperation.idempotency_key == "concurrent-idempotency-001",
+                )
+            )
+        assert operation_count == 1
+    finally:
+        await cleanup_committed_projects(workspace_id, project_ids)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_concurrent_admission_cannot_claim_staging_object_twice(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(2)
+    try:
+        staging = LocalDurableStaging(tmp_path / "staging")
+        staged_object = await make_staged_object(
+            staging,
+            b"One staging object across independent projects",
+        )
+        results = await asyncio.gather(
+            admit_with_independent_session(
+                staging,
+                project_id=project_ids[0],
+                staged_object=staged_object,
+                idempotency_key="concurrent-staging-project-a",
+            ),
+            admit_with_independent_session(
+                staging,
+                project_id=project_ids[1],
+                staged_object=staged_object,
+                idempotency_key="concurrent-staging-project-b",
+            ),
+            return_exceptions=True,
+        )
+        successful_operations = [
+            result for result in results if isinstance(result, FileRegistrationOperation)
+        ]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        assert len(successful_operations) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], StagingObjectAlreadyClaimedError)
+        async with AsyncSessionFactory() as session:
+            operation_count = await session.scalar(
+                select(func.count())
+                .select_from(FileRegistrationOperation)
+                .where(FileRegistrationOperation.staging_key == staged_object.staging_key)
+            )
+        assert operation_count == 1
+    finally:
+        await cleanup_committed_projects(workspace_id, project_ids)

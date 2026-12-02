@@ -77,9 +77,7 @@ class LocalDurableStaging:
         except FileNotFoundError as exc:
             if not create:
                 return False
-            raise StagingBackendError(
-                "Unable to initialize staging directories."
-            ) from exc
+            raise StagingBackendError("Unable to initialize staging directories.") from exc
         except StagingBackendError:
             raise
         except OSError as exc:
