@@ -119,3 +119,84 @@ def test_staging_path_can_be_configured_using_environment_name(
     settings = build_settings()
 
     assert settings.staging_local_path == str(staging_path)
+
+
+def test_registration_worker_defaults() -> None:
+    settings = build_settings()
+
+    assert settings.registration_worker_lease_seconds == 120
+    assert settings.registration_worker_lease_renewal_seconds == 30
+    assert settings.registration_worker_max_attempts == 8
+
+
+def test_registration_retry_defaults() -> None:
+    settings = build_settings()
+
+    assert settings.registration_retry_initial_delay_seconds == 5
+    assert settings.registration_retry_backoff_multiplier == 2.0
+    assert settings.registration_retry_max_delay_seconds == 900
+    assert settings.registration_retry_jitter_ratio == 0.2
+
+
+def test_supports_custom_registration_worker_settings() -> None:
+    settings = build_settings(
+        registration_worker_lease_seconds=180,
+        registration_worker_lease_renewal_seconds=45,
+        registration_worker_max_attempts=5,
+    )
+
+    assert settings.registration_worker_lease_seconds == 180
+    assert settings.registration_worker_lease_renewal_seconds == 45
+    assert settings.registration_worker_max_attempts == 5
+
+
+def test_rejects_renewal_interval_equal_to_lease_duration() -> None:
+    with pytest.raises(ValidationError, match="shorter than"):
+        build_settings(
+            registration_worker_lease_seconds=30,
+            registration_worker_lease_renewal_seconds=30,
+        )
+
+
+def test_rejects_renewal_interval_greater_than_lease_duration() -> None:
+    with pytest.raises(ValidationError, match="shorter than"):
+        build_settings(
+            registration_worker_lease_seconds=30,
+            registration_worker_lease_renewal_seconds=45,
+        )
+
+
+@pytest.mark.parametrize(
+    "field",
+    [
+        "registration_worker_lease_seconds",
+        "registration_worker_lease_renewal_seconds",
+        "registration_worker_max_attempts",
+        "registration_retry_initial_delay_seconds",
+        "registration_retry_max_delay_seconds",
+    ],
+)
+def test_rejects_non_positive_registration_worker_settings(field: str) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(**{field: 0})
+
+
+def test_rejects_retry_maximum_shorter_than_initial_delay() -> None:
+    with pytest.raises(ValidationError, match="greater than or equal"):
+        build_settings(
+            registration_retry_initial_delay_seconds=60,
+            registration_retry_max_delay_seconds=30,
+        )
+
+
+@pytest.mark.parametrize("value", [1.0, 2.0, 3.0])
+def test_supports_valid_retry_backoff_multiplier(value: float) -> None:
+    settings = build_settings(registration_retry_backoff_multiplier=value)
+
+    assert settings.registration_retry_backoff_multiplier == value
+
+
+@pytest.mark.parametrize("value", [-0.1, 1.1])
+def test_rejects_invalid_retry_jitter_ratio(value: float) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(registration_retry_jitter_ratio=value)

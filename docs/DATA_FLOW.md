@@ -1,1302 +1,523 @@
-# ForgeStruct — Data Flow and Processing Lifecycle
+# ForgeStruct — Data Flow
 
-**Document:** Data Flow and Processing Lifecycle
-**Version:** 0.2
-**Status:** Active — Evolving
-**Last Updated:** 2026-12-01
+**Document Version:** 0.3
+**Last Updated:** 2026-12-02
+**Status:** Sprint 5D implementation complete; sprint closure pending final verification and commit.
 
 ---
 
 ## 1. Purpose
 
-This document describes how information moves through ForgeStruct, from initial file acquisition to verified output and reporting.
+This document describes how data moves through ForgeStruct's file acquisition, staging, registration, storage, and processing boundaries.
 
-It defines:
+It distinguishes implemented behavior from planned capabilities. A described future flow is not evidence that its API, worker, scheduler, or processing implementation already exists.
 
-- File acquisition.
-- Input validation.
-- Durable registration and recovery.
-- Original-file storage.
-- Processing-job creation.
-- Classification.
-- Extraction.
-- Analysis.
-- Relationship discovery.
-- Transformation planning.
-- Approval.
-- Transformation execution.
-- Independent verification.
-- Reporting.
-- Failure handling and data lifecycle.
+## 2. Core Data Flow Principles
 
-The purpose is to establish a predictable, traceable, secure, and recoverable processing lifecycle.
+ForgeStruct follows these principles:
 
-This document distinguishes between:
+1. PostgreSQL is the source of truth for durable registration state.
+2. Staged files are not permanent file assets.
+3. Registration operations are persisted independently from file assets.
+4. Storage publication must be verified using the actual stored object.
+5. File registration completion and FileAsset creation occur atomically in PostgreSQL.
+6. Worker claims must be protected against stale workers through lease fencing.
+7. Retries must be bounded and scheduled durably.
+8. Redis is not a correctness dependency for registration recovery.
+9. File content is untrusted input.
+10. Future extraction and transformation stages must not be confused with registration.
 
-- **Implemented:** capabilities present in the current codebase.
-- **Designed:** defined architecture and behavior awaiting implementation.
-- **Planned:** future capabilities that require additional design or implementation.
+## 3. High-Level Registration Flow
 
-A documented workflow does not imply that every component is operational.
-
-## 2. Fundamental Data Flow Principles
-
-### 2.1 Preserve Original Inputs
-
-Original files are immutable processing inputs by default.
-
-Transformations produce new artifacts rather than silently modifying the source.
-
-### 2.2 Validate Before Processing
-
-Untrusted inputs must pass initial validation before expensive processing begins.
-
-Validation must consider both metadata and actual content.
-
-### 2.3 Track Every Processing Stage
-
-Each processing operation must have an identifiable execution context, lifecycle state, and relevant execution metadata.
-
-Registration operations and processing jobs are separate domain concepts and must have separate lifecycle state.
-
-### 2.4 Separate Analysis from Execution
-
-Identifying an issue does not authorize a transformation.
-
-The system must generate an inspectable plan and obtain required approval before executing consequential changes.
-
-### 2.5 Verify Independently
-
-Transformation execution and output verification are separate operations.
-
-Successful execution does not prove that an output satisfies its requirements.
-
-### 2.6 Maintain Provenance
-
-Generated findings and artifacts should be traceable to their source files, processing operations, and relevant adapter versions.
-
-### 2.7 Make Durable Work Recoverable
-
-Once a registration request has been durably accepted, the system must retain enough database state to discover and recover it after worker interruption or machine restart.
-
-PostgreSQL is the authoritative source of durable registration state.
-
-Redis may accelerate scheduling and coordination but must not become the only record of accepted work.
-
-### 2.8 Treat Cross-System Consistency Explicitly
-
-PostgreSQL and filesystem or object storage cannot participate in one ordinary atomic transaction.
-
-Operations spanning these systems require explicit idempotency, reconciliation, and recovery behavior.
-
-Best-effort compensation must not be described as atomic consistency.
-
-## 3. High-Level Processing Lifecycle
-
-The intended end-to-end processing lifecycle is:
+The implemented durable registration flow is:
 
 ```mermaid
 flowchart TD
-    A["File or Project Acquisition"] --> B["Input Validation"]
-    B --> C{"Input Accepted?"}
-    C -->|No| X["Reject and Report"]
-    C -->|Yes| D["Registration Admission"]
-    D --> E["Durable Registration Operation"]
-    E --> F["Permanent Storage Publication"]
-    F --> G["FileAsset Finalization"]
-    G --> H["Create Processing Job"]
-    H --> I["Classify File"]
-    I --> J{"Supported Format?"}
-    J -->|No| U["Unsupported Format Report"]
-    J -->|Yes| K["Extract Content"]
-    K --> L["Analyze Structure"]
-    L --> M["Discover Relationships"]
-    M --> N["Generate Findings"]
-    N --> O["Create Transformation Plan"]
-    O --> P{"Approval Required?"}
-    P -->|Yes| Q["Await User Approval"]
-    P -->|No| R["Execute Authorized Operation"]
-    Q -->|Rejected| S["Record Rejection"]
-    Q -->|Approved| R
-    R --> T["Generate Output Artifact"]
-    T --> V["Verify Output"]
-    V --> W["Generate Processing Report"]
-    U --> W
-    S --> W
-    X --> W
+    A[File acquisition] --> B[Durable staging]
+    B --> C[Registration admission]
+    C --> D[Validate project and request]
+    D --> E[Verify staged content]
+    E --> F[Persist PENDING operation]
+    F --> G[Worker claims operation]
+    G --> H[PROCESSING with lease]
+    H --> I[Publish or reuse storage object]
+    I --> J[Inspect actual stored object]
+    J --> K{Content matches?}
+    K -->|Yes| L[Atomic database completion]
+    K -->|No| M[Failure or NEEDS_ATTENTION]
+    L --> N[FileAsset AVAILABLE]
 ```
 
-The diagram describes the intended logical workflow.
+The diagram represents the durable registration service and worker flow. It does not imply that an HTTP upload API, continuous worker daemon, scheduler, or complete reconciliation service is already implemented.
 
-The durable registration workflow is not yet fully implemented. Current registration uses the existing staging and registration services described in Sections 4–7.
+## 4. File Acquisition and Staging
 
-The actual workflow may skip stages when they are not applicable.
+Acquisition receives file content from an upstream caller. Staging temporarily holds that content before durable registration.
 
-For example, a read-only analysis request does not need to execute a transformation.
+ForgeStruct has two distinct staging concepts:
 
-## 4. Stage 1 — Acquisition
+### 4.1 Ephemeral staging
 
-### Objective
+Ephemeral staging is intended for short-lived workflows. It does not provide the durable ownership and recovery guarantees of the durable staging subsystem.
 
-Accept file content from an authorized client and place it in a controlled temporary staging area before persistent storage and registration.
+### 4.2 Durable staging
 
-### Possible Sources
+The durable local staging implementation separates incoming uploads from ready-to-register objects.
 
-- Browser file upload.
-- Desktop file selection.
-- Directory acquisition.
-- Existing managed workspace.
-- Future supported external storage integrations.
+The conceptual lifecycle is:
 
-These are planned acquisition sources. An HTTP upload endpoint and client-facing acquisition APIs are not implemented yet.
+```text
+Incoming upload
+    |
+    v
+Temporary .part object
+    |
+    v
+Write and validate content
+    |
+    v
+Flush file contents
+    |
+    v
+Publish ready staging object
+    |
+    v
+Registration admission
+```
 
-### Input Metadata
+The ready staging object is addressed by its staging key. Its immutability is a contractual requirement of the staging workflow, not an operating-system guarantee against every other local process.
 
-The acquisition and registration workflow may collect:
+The durable staging subsystem supports the registration workflow, but it does not yet include a scheduled janitor or complete cleanup lifecycle.
 
-- Original filename.
-- Relative path when applicable.
-- File size.
-- Claimed extension.
-- Claimed MIME type.
-- Source location category.
-- Acquisition timestamp.
+### 4.3 Staging limitations
 
-User-provided metadata must be treated as untrusted.
+The current local filesystem implementation has known limitations:
 
-### Current Ephemeral Staging Implementation
+- File contents are flushed, but directory-entry changes are not guaranteed to survive every power-loss scenario.
+- Filesystem operations can have time-of-check/time-of-use races.
+- A hostile local process with sufficient filesystem permissions may modify a ready object.
+- Symlink protections reduce risk but cannot eliminate every race involving local filesystem changes.
+- Lifecycle coordination for cleanup is not yet implemented as a janitor service.
+- Abandoned partial uploads and residual ready objects require future cleanup handling.
 
-The current file staging service:
+These limitations must be considered when deploying the local staging backend in environments with untrusted local processes or strict power-loss durability requirements.
 
-1. Creates a temporary staging file.
-2. Consumes asynchronous byte chunks incrementally.
-3. Enforces `MAX_UPLOAD_SIZE_BYTES` while streaming.
-4. Calculates SHA-256 incrementally.
-5. Records the final size and digest.
-6. Flushes and synchronizes the staged file.
-7. Removes the temporary file when its staging context exits.
+## 5. Registration Admission
 
-The staging service does not load the entire upload into memory. It rejects invalid chunk types and oversized uploads.
+Admission converts a staged file into a durable registration operation.
 
-### Important Limitation
+The admission service performs the following responsibilities:
 
-The current staging service is ephemeral.
+1. Validate the target project.
+2. Require the project to be ACTIVE for new registration admission.
+3. Validate an optional ingestion batch association.
+4. Validate registration metadata.
+5. Verify the actual staged object and its content metadata.
+6. Coordinate staging ownership using PostgreSQL advisory locking.
+7. Apply project-scoped idempotency rules.
+8. Persist a PENDING `FileRegistrationOperation`.
 
-Its temporary file is scoped to the staging context and is not a durable recovery artifact. It must not be used as the foundation for a registration operation that is expected to survive process termination.
+The admission service owns its database transaction. It expects no pre-existing active transaction on the supplied session.
 
-The future durable staging subsystem is a separate component.
+### 5.1 Content verification
 
-### Rules
+Admission does not blindly trust the caller's declared metadata.
 
-- Enforce configured upload limits while streaming.
-- Do not rely on `Content-Length` as the sole size check.
-- Reject invalid input references.
-- Avoid trusting filenames as identifiers.
-- Prevent path traversal.
-- Do not automatically execute uploaded content.
-- Preserve directory structure only through controlled logical paths.
-- Do not treat temporary staging as permanent storage.
+It verifies the staged content and uses the actual content characteristics when constructing the registration fingerprint and operation record.
 
-## 5. Stage 2 — Input Validation
+The fingerprint includes canonicalized registration identity data, including:
 
-### Objective
+- Project identifier.
+- Optional batch identifier.
+- Normalized filename and extension.
+- Normalized media type.
+- Actual content size.
+- Lowercase SHA-256 digest.
+- Storage backend identity.
 
-Determine whether staged input is eligible for registration.
+The staging key and idempotency key are not part of the content fingerprint.
 
-### Current Registration Validation
+### 5.2 Idempotency
 
-The existing registration service:
+Idempotency keys are scoped by project.
 
-- Validates staged-file size and SHA-256 metadata.
-- Independently reads the staged file to verify its actual size and digest.
-- Rejects staged paths that are symbolic links or non-regular files.
-- Sanitizes the original filename to a basename.
-- Validates filename, extension, media-type, and storage-backend metadata.
-- Validates that the target project exists and is active.
-- Validates that an optional ingestion batch belongs to the target project and is in a writable state.
-
-Project and ingestion-batch rows are locked during the relevant state checks.
-
-### Remaining Validation Work
-
-The current service-layer checks do not implement the complete future validation pipeline.
-
-The following capabilities remain separate work:
-
-- Actual file-format identification.
-- Content-based classification.
-- Malware scanning and quarantine policy.
-- Parser-specific validation.
-- Resource limits for extraction and processing.
-- API-level authentication and authorization.
-
-### Possible Outcomes
-
-| Result | Meaning |
+| Request condition | Behavior |
 |---|---|
-| Accepted | Eligible for registration |
-| Rejected | Input violates a required policy |
-| Quarantined | Requires additional inspection |
-| Deferred | Temporarily unavailable for processing |
+| Same project, same key, same fingerprint | Return the existing operation |
+| Same project, same key, different fingerprint | Reject as an idempotency conflict |
+| New key | Admit a new registration operation |
 
-Validation failures should provide structured reasons.
+A matching existing operation can be returned even if its project has subsequently been archived or its original staging object has been cleaned up. This avoids turning a legitimate retry into a new registration.
 
-Service-layer project validation does not replace authentication or API-level resource authorization.
+A new registration still requires an ACTIVE project.
 
-## 6. Stage 3 — Durable Registration and Integrity
+Once an operation has been accepted, later project archival does not automatically invalidate that accepted work.
 
-### Objective
+## 6. Durable Registration State
 
-Create a stable logical identity for an accepted file and durably record the intention to register it.
+Registration state is persisted in `FileRegistrationOperation`.
 
-Registration must be recoverable independently of the lifetime of an HTTP request or worker process.
+The operation is separate from `FileAsset` and `IngestionBatch` because registration can be pending, retried, or require attention before a usable file asset exists.
 
-### 6.1 Separate Domain Concepts
-
-The registration architecture separates three concepts:
-
-| Entity | Responsibility |
-|---|---|
-| `FileRegistrationOperation` | Durable registration intent and execution state |
-| `FileAsset` | Successfully registered file metadata |
-| `IngestionBatch` | Groups related file registrations |
-
-A registration operation is not itself a successfully registered file.
-
-A `FileAsset` must not be considered successfully registered until permanent storage and database finalization have both been verified.
-
-### 6.2 Durable Registration Operation
-
-The implemented `FileRegistrationOperation` model stores:
-
-- Operation UUID.
-- Project ID.
-- Optional ingestion-batch ID.
-- Registration status.
-- Storage backend and storage key.
-- Durable staging key.
-- Original filename and extension.
-- Declared media type.
-- File size and SHA-256 digest.
-- Attempt count.
-- Lease generation.
-- Lease owner and expiration.
-- Next retry time.
-- Idempotency key.
-- Request fingerprint.
-- Last error and error code.
-- Creation and update timestamps.
-
-The model and database schema provide the durable state foundation.
-
-The admission service, durable staging workflow, and recovery worker are not yet implemented.
-
-### 6.3 Registration State Machine
-
-The registration lifecycle has six states:
+### 6.1 Operation states
 
 | State | Meaning |
 |---|---|
-| `PENDING` | Durable registration intent accepted and awaiting processing |
-| `PROCESSING` | A worker currently owns the operation lease |
-| `RETRY_WAIT` | A recoverable failure occurred and retry is scheduled |
-| `COMPLETED` | Permanent object verified and corresponding FileAsset committed |
-| `FAILED` | Definitive permanent failure with no retained permanent object or FileAsset |
-| `NEEDS_ATTENTION` | Integrity or recovery uncertainty requires investigation |
+| PENDING | Accepted and waiting for a worker claim |
+| PROCESSING | Claimed by a worker with an active lease |
+| RETRY_WAIT | Waiting until its next retry time |
+| COMPLETED | Registration completed successfully |
+| FAILED | Registration reached a permanent failure |
+| NEEDS_ATTENTION | Automated processing stopped because intervention or a recovery decision is required |
 
-Designed transitions:
+### 6.2 State transitions
 
 ```mermaid
 stateDiagram-v2
     [*] --> PENDING
     PENDING --> PROCESSING
     RETRY_WAIT --> PROCESSING
-
     PROCESSING --> COMPLETED
     PROCESSING --> RETRY_WAIT
     PROCESSING --> FAILED
     PROCESSING --> NEEDS_ATTENTION
-
-    NEEDS_ATTENTION --> PENDING: Authorized repair and requeue
-
-    COMPLETED --> [*]
-    FAILED --> [*]
+    PROCESSING --> PROCESSING: Expired lease reclaimed
 ```
 
-Lease expiration does not introduce another business state.
+An expired PROCESSING lease can be reclaimed. Reclaiming increments the lease generation so that an earlier worker cannot continue making valid state changes.
 
-A new worker can reclaim an expired `PROCESSING` operation with a higher lease generation.
+COMPLETED and FAILED are terminal states in the current workflow. NEEDS_ATTENTION requires an authorized recovery decision before any future requeue behavior.
 
-`COMPLETED` and `FAILED` are terminal states.
+## 7. Worker Claim and Lease Lifecycle
 
-A failed terminal operation is not silently reopened. A new registration attempt after terminal failure requires a new operation.
+The registration worker claims operations from PostgreSQL.
 
-`NEEDS_ATTENTION` must not be automatically reset without an explicit recovery decision.
+### 7.1 Claim eligibility
 
-### 6.4 Idempotent Admission
+The claim operation considers:
 
-The designed admission workflow uses an idempotency key scoped to a project.
+- PENDING operations.
+- RETRY_WAIT operations whose retry time is due.
+- PROCESSING operations whose lease has expired.
 
-Expected behavior:
+PostgreSQL row locking with `FOR UPDATE SKIP LOCKED` allows concurrent workers to claim different eligible operations without relying on Redis for correctness.
 
-- Same project, same key, and same request fingerprint: return the existing operation.
-- Same project and same key but a different fingerprint: return a conflict.
-- Same key in different projects: independent operations are allowed.
+### 7.2 Lease ownership
 
-The request fingerprint identifies the logical registration request and its content.
+A claim records lease information, including:
 
-The database enforces uniqueness for `(project_id, idempotency_key)`.
+- Lease owner.
+- Lease expiry.
+- Lease generation.
+- Attempt count.
 
-The admission transaction must lock and validate the target project.
+The database clock is authoritative for lease validity.
 
-A project must be `ACTIVE` when a registration intent is accepted.
+### 7.3 Fencing
 
-Once accepted, an operation may finish even if the project is archived later. Archiving prevents new registration admission; it does not invalidate previously accepted work.
+Worker mutations are fenced using the operation identity, PROCESSING state, lease generation, and lease ownership/validity conditions.
 
-### 6.5 Worker Claims and Fencing
+A stale worker whose lease has expired or whose generation has been superseded must not be able to complete or otherwise mutate the operation as the current owner.
 
-Workers will discover eligible operations from PostgreSQL.
+### 7.4 Lease renewal
 
-The designed claim operation uses a transaction with row locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
+The worker renews its lease through a separate database session.
 
-A successful claim:
+If renewal fails, the worker treats the lease as lost. It must not assume that it still owns the operation.
 
-1. Locks an eligible operation.
-2. Increments `lease_generation`.
-3. Assigns a `lease_owner`.
-4. Sets `lease_expires_at`.
-5. Increments `attempt_count`.
-6. Commits the claim.
+## 8. Permanent Storage Publication
 
-Every subsequent state-changing database operation must verify:
+After a successful claim, the worker processes the staged object and publishes or reuses the corresponding permanent storage object.
 
-- Operation ID.
-- Current lease generation.
-- `PROCESSING` status.
+The storage key is deterministic for the registration operation.
 
-An update affecting zero rows means the worker is stale and must not finalize the operation.
+The publication workflow is designed to avoid overwriting an existing permanent object.
 
-Lease expiration allows another worker to reclaim the operation with a higher generation. It does not automatically mean the operation has failed.
+### 8.1 Existing object handling
 
-PostgreSQL time is authoritative for lease-expiration decisions.
+If an object already exists at the deterministic storage key, the worker inspects it rather than assuming that its existence proves correctness.
 
-Long-running operations may renew their leases.
+A matching object can be reused. A mismatched object is treated as an integrity problem.
 
-Fencing protects database state from stale workers. Deterministic storage keys and idempotent storage publication protect storage side effects.
+This supports safe retries when a previous attempt may have published an object before failing to complete its database transaction.
 
-### 6.6 Permanent Storage Publication
+### 8.2 Storage inspection
 
-Each registration operation receives an immutable, deterministic storage key.
+The storage backend inspection operation retrieves actual object metadata, including:
 
-Workers must never overwrite an existing permanent object.
+- Object existence.
+- Actual size.
+- SHA-256 digest.
 
-The designed publication behavior is:
+The worker compares the inspected object with the expected registration metadata before allowing database completion.
 
-1. If no object exists, publish the staged content.
-2. If an object exists and its actual size and SHA-256 match the operation, treat publication as successful.
-3. If an object exists with different content, treat it as an integrity conflict.
-4. If object integrity cannot be determined, retry safely or enter `NEEDS_ATTENTION`.
+Storage metadata supplied by a caller is not a substitute for inspecting the actual stored object.
 
-Verification must inspect actual content rather than trusting caller-provided metadata.
+## 9. Atomic Registration Completion
 
-The current `StorageBackend` protocol exposes `store`, `delete`, and `exists`. It does not yet provide the complete content-inspection capability required by durable registration.
+Successful completion creates the `FileAsset` and marks the associated registration operation COMPLETED in the same PostgreSQL transaction.
 
-That abstraction must be extended before the durable worker relies on it.
+The completion workflow verifies:
 
-### 6.7 Database Finalization
+1. The operation is still eligible for completion.
+2. The worker still owns the valid lease generation.
+3. The actual permanent object matches the expected size.
+4. The actual permanent object matches the expected SHA-256 digest.
+5. The resulting asset references the correct registration operation.
 
-After permanent storage publication and verification, the worker creates the `FileAsset` record and marks the registration operation `COMPLETED` in the same PostgreSQL transaction.
+The transaction prevents a successfully completed operation from being committed independently of its corresponding FileAsset creation.
 
-The operation must not become `COMPLETED` unless its corresponding asset is committed.
+The resulting FileAsset becomes AVAILABLE.
 
-The unique `FileAsset.registration_operation_id` relationship prevents multiple assets from being associated with one registration operation.
+The completion service also supports matching idempotent replay behavior rather than blindly creating another asset.
 
-The database transaction does not include filesystem publication.
+## 10. Failure and Retry Flow
 
-Recovery must therefore handle failures between storage publication and database finalization.
+Worker failures are classified according to their nature.
 
-### 6.8 Ambiguous Commit Recovery
-
-A worker can lose its database connection after PostgreSQL commits but before receiving confirmation.
-
-A missing acknowledgement is not proof that the transaction failed.
-
-The worker must not blindly delete a published object after an ambiguous finalization outcome.
-
-Recovery must inspect authoritative database state:
-
-- If the operation is `COMPLETED`, treat registration as successful.
-- If it remains `PROCESSING`, respect the current lease and reclaim only after expiration.
-- If the permanent object exists and matches the expected content, it can be reused for finalization.
-- If the permanent object is missing but durable staging remains available, publish it again.
-- If the permanent object exists with unexpected content, enter `NEEDS_ATTENTION`.
-
-This avoids treating uncertain commit outcomes as ordinary failures.
-
-### 6.9 Ingestion-Batch Lifecycle
-
-An ingestion batch groups related registration operations.
-
-The following lifecycle policy is proposed and requires implementation:
-
-- New registration intents may be accepted only while a batch is in a writable state.
-- Already accepted operations may finish after the batch stops accepting new work.
-- A batch must not become `COMPLETED` while accepted registration operations remain unfinished.
-- After all accepted operations become terminal, the batch outcome should account for failures rather than silently ignoring them.
-- A proposed terminal policy is `COMPLETED` when all registrations succeed and `FAILED` when one or more registrations fail.
-- An operation in `NEEDS_ATTENTION` keeps the batch from being treated as successfully completed.
-
-This policy is not yet implemented.
-
-### 6.10 Expected Registration Result
-
-A successfully registered file should have:
-
-- Stable file identifier.
-- Project association.
-- Optional ingestion-batch association.
-- Verified content hash.
-- Validated file metadata.
-- Permanent storage reference.
-- Registration timestamp.
-- Lifecycle state.
-- Associated registration-operation identity when managed through the durable workflow.
-
-## 7. Stage 4 — Original Storage and Durable Staging
-
-### Objective
-
-Store accepted source files safely while preserving enough information to recover interrupted registrations.
-
-### 7.1 Current Permanent Storage Implementation
-
-Local filesystem storage is accessed through the `StorageBackend` abstraction.
-
-Current storage rules:
-
-- Generate canonical UUID storage keys.
-- Do not use raw user filenames as storage paths.
-- Reject symbolic links and non-regular source files.
-- Write objects to temporary files inside the storage root.
-- Flush and synchronize completed temporary-file contents.
-- Publish completed objects atomically without overwriting existing objects.
-- Inspect existing objects using `lstat`.
-- Attempt temporary-file cleanup after storage operations.
-- Log persistent temporary-file cleanup failures.
-- Fail explicitly when an unsupported storage provider is selected.
-
-The storage root must remain application-controlled.
-
-The implementation does not guarantee protection against hostile local processes racing filesystem operations.
-
-### 7.2 Durable Staging Design
-
-The future durable staging subsystem is separate from the current ephemeral staging service.
-
-Proposed layout:
-
-```text
-data/
-├── staging/
-│   ├── incoming/
-│   │   └── <staging-key>.part
-│   └── ready/
-│       └── <staging-key>
-└── storage/
-    └── <storage-key>
-```
-
-Responsibilities:
-
-- Write incomplete uploads under `incoming`.
-- Enforce upload limits while streaming.
-- Flush and synchronize completed content.
-- Atomically rename completed uploads into `ready`.
-- Keep staging and permanent storage roots logically separate.
-- Preserve ready content while a nonterminal registration operation references it.
-- Support idempotent cleanup.
-
-The `incoming` and `ready` directories must reside on the same filesystem for their rename to be atomic.
-
-Durable staging and permanent storage do not need to share a filesystem.
-
-A committed registration operation referencing a staging key represents the durable claim on that staged content. A separate staging database record is not required by the initial design.
-
-### 7.3 Staging Cleanup and Recovery
-
-Incomplete uploads that have not been admitted do not have registration-operation records.
-
-A staging janitor must remove abandoned partial uploads only after a conservative expiration period.
-
-Ready staging content must not be deleted while a nonterminal registration operation depends on it.
-
-Admission and cleanup must coordinate through the same PostgreSQL transaction-scoped advisory lock convention, keyed by staging identity.
-
-This prevents cleanup from deleting content while registration admission is committing its durable reference.
-
-Cleanup rules:
-
-- Nonterminal registration operations protect their staging objects.
-- Completed or failed operations with leftover staging files may be cleaned up asynchronously.
-- Missing staging content referenced by an unfinished operation is a recovery condition.
-- Cleanup must be idempotent and retryable.
-- Cleanup failure must remain observable.
-- Cleanup failure must never reverse a successfully completed registration.
-
-Filesystem synchronization improves durability but does not guarantee survival under every hardware, filesystem, or operating-system failure.
-
-### 7.4 Storage Categories
-
-- Original inputs.
-- Durable staging files.
-- Temporary processing files.
-- Generated artifacts.
-- Quarantined files.
-
-Each category requires an explicit ownership and cleanup policy.
-
-Durable staging lifecycle management and automated storage reconciliation are not yet implemented.
-
-## 8. Stage 5 — Processing Job Creation
-
-### Objective
-
-Create a durable record representing a requested processing operation.
-
-A processing job is separate from a file registration operation.
-
-Registration establishes a managed file asset. Processing jobs operate on registered inputs.
-
-### Job Metadata
-
-- Job identifier.
-- Project identifier.
-- Input file identifiers.
-- Requested operation.
-- Processing configuration.
-- Requesting user or execution principal.
-- Creation timestamp.
-- Initial status.
-- Correlation identifier.
-
-### Initial Job States
-
-| State | Description |
+| Failure category | Expected behavior |
 |---|---|
-| `pending` | Created and awaiting execution |
-| `queued` | Accepted by the processing queue |
-| `running` | Worker is executing the job |
-| `awaiting_approval` | Waiting for required authorization |
-| `completed` | Processing completed successfully |
-| `partially_completed` | Some operations succeeded |
-| `failed` | Processing failed |
-| `cancelled` | Processing was cancelled |
-| `rejected` | Request or operation was rejected |
+| Transient processing/storage failure | Schedule RETRY_WAIT when attempts remain |
+| Permanent failure | Transition to FAILED |
+| Integrity or recovery problem | Transition to NEEDS_ATTENTION |
+| Lease lost | Stop treating the current claim as owned |
+| Retry limit exhausted | Transition to NEEDS_ATTENTION |
 
-Job state transitions must be validated.
+Retry scheduling uses bounded exponential backoff with jitter.
 
-A terminal state must not silently transition back to an active state.
+Failure diagnostics are bounded and sanitized. Raw file content and unrestricted traceback data are not stored as operation diagnostics.
 
-The processing-job persistence and execution workflow remains future implementation work.
+### 10.1 Recovery boundaries
 
-## 9. Stage 6 — File Classification
+The current implementation supports durable claims, retries, lease fencing, object verification, and safe reuse of matching existing objects.
 
-### Objective
+It does not yet provide a complete reconciliation system.
 
-Identify the likely file format and available processing capabilities.
+In particular, the current implementation does not include:
 
-### Classification Evidence
+- A continuously running reconciliation loop.
+- Automated detection and repair of every orphaned storage object.
+- Automated restoration of missing permanent objects.
+- A complete ambiguous-commit reconciliation workflow.
+- An operator-facing recovery and repair interface.
 
-- File signature.
-- Content inspection.
-- Structural indicators.
-- Extension.
-- MIME information.
-- Adapter identification results.
+These are future capabilities, not current guarantees.
 
-Evidence must be evaluated rather than blindly trusted.
+## 11. Worker Execution Model
 
-### Classification Result
+The implemented worker exposes `run_once()`.
 
-The classification result should include:
+A single invocation attempts to claim and process one eligible registration operation.
 
-- Detected format.
-- Media type.
-- Detection method.
-- Confidence or certainty category where meaningful.
-- Selected adapter.
-- Supported operations.
-- Warnings.
+It reports an outcome such as:
 
-### Unsupported Formats
+- NO_WORK
+- COMPLETED
+- RETRY_WAIT
+- FAILED
+- NEEDS_ATTENTION
+- LEASE_LOST
 
-Unsupported files must produce an explicit result.
+The current implementation does not provide a continuously running daemon, scheduling service, deployment supervisor, or Celery integration.
 
-The system must not pretend to understand an input simply because it has a familiar extension.
+A future execution environment can invoke the worker repeatedly or integrate it with a scheduler. PostgreSQL remains the correctness authority regardless of the eventual scheduling mechanism.
 
-## 10. Stage 7 — Content Extraction
+## 12. Staging Cleanup Lifecycle
 
-### Objective
+Staging cleanup is not yet a complete automated subsystem.
 
-Extract useful, structured information from supported files.
+Future cleanup responsibilities include:
 
-### Examples
+- Removing abandoned partial uploads.
+- Removing ready staging objects after successful registration.
+- Removing residual staging objects after terminal failures where safe.
+- Avoiding deletion while an admission request owns a staging object.
+- Coordinating cleanup with PostgreSQL lifecycle state.
+- Retaining sufficient information for safe recovery.
 
-| Format | Extraction Result |
-|---|---|
-| PDF | Text, page information, metadata |
-| DOCX | Paragraphs, tables, document structure |
-| CSV | Rows, columns, inferred data characteristics |
-| JSON | Object and array structures |
-| Python | AST and source locations |
-| XLSX | Worksheets, cells, formulas |
-| PNG | Image dimensions and metadata |
+The admission workflow already uses PostgreSQL advisory-lock coordination for ready staging ownership. A future janitor must use compatible coordination to avoid racing active admission.
 
-### Extraction Result Requirements
+No automated janitor or scheduled cleanup worker is currently provided.
 
-- Source file identifier.
-- Adapter identifier and version.
-- Extraction timestamp.
-- Extracted content or structured representation.
-- Source-location information where available.
-- Warnings.
-- Failure information.
+## 13. Legacy Registration Path
 
-Extraction must not execute source code or active document content.
+The existing legacy `register_staged_file` service remains in the codebase.
 
-## 11. Stage 8 — Structural and Semantic Analysis
+It is a transitional, best-effort registration path with compensation behavior. It must not be described as equivalent to the newer durable operation and worker lifecycle.
 
-### Objective
+The durable registration flow is built around `FileRegistrationOperation`, explicit worker claims, leases, fencing, and atomic completion.
 
-Understand the extracted representation.
+The legacy service has not been globally removed or replaced.
 
-### Structural Analysis
+## 14. Ingestion Batch Relationship
 
-Examples:
+An optional ingestion batch can be associated with a registration operation.
 
-- Document hierarchy.
-- Code syntax trees.
-- Dataset schemas.
-- Missing values.
-- Spreadsheet formulas.
-- File organization.
-- Metadata consistency.
+The operation and its FileAsset maintain their own registration lifecycle.
 
-### Semantic Analysis
+The current worker does not implement complete batch status aggregation. In particular, it does not automatically derive and persist a final batch status from all associated registration operations.
 
-Examples:
+Batch lifecycle coordination and aggregation remain future work.
 
-- Concept identification.
-- Document topic extraction.
-- Potential duplicate information.
-- Meaning-based relationships.
-- Natural-language summaries.
+## 15. Database and Storage Boundaries
 
-Semantic analysis may use optional AI providers.
+PostgreSQL stores durable application state:
 
-AI-derived conclusions must be identified as such.
+- Projects.
+- Ingestion batches.
+- Registration operations.
+- File assets.
+- Relationships and lifecycle metadata.
 
-### Analysis Findings
+The storage backend stores permanent file objects.
 
-Each finding should include:
+The staging backend stores temporary acquisition objects.
 
-- Finding identifier.
-- Source file.
-- Finding category.
-- Severity.
-- Description.
-- Evidence.
-- Confidence where meaningful.
-- Detection method.
-- Suggested next action.
+These boundaries are intentional:
 
-## 12. Stage 9 — Relationship Discovery
+- A staged object is not automatically a FileAsset.
+- A permanent object is not automatically a completed registration.
+- A database operation is not completed merely because storage publication succeeded.
+- A FileAsset is made available through the atomic completion transaction.
 
-### Objective
+Redis may support future scheduling, caching, or coordination needs, but it is not the source of truth for durable registration state.
 
-Identify meaningful connections across files and internal structures.
+## 16. Observability and Diagnostics
 
-### Relationship Examples
+Registration processing should be traceable through structured application logs and request/operation context.
 
-- Python module imports another module.
-- Document references another document.
-- Spreadsheet sheets share identifiers.
-- Multiple files contain related records.
-- Project files reference common resources.
+Diagnostics must remain bounded and must not expose file contents, credentials, or other sensitive data.
 
-### Relationship Model
+Useful operational identifiers include:
 
-A relationship should represent:
+- Registration operation ID.
+- Project ID.
+- Ingestion batch ID, when present.
+- Lease generation.
+- Worker identity.
+- Attempt count.
+- Resulting FileAsset ID, when completed.
 
-- Source entity.
-- Target entity.
-- Relationship type.
-- Supporting evidence.
-- Detection method.
-- Confidence where applicable.
+The current worker provides processing outcomes, but a full operational dashboard and recovery interface are not yet implemented.
 
-Relationships must distinguish direct evidence from heuristic or AI-generated inference.
+## 17. Security and Trust Boundaries
 
-## 13. Stage 10 — Transformation Planning
+All uploaded file content and caller-provided metadata are untrusted.
 
-### Objective
+The registration pipeline must:
 
-Convert analysis results into explicit, reviewable operations.
+- Validate project ownership and lifecycle eligibility.
+- Verify staged content instead of trusting declared metadata.
+- Use deterministic storage keys and prevent unintended overwrites.
+- Verify actual permanent object size and digest.
+- Fence stale workers.
+- Avoid exposing raw file contents in diagnostics.
+- Keep temporary staging separate from permanent storage.
+- Treat local filesystem permissions and symlink behavior as deployment security concerns.
 
-### Transformation Plan Contents
+Registration does not imply that a file is safe to parse, render, or execute.
 
-- Plan identifier.
-- Source resources.
-- Proposed operations.
-- Expected artifacts.
-- Preconditions.
-- Dependencies.
-- Risks.
-- Required permissions.
-- Verification criteria.
-- Estimated resource requirements where available.
+Future PDF and other format adapters must operate under explicit content-validation and resource-limit policies.
 
-### Planning Rules
+## 18. Future File Intelligence Flow
 
-- Do not modify files during planning.
-- Do not treat AI suggestions as authorization.
-- Identify conflicting operations.
-- Detect unavailable dependencies.
-- Explain uncertain assumptions.
-- Reject plans that violate system policies.
-
-## 14. Stage 11 — Approval
-
-### Objective
-
-Obtain authorization before executing operations that require user approval.
-
-### Approval Requirements
-
-Approval may be required for:
-
-- Replacing existing files.
-- Deleting files.
-- Modifying original content.
-- External data transmission.
-- High-impact bulk transformations.
-- Operations outside previously authorized scopes.
-
-### Approval Record
-
-Record:
-
-- Plan identifier.
-- Approving principal.
-- Approval decision.
-- Timestamp.
-- Approved operation scope.
-- Relevant plan version.
-
-Approval of one plan version must not automatically authorize a materially changed plan.
-
-## 15. Stage 12 — Transformation Execution
-
-### Objective
-
-Execute approved operations and generate output artifacts.
-
-### Execution Responsibilities
-
-- Validate plan preconditions.
-- Resolve adapter capabilities.
-- Check authorization.
-- Apply resource limits.
-- Execute operations.
-- Capture execution metadata.
-- Store generated outputs.
-- Record failures.
-- Preserve source files.
-
-### Output Isolation
-
-Generated outputs must be distinguishable from original inputs.
-
-A transformation should not overwrite its source by default.
-
-### Execution Result
-
-The result should identify:
-
-- Operation identifier.
-- Input resources.
-- Output artifacts.
-- Execution status.
-- Adapter and version.
-- Duration.
-- Warnings.
-- Errors.
-
-## 16. Stage 13 — Independent Verification
-
-### Objective
-
-Determine whether generated artifacts satisfy their expected requirements.
-
-### Verification Examples
-
-- PDF readability.
-- JSON schema validation.
-- CSV structural consistency.
-- Python syntax validation.
-- Spreadsheet integrity.
-- File hash checks.
-- Output existence and size.
-- Transformation-specific invariants.
-
-### Verification Outcomes
-
-| Result | Meaning |
-|---|---|
-| `passed` | All required checks passed |
-| `failed` | One or more required checks failed |
-| `partially_passed` | Some checks passed and others failed |
-| `inconclusive` | Available evidence is insufficient |
-| `skipped` | Verification was not applicable or authorized |
-
-### Critical Rule
-
-Execution success and verification success must be stored independently.
-
-A generated file may exist even when verification fails.
-
-Such output must not be represented as verified.
-
-## 17. Stage 14 — Reporting
-
-### Objective
-
-Present a clear record of the processing operation.
-
-### Report Sections
-
-- Processing summary.
-- Input inventory.
-- Registration results.
-- Classification results.
-- Extraction summary.
-- Analysis findings.
-- Discovered relationships.
-- Proposed transformations.
-- Approval history.
-- Execution results.
-- Generated artifacts.
-- Verification results.
-- Warnings and failures.
-- Processing duration.
-- Adapter and provider metadata.
-
-Reports should distinguish:
-
-- Deterministic findings.
-- Heuristic findings.
-- AI-assisted findings.
-- User-approved operations.
-- Verified outcomes.
-- Registration failures and recovery outcomes.
-
-## 18. Background Job, Queue, and Recovery Flow
-
-Long-running operations should execute outside HTTP request handlers.
-
-Registration recovery and processing-job execution are separate background workflows.
-
-### 18.1 Durable Registration Recovery
-
-The intended registration workflow is:
+The following is a planned processing flow, not a claim that the corresponding extraction pipeline is already implemented:
 
 ```mermaid
-sequenceDiagram
-    participant Client
-    participant API
-    participant DB as PostgreSQL
-    participant Staging
-    participant Worker
-    participant Storage
-
-    Client->>API: Submit registration request
-    API->>DB: Begin admission and acquire project/staging locks
-    API->>Staging: Validate ready staging content
-    API->>DB: Create durable operation
-    DB-->>API: Commit operation
-    API-->>Client: Accepted with operation ID
-
-    Worker->>DB: Discover and claim eligible operation
-    DB-->>Worker: Operation and lease generation
-    Worker->>Staging: Read durable staged content
-    Worker->>Storage: Publish immutable object
-    Storage-->>Worker: Publication result
-    Worker->>Storage: Verify object content
-    Storage-->>Worker: Verified size and digest
-    Worker->>DB: Create FileAsset and complete operation
-    DB-->>Worker: Commit finalization
+flowchart TD
+    A[Available FileAsset] --> B[Content-based format detection]
+    B --> C{Supported format?}
+    C -->|Yes| D[Select format adapter]
+    C -->|No| E[Unsupported format result]
+    D --> F[Extract metadata and content]
+    F --> G[Validate and normalize output]
+    G --> H[Persist extraction results]
+    H --> I[Expose processing result]
 ```
 
-This sequence describes the designed workflow, not the current operational implementation.
+The first product vertical slice is PDF intelligence.
 
-### 18.2 Registration Recovery Rules
+It will focus on real PDF content detection, metadata and page information extraction, normalized output, persistence, and testable end-to-end behavior.
 
-PostgreSQL is the source of truth for accepted registration operations.
+## 19. Current Worker Configuration
 
-A recovery worker must be able to discover unfinished operations directly from the database.
+The current registration worker defaults are:
 
-Redis and Celery may accelerate execution, but a lost or duplicated queue message must not make accepted operations permanently undiscoverable.
-
-The worker design must account for:
-
-- Process termination.
-- Machine restart.
-- Duplicate task delivery.
-- Lease expiration.
-- Stale workers.
-- Temporary storage unavailability.
-- Temporary database connectivity failures.
-- Ambiguous transaction outcomes.
-- Missing or inconsistent storage objects.
-
-### 18.3 Processing-Job Queue Flow
-
-The intended processing-job flow is:
-
-```mermaid
-sequenceDiagram
-    participant Client
-    participant API
-    participant DB as PostgreSQL
-    participant Queue as Redis
-    participant Worker
-    participant Engine
-    participant Storage
-
-    Client->>API: Submit processing request
-    API->>DB: Create job record
-    DB-->>API: Job identifier
-    API->>Queue: Publish job reference
-    API-->>Client: Accepted with job identifier
-
-    Queue->>Worker: Deliver job
-    Worker->>DB: Claim and validate job
-    Worker->>Engine: Execute processing
-    Engine->>Storage: Read original inputs
-    Engine->>Storage: Write output artifacts
-    Engine-->>Worker: Processing result
-    Worker->>DB: Persist final job state
-```
-
-This is the intended processing architecture. The complete processing-job implementation remains future work.
-
-### 18.4 Queue Reliability
-
-Redis is a transport and coordination component, not the authoritative database for durable application records.
-
-The implementation must consider:
-
-- Duplicate task delivery.
-- Worker crashes.
-- Retry policies.
-- Task timeouts.
-- Stale running jobs.
-- Job recovery.
-- Idempotent execution.
-- Result persistence.
-
-Job creation and queue publication must be designed to avoid losing accepted work when one operation succeeds and the other fails.
-
-A transactional outbox or another reliable publication strategy should be evaluated before production use.
-
-## 19. Failure Handling
-
-Failures should be explicit and traceable.
-
-### 19.1 Failure Categories
-
-- Input validation failure.
-- Unsupported format.
-- Classification failure.
-- Extraction failure.
-- Analysis failure.
-- Adapter failure.
-- Storage failure.
-- Database failure.
-- Queue failure.
-- Provider failure.
-- Transformation failure.
-- Verification failure.
-- Resource-limit violation.
-- Authorization failure.
-- Registration integrity conflict.
-- Missing staging content.
-- Ambiguous registration outcome.
-- Stale worker or expired lease.
-
-### 19.2 Registration Failure Classification
-
-The designed registration workflow distinguishes:
-
-| Category | Example | Intended Handling |
-|---|---|---|
-| Transient | Temporary storage unavailability | Scheduled retry |
-| Ambiguous | Database commit acknowledgement lost | Inspect durable database state |
-| Permanent | Definitive validation rejection | Terminal failure if no object remains |
-| Integrity | Existing object has unexpected content | `NEEDS_ATTENTION` |
-| Operational | Missing staging content or permissions failure | Retry when safe or investigate |
-
-After the configured automatic-attempt limit, an operation should enter `NEEDS_ATTENTION` rather than being silently discarded.
-
-The initial proposed defaults are:
-
-| Setting | Proposed value |
+| Setting | Default |
 |---|---:|
-| Maximum automatic claims | 8 |
+| Lease duration | 120 seconds |
+| Lease renewal interval | 30 seconds |
+| Maximum attempts | 8 |
 | Initial retry delay | 5 seconds |
 | Backoff multiplier | 2 |
-| Maximum retry delay | 15 minutes |
-| Retry jitter | ±20% |
-| Lease duration | 2 minutes |
-| Lease renewal interval | 30 seconds |
+| Maximum retry delay | 900 seconds |
+| Retry jitter ratio | 0.2 (±20%) |
 
-These are design defaults, not operational worker configuration.
+These values are configurable. The worker uses bounded retry scheduling rather than unbounded immediate retries.
 
-### 19.3 General Failure Rules
+## 20. Test Coverage
 
-- Preserve original inputs.
-- Record the failing stage.
-- Capture safe diagnostic information.
-- Avoid exposing secrets.
-- Avoid retrying permanent failures indefinitely.
-- Retry only operations with defined retry behavior.
-- Preserve partial results when safe and meaningful.
-- Do not blindly delete permanent objects after ambiguous database commits.
-- Do not let stale workers finalize operations.
-- Do not remove staging content referenced by unfinished operations.
-- Do not reverse completed registration because staging cleanup failed.
+The current test suite covers the implemented staging, admission, durable operation, worker, lease, storage verification, and completion behavior.
 
-## 20. Resource Management
+Worker integration coverage includes:
 
-File processing can consume substantial memory, CPU, disk, and execution time.
+- `test_worker_registers_staged_file_and_completes_operation`
+- `test_worker_reuses_existing_matching_permanent_object`
+- `test_worker_marks_missing_staging_object_as_needs_attention`
 
-Every processing stage should operate within configurable limits.
+The suite also covers relevant failure paths, concurrency behavior, idempotency, state transitions, and storage integrity.
 
-Potential controls include:
+The current suite does not establish complete production recovery coverage. Automated reconciliation, janitor scheduling, API-level authorization, full end-to-end upload-to-extraction processing, and deployment-level worker scheduling remain outstanding.
 
-- Maximum file size.
-- Maximum archive expansion size.
-- Maximum archive nesting depth.
-- Maximum number of archive entries.
-- Maximum extraction time.
-- Maximum worker memory.
-- Maximum concurrent processing jobs.
-- Maximum generated output size.
-- Maximum AI request size.
-- Maximum staging retention period.
-- Maximum registration retry count.
-- Maximum worker lease duration and renewal policy.
+## 21. Outstanding Work
 
-Limits should be enforced before resource exhaustion occurs.
+The following work remains outside the completed Sprint 5D registration implementation:
 
-## 21. Data Lifecycle and Retention
+1. Automated staging cleanup and abandoned partial upload cleanup.
+2. Safe cleanup of residual ready staging objects.
+3. Storage orphan and missing-object reconciliation.
+4. Long-running worker execution and scheduling integration.
+5. Complete ingestion batch lifecycle aggregation.
+6. Upload and registration API authorization and ownership enforcement.
+7. File inventory and registration lifecycle endpoints.
+8. Content-based format detection.
+9. PDF metadata and page-text extraction.
+10. Persisted normalized extraction results.
+11. Resource limits and format-specific security controls.
+12. Malware scanning integration and multi-file acquisition workflows.
 
-Data retention must be explicit.
+## 22. Current Implementation Status
 
-The platform should distinguish:
+**Sprint 5D — Durable Registration Worker: Implementation Complete**
 
-- Original files.
-- Ephemeral staging files.
-- Durable staging files.
-- Permanent storage objects.
-- Extracted content.
-- Analysis results.
-- Generated artifacts.
-- Processing reports.
-- Registration-operation records.
-- Audit records.
+Implemented capabilities:
 
-Retention and deletion policies must consider:
+- Durable registration operation state.
+- Durable local staging foundation.
+- Registration admission and project-scoped idempotency.
+- PostgreSQL-backed worker claims.
+- Lease ownership and renewal.
+- Generation-based fencing.
+- Bounded retry scheduling.
+- Permanent storage publication and inspection.
+- Matching existing-object reuse.
+- Atomic FileAsset creation and registration completion.
+- Worker `run_once()` processing.
 
-- User authorization.
-- Project ownership.
-- Legal requirements.
-- Storage constraints.
-- Dependency relationships.
-- Recovery requirements.
-- Active registration operations.
-- Outstanding processing jobs.
+Not yet implemented:
 
-Deleting a project must not accidentally remove resources still referenced by another authorized project.
+- Continuous worker daemon and scheduler.
+- Staging janitor and cleanup scheduling.
+- Automated storage reconciliation.
+- Complete ambiguous-commit recovery workflow.
+- Batch lifecycle aggregation.
+- Full upload API and authorization workflow.
+- PDF intelligence and extraction pipeline.
 
-Registration-operation records may be required for auditability and recovery analysis. Their retention policy must be defined separately from temporary staging cleanup.
+**Verification baseline:** 314 passed, 15 skipped, 0 failed; 329 tests collected. All 15 skips are related to Windows symbolic-link creation limitations in the current environment.
 
-A staging cleanup failure must not reverse a completed registration.
+Sprint closure remains pending consolidated documentation verification, final repository checks, and commit/push.
 
-## 22. Local and Cloud Data Flow
+---
 
-### Local Processing
-
-1. Desktop application obtains authorized filesystem access.
-2. Local runtime validates inputs.
-3. Processing components access local storage.
-4. The engine executes supported deterministic operations.
-5. Generated artifacts are stored locally.
-6. Results are presented to the user.
-7. Cloud services are used only when explicitly required and authorized.
-
-### Cloud Processing
-
-1. Web client submits a request.
-2. Backend validates authentication, authorization, and input.
-3. Original files enter controlled staging.
-4. Accepted registration intent is persisted in PostgreSQL.
-5. Registration workers publish and verify permanent objects.
-6. File assets become available after successful database finalization.
-7. Processing jobs are created for registered inputs.
-8. Workers execute the engine.
-9. Outputs and results are persisted.
-10. Client retrieves job status and results.
-
-The two environments must share compatible processing semantics without requiring identical deployment models.
-
-## 23. Data Provenance
-
-Every meaningful output should be traceable.
-
-Provenance may include:
-
-- Original file identifier.
-- Original file hash.
-- Registration operation identifier.
-- Processing job identifier.
-- Processing stage.
-- Adapter identifier and version.
-- AI provider and model when applicable.
-- Transformation plan identifier.
-- Approval record.
-- Generated artifact identifier.
-- Verification result.
-
-Provenance should be sufficient to explain how an output was produced without unnecessarily retaining sensitive content.
-
-## 24. Data Flow Security Boundaries
-
-The following boundaries require explicit controls:
-
-1. Client to backend.
-2. Backend to temporary staging.
-3. Backend to PostgreSQL.
-4. Backend to permanent storage.
-5. Backend to job queue.
-6. Worker to PostgreSQL.
-7. Worker to durable staging.
-8. Worker to permanent storage.
-9. Worker to format adapters.
-10. Engine to AI providers.
-11. Desktop runtime to local filesystem.
-12. Generated artifacts to client downloads.
-
-Each boundary must enforce relevant authentication, authorization, validation, and resource policies.
-
-Additional registration controls include:
-
-- Project ownership and authorization at the API boundary.
-- Active-project validation during admission.
-- Project-scoped idempotency.
-- Immutable storage-key assignment.
-- Lease-generation fencing.
-- No-overwrite storage behavior.
-- Explicit handling of integrity conflicts.
-- Safe staging cleanup coordination.
-
-Service-layer project validation is not a substitute for authentication or API-level resource authorization.
-
-## 25. Data Flow Acceptance Criteria
-
-The data flow design is considered ready for implementation when:
-
-- Acquisition and validation responsibilities are defined.
-- File identity and storage identity are separated.
-- Registration operations and processing jobs have distinct responsibilities.
-- Registration lifecycle states and transitions are explicit.
-- Project-scoped idempotency is defined.
-- Worker leases and fencing are defined.
-- Cross-system consistency limitations are documented.
-- Durable staging and cleanup responsibilities are defined.
-- Recovery from ambiguous database outcomes is defined.
-- Classification and extraction outputs are structured.
-- Analysis findings retain provenance.
-- Transformation plans are separate from execution.
-- Approval is explicit where required.
-- Generated artifacts are isolated from original inputs.
-- Verification is independent of execution.
-- Failures are traceable.
-- Resource limits are considered.
-- Local and cloud execution boundaries are defined.
-
-Implementation acceptance additionally requires tests for:
-
-- Concurrent idempotent admission.
-- Duplicate task delivery.
-- Lease expiration and reclaim.
-- Stale worker fencing.
-- Matching and mismatching existing storage objects.
-- Worker interruption during publication and finalization.
-- Ambiguous database commit acknowledgement.
-- Missing durable staging content.
-- Cleanup failure after successful registration.
-- Database and storage reconciliation.
-
-These implementation tests are future requirements, not claims of current coverage.
-
-## 26. Document Status
-
-**Document status:** Active — Evolving.
-
-**Current implementation milestone:** M2 — File Management Foundation.
-
-**Current engineering focus:** Sprint 5A — Durable File Registration Database Foundation.
-
-### Implemented Foundations
-
-- Asynchronous ephemeral file staging.
-- Incremental upload-size enforcement.
-- SHA-256 calculation.
-- Staged-file verification.
-- Local storage abstraction and implementation.
-- Atomic no-overwrite local storage publication.
-- Initial workspace, project, ingestion-batch, and file-asset schema.
-- Existing best-effort file registration service.
-- Durable `FileRegistrationOperation` database model.
-- Six-state registration status model.
-- Database constraints for registration invariants.
-- Project-scoped idempotency uniqueness.
-- FileAsset-to-registration-operation relationship.
-
-### Designed but Not Yet Implemented
-
-- Durable staging subsystem.
-- Registration admission service.
-- Idempotent request handling.
-- Registration worker.
-- PostgreSQL-based operation discovery and claiming.
-- Lease renewal and fencing enforcement.
-- Content-aware idempotent storage publication.
-- Atomic database finalization of FileAsset and operation state.
-- Automatic retry scheduling.
-- Ambiguous-commit recovery.
-- Staging janitor and safe cleanup coordination.
-- Automated storage/database reconciliation.
-- Complete ingestion-batch lifecycle coordination.
-- Processing-job execution workflow.
-
-### Current Status
-
-The database foundation for durable registration has been implemented and migrated.
-
-The state model and recovery architecture have been defined, but the complete durable registration workflow is not operational.
-
-The existing `register_staged_file` service retains its best-effort compensation behavior until the durable workflow replaces it.
-
-The data flow document will evolve as implementation establishes and verifies the corresponding application contracts, services, workers, and recovery behavior.
+**End of Document**

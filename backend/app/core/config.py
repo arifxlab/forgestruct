@@ -41,6 +41,14 @@ class Settings(BaseSettings):
     # Background processing
     # Redis/Celery will accelerate scheduling but PostgreSQL remains the
     # source of truth for durable file-registration operations.
+    registration_worker_lease_seconds: int = Field(default=120, gt=0)
+    registration_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
+    registration_worker_max_attempts: int = Field(default=8, gt=0)
+
+    registration_retry_initial_delay_seconds: int = Field(default=5, gt=0)
+    registration_retry_backoff_multiplier: float = Field(default=2.0, ge=1.0)
+    registration_retry_max_delay_seconds: int = Field(default=900, gt=0)
+    registration_retry_jitter_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
 
     # Storage
     storage_backend: Literal["local", "s3"] = "local"
@@ -112,9 +120,28 @@ class Settings(BaseSettings):
             if not self.anthropic_api_key.get_secret_value().strip():
                 raise ValueError("ANTHROPIC_API_KEY cannot be empty.")
 
+        self.validate_registration_worker_configuration()
         self.validate_storage_boundaries()
 
         return self
+
+    def validate_registration_worker_configuration(self) -> None:
+        """Ensure worker lease and retry settings are internally consistent."""
+
+        if self.registration_worker_lease_renewal_seconds >= self.registration_worker_lease_seconds:
+            raise ValueError(
+                "REGISTRATION_WORKER_LEASE_RENEWAL_SECONDS must be "
+                "shorter than REGISTRATION_WORKER_LEASE_SECONDS."
+            )
+
+        if (
+            self.registration_retry_max_delay_seconds
+            < self.registration_retry_initial_delay_seconds
+        ):
+            raise ValueError(
+                "REGISTRATION_RETRY_MAX_DELAY_SECONDS must be greater than "
+                "or equal to REGISTRATION_RETRY_INITIAL_DELAY_SECONDS."
+            )
 
     def validate_storage_boundaries(self) -> None:
         """Keep staging and permanent storage in separate directory trees."""
