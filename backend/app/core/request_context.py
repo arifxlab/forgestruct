@@ -3,8 +3,9 @@ from contextvars import ContextVar
 from time import perf_counter
 from uuid import UUID, uuid4
 
-from backend.app.core.error_responses import build_error_response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+from backend.app.core.error_responses import build_error_response
 
 _request_id_context: ContextVar[str | None] = ContextVar(
     "forgestruct_request_id",

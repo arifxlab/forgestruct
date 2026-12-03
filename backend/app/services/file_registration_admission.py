@@ -1,5 +1,8 @@
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.app.models.enums import (
     FileRegistrationStatus,
     IngestionStatus,
@@ -23,8 +26,6 @@ from backend.app.services.registration_fingerprint import (
 from backend.app.staging.locking import acquire_staging_lock
 from backend.app.staging.protocols import DurableStagingBackend
 from backend.app.staging.types import StagedObject
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class InvalidIdempotencyKeyError(FileRegistrationError):

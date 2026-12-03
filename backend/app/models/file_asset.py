@@ -3,11 +3,6 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from backend.app.db.base import Base
-from backend.app.models.enums import FileAssetStatus, database_enum
-from backend.app.models.ingestion_batch import IngestionBatch
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
-from backend.app.models.project import Project
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
@@ -19,10 +14,17 @@ from sqlalchemy import (
 )
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
+from backend.app.db.base import Base
+from backend.app.models.enums import FileAssetStatus, database_enum
+from backend.app.models.ingestion_batch import IngestionBatch
+from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.project import Project
+
 if TYPE_CHECKING:
     from backend.app.models.file_registration_operation import (
         FileRegistrationOperation,
     )
+    from backend.app.models.pdf_extraction import PdfExtraction
 
 
 class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -143,4 +145,12 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     registration_operation: Mapped[FileRegistrationOperation | None] = relationship(
         "FileRegistrationOperation",
         back_populates="file_asset",
+    )
+
+    pdf_extraction: Mapped[PdfExtraction | None] = relationship(
+        "PdfExtraction",
+        back_populates="file_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
     )

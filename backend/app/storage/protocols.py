@@ -8,22 +8,14 @@ class StorageBackend(Protocol):
     """Contract for persistent file storage implementations.
 
     Implementations must publish objects atomically.
-
-    A successful store() call makes the complete object available under
-    storage_key. A failed call must not publish a new object or modify an
-    existing object at that key.
-
-    Temporary artifacts may remain if cleanup fails, but they must never
-    be exposed as storage objects.
     """
 
     async def store(self, source: Path, storage_key: str) -> None:
-        """Atomically persist a staged file under the provided storage key.
+        """Atomically persist a staged file under the provided storage key."""
+        ...
 
-        On success, the complete object must be available at storage_key.
-        On failure, no new object may be published and any pre-existing
-        object at that key must remain untouched.
-        """
+    async def copy_to(self, storage_key: str, destination: Path) -> None:
+        """Copy a stored object to a new local destination without overwriting it."""
         ...
 
     async def inspect(self, storage_key: str) -> StoredObjectMetadata:

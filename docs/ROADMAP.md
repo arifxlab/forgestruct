@@ -1,76 +1,61 @@
+
 # ForgeStruct — Product Roadmap
 
-**Document Version:** 0.3
-**Last Updated:** 2026-12-02
-**Product:** ForgeStruct
-**Mission:** Universal File Intelligence & Transformation Platform
-
----
+**Document Version:** 0.4
+**Project:** ForgeStruct
+**Last Updated:** 2026-12-03
 
 ## 1. Product Vision
 
-ForgeStruct is a backend platform for understanding, processing, transforming, and managing files through a consistent, extensible architecture.
+ForgeStruct is a backend platform for understanding, processing, transforming, and managing digital files through a consistent, extensible architecture.
 
-The platform aims to provide:
+The platform aims to support multiple file categories through reusable infrastructure and format-specific processing capabilities.
 
-- Reliable file acquisition and registration.
-- Durable file storage and lifecycle management.
-- Content-based format detection.
-- Format-specific extraction and transformation.
-- Normalized outputs across supported formats.
-- Asynchronous processing and recovery.
-- Secure, observable, and maintainable backend services.
-- Future AI-powered file intelligence capabilities.
-
-The product will be built through working vertical slices rather than infrastructure without usable functionality.
+The initial development strategy is to deliver complete, working vertical slices rather than building a large generic framework before real functionality exists.
 
 ## 2. Engineering Principles
 
 1. Build working capabilities incrementally.
-2. Prefer simple, production-oriented implementations over premature abstraction.
-3. PostgreSQL remains the source of truth for durable application state.
-4. Keep storage, staging, and processing responsibilities separate.
-5. Design asynchronous work for retries, idempotency, and failure recovery.
-6. Treat all uploaded content as untrusted.
-7. Keep interfaces explicit and testable.
-8. Use open-source components where practical.
-9. Verify meaningful changes with automated tests.
-10. Distinguish implemented functionality from planned architecture.
+2. Keep the core deterministic and independent of AI services.
+3. Treat uploaded files as untrusted input.
+4. Preserve original files as immutable inputs.
+5. Separate file registration from content processing.
+6. Use explicit service and API contracts.
+7. Persist durable application state in PostgreSQL.
+8. Keep storage access behind an abstraction.
+9. Test actual workflows and failure conditions.
+10. Avoid premature microservices and unnecessary infrastructure.
 
 ## 3. Technology Direction
 
 | Area | Technology |
 |---|---|
-| Backend API | FastAPI |
-| Language | Python 3.12 |
+| Backend language | Python 3.12 |
+| API framework | FastAPI |
 | Validation | Pydantic |
-| ORM | SQLAlchemy |
 | Database | PostgreSQL |
+| ORM | SQLAlchemy |
 | Migrations | Alembic |
-| Cache / future coordination | Redis |
-| Storage | Storage backend abstraction |
-| Staging | Local durable staging implementation |
-| Testing | pytest |
-| Linting and formatting | Ruff |
-| Static typing | mypy |
-| Environment and dependencies | uv |
-| Containerization | Docker and Docker Compose |
-
-Technology choices may evolve as real product requirements emerge.
-
-Redis and future task scheduling must not replace PostgreSQL as the authority for durable registration state.
+| Cache and infrastructure | Redis |
+| PDF extraction | pypdf |
+| Storage | Local filesystem abstraction |
+| Dependency management | uv |
+| Containerization | Docker |
+| Testing | Pytest |
+| Linting | Ruff |
+| Type checking | mypy |
 
 ## 4. Milestone Overview
 
-ForgeStruct is organized into twelve major milestones.
+ForgeStruct is organized into twelve product milestones.
 
 | Milestone | Name | Current status |
 |---|---|---|
 | M0 | Engineering Foundation | In Progress |
 | M1 | Backend Foundation | Completed |
 | M2 | File Management Foundation | In Progress |
-| M3 | File Intelligence and Format Detection | Planned |
-| M4 | PDF Intelligence | Planned |
+| M3 | File Intelligence and Format Detection | Implemented; closeout pending |
+| M4 | PDF Intelligence | Implemented; closeout pending |
 | M5 | Document Processing and Extraction | Planned |
 | M6 | Transformation Engine | Planned |
 | M7 | Asynchronous Processing Infrastructure | Planned |
@@ -92,25 +77,18 @@ Establish a reproducible development environment and maintainable repository.
 ### Delivered
 
 - Repository and initial project structure.
-- Python project configuration.
-- uv-based dependency management.
-- Docker Compose development infrastructure.
-- Environment configuration.
-- Ruff linting and formatting.
-- mypy static typing.
-- pytest test infrastructure.
-- Engineering and product documentation.
-- Structured logging foundation.
-- Request context and tracing foundation.
-- Standardized API error handling.
+- Python project and dependency management.
+- Development environment configuration.
+- Initial engineering documentation.
+- Docker-based infrastructure foundation.
+- Linting, testing, and static type-checking tools.
 
 ### Remaining
 
+- Consolidated documentation and milestone alignment.
 - GitHub Actions CI workflow.
 - Clean-checkout verification.
-- Automated enforcement of the agreed quality checks.
-
-M0 remains in progress until the outstanding engineering workflow is verified.
+- Final production-oriented development workflow.
 
 ## 6. M1 — Backend Foundation
 
@@ -125,13 +103,11 @@ Establish the core backend architecture and persistence foundation.
 - FastAPI application foundation.
 - Application configuration.
 - PostgreSQL integration.
-- SQLAlchemy database layer.
+- SQLAlchemy asynchronous database access.
 - Alembic migration infrastructure.
-- Initial domain schema.
 - Health endpoints.
-- Structured application errors.
-- Request logging and context propagation.
-- Initial storage abstraction and local storage foundation.
+- Structured backend module organization.
+- Initial automated test infrastructure.
 
 ## 7. M2 — File Management Foundation
 
@@ -141,138 +117,132 @@ Establish the core backend architecture and persistence foundation.
 
 Build reliable file acquisition, staging, registration, and permanent storage lifecycle management.
 
-### 7.1 Delivered implementation
+### Delivered implementation
 
-**Sprint 1 — Storage Foundation**
+#### Storage Foundation
 
-- Storage backend abstraction.
-- Local storage implementation.
-- Storage configuration.
-- Storage-related tests.
+- Storage backend protocol.
+- Local filesystem storage implementation.
+- Safe storage key handling.
+- Object publication and inspection.
+- Non-destructive storage operations.
+- Storage copy operation for local processing.
 
-**Sprint 2 — Staging and Registration Foundation**
+#### File Acquisition and Registration
 
-- Initial file staging and registration services.
-- File registration domain foundation.
-- Associated tests.
+- File staging workflows.
+- Durable registration operations.
+- File asset persistence.
+- File integrity verification.
+- Registration state management.
+- Idempotency support.
+- Worker claim and lease lifecycle.
+- Fenced worker mutations.
+- Retry and recovery foundations.
+- Atomic registration completion.
 
-**Sprint 5A — Durable Registration State**
+### Remaining
 
-- `FileRegistrationOperation` model.
-- Registration lifecycle states.
-- Database relationships and constraints.
-- Migration and persistence tests.
+- Continuous worker scheduling.
+- Automated staging cleanup.
+- Abandoned upload cleanup.
+- Automated storage/database reconciliation.
+- Full interruption and ambiguous-commit recovery testing.
+- Operational repair tooling.
+- Complete authenticated file-management API.
+- Additional storage backend implementations.
 
-**Sprint 5B — Durable Staging**
-
-- Durable local staging abstraction.
-- Incoming and ready staging lifecycle.
-- Storage object inspection.
-- Actual object size and SHA-256 verification.
-- Staging failure and concurrency tests.
-
-**Sprint 5C — Registration Admission**
-
-- Project lifecycle validation.
-- Optional ingestion batch validation.
-- Staged content verification.
-- Project-scoped idempotency.
-- PostgreSQL advisory-lock coordination.
-- Durable PENDING operation creation.
-
-**Sprint 5D — Durable Registration Worker**
-
-- PostgreSQL-backed worker claims.
-- `FOR UPDATE SKIP LOCKED` claim behavior.
-- Lease ownership and renewal.
-- Generation-based fencing.
-- Bounded retry scheduling.
-- Permanent storage publication and verification.
-- Matching existing-object reuse.
-- Atomic FileAsset creation and operation completion.
-- Worker `run_once()` execution.
-
-### 7.2 Remaining work
-
-The following work is not included in the completed Sprint 5D implementation:
-
-**Staging lifecycle**
-- Abandoned partial-upload cleanup.
-- Ready staging object cleanup.
-- Automated staging janitor.
-- Cleanup scheduling and safe lifecycle coordination.
-
-**Storage recovery**
-- Automated orphaned-object reconciliation.
-- Missing-object detection and recovery.
-- Operational repair workflow.
-- Complete ambiguous-commit reconciliation.
-
-**Worker operations**
-- Long-running worker execution.
-- Scheduler or deployment integration.
-- Operational monitoring and recovery interface.
-- Complete batch lifecycle aggregation.
-
-**API and access control**
-- Upload and registration endpoints.
-- Project ownership enforcement.
-- Registration status and inventory endpoints.
-- API-level authentication and authorization coverage.
-
-**File management**
-- File inventory operations.
-- File lifecycle management.
-- Multi-file acquisition workflows.
-
-M2 remains in progress. Completing durable registration does not mean the entire file management milestone is complete.
+The completed registration lifecycle does not imply that all operational automation and recovery tooling is finished.
 
 ## 8. M3 — File Intelligence and Format Detection
 
-**Status: Planned**
+**Status: Implemented; closeout pending**
 
 ### Objectives
 
 Determine file formats from actual content rather than trusting filenames or declared MIME types.
 
-### Planned capabilities
+### Delivered
 
-- Signature and magic-byte detection.
-- Extension and MIME consistency checks.
-- Supported-format registry.
-- Explicit unsupported-format results.
-- Adapter selection.
-- Detection confidence and diagnostics.
-- Content validation boundaries.
+- Content-based file format detection.
+- Signature-based identification.
+- PDF detection.
+- ZIP detection.
+- PNG detection.
+- JPEG detection.
+- GIF detection.
+- Unknown-format handling.
+- Unit coverage for supported detection behavior.
 
-The detection system must not rely exclusively on filename extensions.
+### Boundaries
+
+Format recognition does not imply that every recognized format has a complete extraction implementation.
 
 ## 9. M4 — PDF Intelligence
 
-**Status: Planned — Next Product Vertical Slice**
+**Status: Implemented; Sprint 6 closeout pending**
 
 ### Objectives
 
 Deliver the first complete format-specific intelligence capability.
 
-### Planned capabilities
+### Delivered
 
-- Real PDF content detection.
+#### PDF Extraction
+
+- PDF validation and content detection.
 - PDF metadata extraction.
 - Page count extraction.
 - Per-page text extraction.
-- Normalized extraction results.
-- Persistent extraction records.
-- API access to extraction results.
-- Real PDF fixtures and integration tests.
-- Malformed and unsupported PDF handling.
-- Resource limits and extraction failure reporting.
+- Normalized extraction result contracts.
+- Asynchronous wrapper around synchronous PDF extraction.
+
+#### Asset Integration
+
+- Processing of registered `AVAILABLE` file assets.
+- Storage backend resolution using the asset's recorded backend.
+- Storage abstraction-based copying into temporary local processing space.
+- Temporary file cleanup.
+- Preservation of original stored files.
+
+#### Persistence
+
+- PDF extraction database model.
+- Per-page extraction database model.
+- Unique extraction per file asset.
+- Page ordering and uniqueness constraints.
+- Foreign-key relationships and cascading deletion.
+- Alembic migration.
+
+#### API
+
+- `POST /files/{file_asset_id}/pdf-extraction`
+- Structured extraction response.
+- Explicit HTTP error mapping.
+- Duplicate extraction conflict handling.
+
+#### Verification
+
+- Unit tests for extraction.
+- Storage copy tests.
+- Asset orchestration tests.
+- Persistence tests.
+- API tests.
+- End-to-end integration test for PDF extraction and persistence.
+
+### Current limitations
+
+- OCR is not implemented.
+- Scanned PDF recognition is not implemented.
+- Image extraction is not implemented.
+- Embedding generation is not implemented.
+- Extraction versioning is not implemented.
+- Background PDF processing is not implemented.
+- Duplicate extraction is rejected rather than automatically replaced.
 
 ### Delivery principle
 
-Build an end-to-end working PDF capability before expanding into a generic document-processing framework.
-
-The initial implementation should remain small, testable, and production-conscious.
+Build a complete, testable PDF workflow before expanding into a generic document-processing framework.
 
 ## 10. M5 — Document Processing and Extraction
 
@@ -280,17 +250,21 @@ The initial implementation should remain small, testable, and production-conscio
 
 ### Objectives
 
-Expand file intelligence beyond the first PDF implementation.
+Expand file intelligence beyond the initial PDF implementation.
 
 ### Planned capabilities
 
 - Additional document formats.
-- Normalized metadata and extraction structures.
-- Page, section, and document-level content representation.
+- Shared extraction contracts.
+- Document-level and section-level representations.
 - Extraction versioning.
-- Processing status and diagnostics.
-- Consistent adapter contracts.
-- Format-specific validation.
+- Processing diagnostics.
+- Format-specific adapters.
+- Consistent validation behavior.
+
+Potential formats include DOCX, XLSX, and other structured document types.
+
+Implementation should be driven by concrete use cases and complete vertical slices.
 
 ## 11. M6 — Transformation Engine
 
@@ -298,7 +272,7 @@ Expand file intelligence beyond the first PDF implementation.
 
 ### Objectives
 
-Introduce controlled file transformations.
+Introduce controlled and verifiable file transformations.
 
 ### Planned capabilities
 
@@ -318,20 +292,19 @@ Transformations should be composable without creating unnecessary dependencies b
 
 ### Objectives
 
-Expand the existing durable worker foundation into an operational processing system.
+Expand the existing durable worker foundation into a reusable processing execution system.
 
 ### Planned capabilities
 
-- Long-running worker execution.
-- Scheduling and deployment integration.
-- Queue-backed acceleration where appropriate.
-- Durable operation recovery.
-- Worker health and observability.
-- Staging cleanup workers.
-- Storage reconciliation.
-- Processing prioritization and concurrency controls.
+- Background document processing.
+- Processing job lifecycle.
+- Worker scheduling and execution.
+- Retry policies.
+- Lease and recovery mechanisms.
+- Processing status and diagnostics.
+- Operational monitoring.
 
-PostgreSQL remains the correctness authority for durable operations. Redis or a task queue may support scheduling and throughput but must not become the only record of work.
+Existing durable registration workers provide a foundation, but document-processing orchestration remains separate future work.
 
 ## 13. M8 — AI Intelligence Integration
 
@@ -339,22 +312,20 @@ PostgreSQL remains the correctness authority for durable operations. Redis or a 
 
 ### Objectives
 
-Introduce AI capabilities where they provide measurable value.
+Introduce AI-assisted interpretation without making core file operations dependent on external AI services.
 
 ### Planned capabilities
 
-- LLM-based document understanding.
-- Structured extraction.
-- Document summarization.
-- Classification.
-- Entity and information extraction.
 - Provider abstraction.
-- Token and cost controls.
-- Prompt and output versioning.
-- Structured output validation.
-- AI execution observability.
+- Model configuration.
+- Structured AI outputs.
+- AI-assisted document understanding.
+- Classification enhancement.
+- Summary generation.
+- Explainable processing results.
+- Cost and usage controls.
 
-AI must remain an optional processing capability rather than a prerequisite for basic file registration and extraction.
+Deterministic extraction and validation remain authoritative for facts derived directly from file content.
 
 ## 14. M9 — Search and Retrieval
 
@@ -362,7 +333,7 @@ AI must remain an optional processing capability rather than a prerequisite for 
 
 ### Objectives
 
-Make extracted content searchable and retrievable.
+Make extracted file content searchable and retrievable.
 
 ### Planned capabilities
 
@@ -370,10 +341,9 @@ Make extracted content searchable and retrievable.
 - Metadata filtering.
 - Document chunking.
 - Embedding generation.
-- Vector search integration.
+- Vector search.
 - Hybrid retrieval.
-- Search result provenance.
-- Project-scoped access enforcement.
+- Source references and provenance.
 
 ## 15. M10 — Security, Reliability and Scale
 
@@ -381,22 +351,19 @@ Make extracted content searchable and retrievable.
 
 ### Objectives
 
-Strengthen the platform for larger workloads and production environments.
+Strengthen operational safety and reliability as supported workloads expand.
 
 ### Planned capabilities
 
-- Comprehensive authentication and authorization.
-- Tenant and project isolation.
-- Malware scanning integration.
-- Resource and file-size limits.
-- Processing quotas.
+- Authentication and authorization.
+- Project-level access enforcement.
+- Upload and processing limits.
+- Resource isolation.
 - Rate limiting.
-- Audit logging.
-- Operational metrics.
-- Storage lifecycle policies.
-- Backup and recovery procedures.
-- Concurrency and load testing.
-- Security review and hardening.
+- Security auditing.
+- Observability and metrics.
+- Reliability and load testing.
+- Recovery procedures.
 
 ## 16. M11 — Production Readiness and Release
 
@@ -404,97 +371,52 @@ Strengthen the platform for larger workloads and production environments.
 
 ### Objectives
 
-Prepare ForgeStruct for reliable deployment and external use.
+Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 ### Planned capabilities
 
-- Production deployment configuration.
-- CI/CD pipeline.
-- Environment-specific configuration.
-- Database migration procedures.
-- Worker deployment and supervision.
-- Health and readiness monitoring.
+- Deployment automation.
+- CI/CD.
+- Configuration and secrets management.
+- Database backup and recovery.
 - Operational documentation.
-- Backup verification.
-- Release procedures.
-- Deployment smoke tests.
+- Release versioning.
+- API compatibility strategy.
+- Production monitoring.
+- Deployment verification.
 
-## 17. Current Engineering Status
+## 17. Current Development Position
 
-### 17.1 Implemented and verified
+The current implementation is at:
 
-- Engineering and backend foundations.
-- Database schema and migrations.
-- Storage abstraction and local storage.
-- Durable registration operation state.
-- Durable local staging.
-- Registration admission and idempotency.
-- PostgreSQL-backed operation claims.
-- Lease ownership and renewal.
-- Generation-based fencing.
-- Retry scheduling.
-- Permanent storage inspection and verification.
-- Atomic registration completion.
-- Worker `run_once()` execution.
+**Sprint 6 — PDF Intelligence vertical slice.**
 
-### 17.2 Current verification baseline
+The PDF extraction workflow is implemented and verified through unit, API, and integration tests.
 
-**Latest full test suite:**
+Latest full regression verification:
 
-| Result | Count |
-|---|---:|
-| Passed | 314 |
-| Skipped | 15 |
-| Failed | 0 |
-| Total collected | 329 |
+| Check | Result |
+|---|---|
+| Ruff | Passed |
+| mypy | Passed |
+| Pytest | 339 passed |
+| Skipped tests | 16 |
+| Failed tests | 0 |
 
-All 15 skipped tests are related to Windows symbolic-link creation limitations in the current environment.
+The skipped tests are related to symbolic-link operations unavailable in the Windows test environment.
 
-This is the current recorded baseline, not a substitute for the final consolidated Sprint 5 verification pass.
-
-### 17.3 Known implementation boundaries
-
-The following capabilities must not be represented as complete:
-
-- Continuous worker daemon or scheduling integration.
-- Automated staging janitor.
-- Automated storage reconciliation.
-- Complete ambiguous-commit recovery.
-- Batch status aggregation.
-- Full upload API authorization workflow.
-- File format detection.
-- PDF extraction and persisted intelligence results.
-- Malware scanning.
-- Production deployment and CI/CD.
-
-### 17.4 Immediate next work
-
-1. Complete consolidated Sprint 5 documentation.
-2. Run the final repository verification checks.
-3. Commit and push the completed durable registration lifecycle.
-4. Begin M3/M4 implementation with the PDF intelligence vertical slice.
+Sprint 6 remains open until documentation, final repository verification, and commit/push are complete.
 
 ## 18. Delivery Strategy
 
-ForgeStruct will progress through small, verifiable increments.
+ForgeStruct follows a working-software-first delivery strategy:
 
-Each implementation increment should:
+1. Define a concrete capability.
+2. Implement its smallest complete vertical slice.
+3. Add focused unit and integration coverage.
+4. Run regression checks.
+5. Update engineering documentation.
+6. Commit and push the completed sprint.
+7. Move to the next capability.
 
-1. Solve a concrete product requirement.
-2. Have a clear implementation boundary.
-3. Include relevant automated tests.
-4. Preserve existing behavior unless an intentional change is required.
-5. Update relevant documentation.
-6. Pass the agreed quality checks.
-7. Be committed and pushed when the sprint is complete.
-
-Avoid speculative infrastructure and repeated review cycles that do not move a working product capability forward.
-
-Prefer completing a useful vertical slice over expanding abstractions for hypothetical future requirements.
-
----
-
-**Current milestone:** M2 — File Management Foundation
-**Current implementation:** Sprint 5D complete
-**Next product capability:** PDF Intelligence
-**Roadmap version:** 0.3
+The goal is a maintainable, extensible platform built through verified engineering increments—not premature implementation of every planned subsystem.

@@ -4,6 +4,9 @@ import stat
 from pathlib import Path
 from uuid import UUID, uuid4
 
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -15,8 +18,6 @@ from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
 from backend.app.services.file_staging import StagedFile
 from backend.app.storage.protocols import StorageBackend
-from sqlalchemy import select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 logger = get_logger(__name__)
 

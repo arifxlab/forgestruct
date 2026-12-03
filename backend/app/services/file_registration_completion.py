@@ -1,10 +1,11 @@
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
 from backend.app.storage.types import StoredObjectMetadata
-from sqlalchemy import func, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class RegistrationCompletionConfigurationError(ValueError):

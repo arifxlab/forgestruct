@@ -1,10 +1,11 @@
 from datetime import timedelta
 
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
-from sqlalchemy import func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class RegistrationClaimConfigurationError(ValueError):

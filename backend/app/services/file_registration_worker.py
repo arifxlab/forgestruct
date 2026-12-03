@@ -5,6 +5,8 @@ from enum import StrEnum
 from pathlib import Path
 from uuid import UUID
 
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
 from backend.app.core.config import Settings
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration_claim import claim_next_registration
@@ -28,7 +30,6 @@ from backend.app.staging.protocols import DurableStagingBackend
 from backend.app.storage.local import StorageObjectNotFoundError
 from backend.app.storage.protocols import StorageBackend
 from backend.app.storage.types import StoredObjectMetadata
-from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 class RegistrationWorkerOutcome(StrEnum):

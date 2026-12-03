@@ -1,12 +1,13 @@
 from typing import Any
 
-from backend.app.core.redis import redis_client
-from backend.app.db.session import engine
-from backend.app.schemas.errors import ErrorResponse
 from fastapi import APIRouter, HTTPException, status
 from redis.exceptions import RedisError
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
+
+from backend.app.core.redis import redis_client
+from backend.app.db.session import engine
+from backend.app.schemas.errors import ErrorResponse
 
 router = APIRouter(tags=["Health"])
 

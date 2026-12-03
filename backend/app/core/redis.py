@@ -1,5 +1,6 @@
-from backend.app.core.config import get_settings
 from redis.asyncio import Redis, from_url
+
+from backend.app.core.config import get_settings
 
 settings = get_settings()
 

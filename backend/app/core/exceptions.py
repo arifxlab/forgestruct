@@ -1,13 +1,14 @@
 import logging
 from http import HTTPStatus
 
-from backend.app.core.error_responses import build_error_response
-from backend.app.core.request_context import get_request_id
-from backend.app.schemas.errors import ErrorDetail
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
+
+from backend.app.core.error_responses import build_error_response
+from backend.app.core.request_context import get_request_id
+from backend.app.schemas.errors import ErrorDetail
 
 logger = logging.getLogger("forgestruct.exceptions")
 

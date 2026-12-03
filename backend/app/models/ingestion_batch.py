@@ -4,6 +4,9 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
+
 from backend.app.db.base import Base
 from backend.app.models.enums import (
     IngestionSourceType,
@@ -12,8 +15,6 @@ from backend.app.models.enums import (
 )
 from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 from backend.app.models.project import Project
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, UniqueConstraint
-from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset

@@ -1,1352 +1,514 @@
-# ForgeStruct — System Architecture
 
-**Document:** System Architecture
-**Version:** 0.3
-**Status:** Active — Evolving
-**Last Updated:** 2026-12-02
+# ForgeStruct Architecture
 
----
+**Version:** 0.4
+**Last Updated:** 2026-12-03
+**Architecture Style:** Modular Monolith
+**Status:** Active Development
 
 ## 1. Purpose
 
-This document defines the technical architecture of ForgeStruct.
+ForgeStruct is a universal file intelligence and transformation platform.
 
-It establishes the responsibilities, boundaries, communication patterns, implementation constraints, and architectural direction of the platform.
+Its architecture separates file acquisition, registration, storage, processing, extraction, persistence, and API delivery into maintainable application modules.
 
-The architecture must support:
+The system is designed to support multiple document formats and processing capabilities without coupling core workflows to a specific storage provider, extraction engine, or AI provider.
 
-- Multiple file formats.
-- Modular processing capabilities.
-- Local and cloud execution.
-- Optional AI-assisted analysis.
-- Controlled transformations.
-- Independent verification.
-- Future desktop and web clients.
-- Reliable file acquisition, registration, and recovery.
-
-The initial implementation uses a modular monolith rather than distributed microservices.
-
-This document distinguishes between:
-
-- **Implemented:** capabilities present in the current codebase.
-- **Designed:** architectural decisions and contracts established for future implementation.
-- **Planned:** capabilities that remain future implementation work.
-
-A component appearing in an architecture diagram does not imply that it is operational or deployed.
+The current implementation prioritizes a reliable file lifecycle and a working PDF extraction pipeline.
 
 ## 2. Architectural Principles
 
 ### 2.1 Modular Monolith
 
-The initial backend runs as one deployable application with clearly separated internal modules.
+ForgeStruct currently uses one deployable backend application organized into independent modules.
 
-Modules communicate through explicit interfaces and contracts.
+This approach provides:
 
-Internal module boundaries must not depend on deployment boundaries.
+- Clear separation of responsibilities.
+- Straightforward local development.
+- Shared transactional database access.
+- Lower operational complexity than premature microservices.
+- A future path toward independently deployable workers or services.
 
-Services can be extracted later if measured operational requirements justify doing so.
+Modules should communicate through explicit service interfaces rather than importing implementation details unnecessarily.
 
-### 2.2 Contract-First Design
+### 2.2 Separation of Concerns
 
-Communication between application layers must use explicit, validated contracts.
+The application separates:
 
-Pydantic models define API and processing boundaries.
+- HTTP request handling.
+- Business orchestration.
+- Domain and persistence models.
+- Database access.
+- File storage.
+- Document extraction.
+- Configuration and infrastructure.
 
-Internal domain models and persistence models must remain conceptually separate.
+API routes should translate HTTP requests into service calls and map domain exceptions into HTTP responses. They should not implement document extraction or storage mechanics.
 
-### 2.3 Adapter-Based Extensibility
+### 2.3 Storage Abstraction
 
-Format-specific processing belongs in adapters.
+Application services depend on the storage protocol rather than directly manipulating provider-specific storage paths.
 
-The core engine must not directly depend on every file-format library.
+The current implementation provides local filesystem storage.
 
-New formats should be introduced without requiring changes throughout the processing lifecycle.
+Storage operations include staging, registration-related object management, and copying stored objects into temporary processing locations.
 
-### 2.4 Local-First Processing
+### 2.4 Explicit Processing Boundaries
 
-Local processing should remain possible without requiring cloud AI.
+File registration and document extraction are separate operations.
 
-The desktop application must not upload user files to a remote service without explicit authorization.
+A registered asset must be in the `AVAILABLE` state before PDF extraction can proceed.
 
-Local and cloud execution should share compatible processing contracts.
+Extraction reads a stored object without modifying the original file.
 
-### 2.5 Deterministic Core
+## 3. Technology Stack
 
-Classification, extraction, validation, and other deterministic operations should work without AI.
+| Area | Technology |
+|---|---|
+| Language | Python 3.12 |
+| API | FastAPI |
+| Validation | Pydantic |
+| ORM | SQLAlchemy 2.x |
+| Migrations | Alembic |
+| Database | PostgreSQL |
+| Coordination and queues | Redis |
+| PDF extraction | pypdf |
+| Storage | Local filesystem |
+| Dependency management | uv |
+| Containerization | Docker Compose |
+| Testing | pytest |
+| Linting | Ruff |
+| Static analysis | mypy |
 
-AI can enhance interpretation and recommendations, but must not silently replace deterministic verification.
+## 4. High-Level Architecture
 
-### 2.6 Non-Destructive Operations
+```text
+                    Clients
+                       |
+                       v
+                FastAPI Application
+                       |
+             +---------+----------+
+             |                    |
+             v                    v
+        File APIs           PDF Extraction API
+             |                    |
+             v                    v
+       File Services        PDF Processing Service
+             |                    |
+             v              +-----+------+
+       Registration         |            |
+             |              v            v
+             v        Asset Extraction  Persistence
+       Storage Layer        |            |
+             |              v            v
+             v         PDF Extraction  PostgreSQL
+       Local Storage       Engine
+             |
+             v
+       Original Files
 
-Original files are treated as immutable inputs.
-
-Transformations produce separate artifacts by default.
-
-Overwriting or deleting source files requires explicit authorization and appropriate safeguards.
-
-### 2.7 Observable Processing
-
-Every processing operation should have traceable state, structured errors, timestamps, and relevant execution metadata.
-
-### 2.8 Durable State and Recoverability
-
-Durable application state must be stored in PostgreSQL.
-
-Background processing must tolerate worker interruption, duplicate delivery, and uncertain execution outcomes.
-
-Redis may accelerate scheduling and coordination, but must not become the authoritative source of durable operation state.
-
-### 2.9 Explicit Cross-System Consistency
-
-PostgreSQL and filesystem or object storage cannot participate in one ordinary atomic transaction.
-
-Operations spanning these systems must use explicit consistency and recovery mechanisms.
-
-The architecture must not describe best-effort compensation as atomic consistency.
-
-## 3. High-Level System Architecture
-
-ForgeStruct consists of five major architectural areas:
-
-1. Client applications.
-2. Application backend.
-3. Intelligence engine.
-4. Format adapters and processing providers.
-5. Infrastructure and persistence.
-
-### 3.1 Logical Architecture
-
-```mermaid
-flowchart TB
-    subgraph Clients["Client Applications"]
-        WEB["Web Application"]
-        DESKTOP["Desktop Application"]
-    end
-
-    subgraph Application["Application Layer"]
-        API["FastAPI"]
-        AUTH["Authentication and Authorization"]
-        PROJECTS["Project Management"]
-        FILES["File Management"]
-        ADMISSION["Registration Admission"]
-    end
-
-    subgraph Engine["Intelligence Engine"]
-        ORCHESTRATOR["Processing Orchestrator"]
-        CLASSIFY["Classification"]
-        EXTRACT["Extraction"]
-        ANALYZE["Analysis"]
-        RELATE["Relationships"]
-        PLAN["Planning"]
-        TRANSFORM["Transformation"]
-        VERIFY["Verification"]
-        REPORT["Reporting"]
-    end
-
-    subgraph Adapters["Processing Adapters"]
-        CODE["Code Adapters"]
-        DOCUMENT["Document Adapters"]
-        DATA["Data Adapters"]
-        MEDIA["Media Adapters"]
-        ARCHIVE["Archive Adapters"]
-    end
-
-    subgraph Infrastructure["Infrastructure"]
-        DB["PostgreSQL"]
-        REDIS["Redis"]
-        WORKER["Registration Worker"]
-        STAGING["Durable Staging"]
-        STORAGE["Permanent Storage"]
-    end
-
-    WEB --> API
-    DESKTOP --> API
-
-    API --> AUTH
-    API --> PROJECTS
-    API --> FILES
-    API --> ADMISSION
-
-    PROJECTS --> DB
-    FILES --> DB
-    ADMISSION --> DB
-    ADMISSION --> STAGING
-
-    WORKER --> DB
-    WORKER --> STAGING
-    WORKER --> STORAGE
-
-    API --> ORCHESTRATOR
-    WORKER -. future processing integration .-> ORCHESTRATOR
-
-    ORCHESTRATOR --> CLASSIFY
-    CLASSIFY --> EXTRACT
-    EXTRACT --> ANALYZE
-    ANALYZE --> RELATE
-    RELATE --> PLAN
-    PLAN --> TRANSFORM
-    TRANSFORM --> VERIFY
-    VERIFY --> REPORT
-
-    EXTRACT --> Adapters
-    ANALYZE --> Adapters
-    TRANSFORM --> Adapters
-    VERIFY --> Adapters
+       PostgreSQL <----> Redis
+       (persistence)    (coordination)
 ```
 
-This diagram describes the logical architecture. It does not imply that all components are implemented, deployed, or connected.
+This diagram represents the logical architecture, not a claim that every workflow currently runs asynchronously.
 
-The durable registration workflow is implemented as application services and a worker execution component. The worker currently exposes a `run_once()` method; a continuously running worker process and scheduling integration remain future work.
+## 5. Application Structure
 
-## 4. Client Applications
+The backend follows a responsibility-oriented structure.
 
-### 4.1 Web Application
+```text
+backend/
+└── app/
+    ├── api/
+    │   └── pdf_extraction.py
+    ├── core/
+    │   └── configuration and shared application concerns
+    ├── db/
+    │   └── database configuration and session management
+    ├── models/
+    │   ├── file_asset.py
+    │   └── pdf_extraction.py
+    ├── services/
+    │   ├── file_format_detection.py
+    │   ├── pdf_extraction.py
+    │   ├── pdf_asset_extraction.py
+    │   ├── pdf_extraction_persistence.py
+    │   └── pdf_processing.py
+    ├── storage/
+    │   ├── protocols.py
+    │   ├── local.py
+    │   └── factory.py
+    └── main.py
+```
 
-**Technology:** React and TypeScript.
+The tree highlights important current modules. It is not an exhaustive listing of every source file.
 
-Responsibilities:
+### API Layer
 
-- Present the user interface.
-- Manage user interactions.
-- Display projects and files.
-- Submit processing requests.
-- Monitor job status.
-- Display findings and reports.
-- Present transformation previews.
-- Provide artifact downloads.
-
-The web application must not independently implement core file-processing logic.
-
-### 4.2 Desktop Application
-
-**Technology:** Tauri 2 and React.
-
-Initial target: Windows.
-
-Responsibilities:
-
-- Provide native desktop integration.
-- Allow secure local file selection.
-- Support directory acquisition.
-- Present processing workflows.
-- Display results and artifacts.
-- Integrate with local processing capabilities.
-
-The desktop application must use restricted filesystem permissions.
-
-Local processing must not depend on uploading files to the web backend.
-
-### 4.3 Shared Client Contracts
-
-Client-server communication should use versioned API contracts.
-
-The web and desktop applications should share compatible request and response definitions wherever practical.
-
-## 5. Backend Architecture
-
-**Technology:** Python and FastAPI.
-
-The backend follows a layered architecture.
-
-### 5.1 API Layer
-
-Responsibilities:
+Responsible for:
 
 - HTTP routing.
-- Request validation.
+- Request parameter validation.
 - Response serialization.
-- Authentication dependencies.
-- API-level authorization.
-- HTTP error mapping.
+- HTTP status codes.
+- Translating service exceptions into HTTP errors.
 
-API routes should remain thin.
+### Service Layer
 
-They must not contain complex processing or persistence logic.
+Responsible for:
 
-The complete authenticated file-management API is not yet implemented.
+- File lifecycle operations.
+- Format detection.
+- PDF extraction orchestration.
+- Asset state validation.
+- Persistence workflows.
 
-### 5.2 Application Layer
+### Model Layer
 
-Responsibilities:
+Responsible for representing persistent entities and their relationships.
 
-- Coordinate use cases.
-- Enforce application workflows.
-- Manage transactions.
-- Coordinate repositories and services.
-- Initiate processing jobs.
-- Apply authorization rules.
+SQLAlchemy models define database structure and relationships. Alembic manages schema evolution.
 
-Application services represent operations such as registering files, creating projects, and requesting analysis.
+### Storage Layer
 
-The current durable registration admission and worker services belong to this layer.
+Responsible for stored-object operations behind a storage protocol.
 
-### 5.3 Domain Layer
+The local backend handles filesystem-specific behavior, including safe object access and copy operations.
 
-Responsibilities:
+## 6. File Lifecycle
 
-- Define business concepts.
-- Enforce domain invariants.
-- Represent processing states.
-- Define core interfaces.
-- Describe transformation and verification behavior.
+The file lifecycle separates incoming file handling from processing.
 
-The domain layer should remain independent of FastAPI, SQLAlchemy, Celery, and specific file-processing libraries.
+```text
+Incoming File
+     |
+     v
+Staging
+     |
+     v
+Registration
+     |
+     v
+FileAsset
+     |
+     v
+AVAILABLE
+     |
+     v
+Format Detection
+     |
+     v
+Processing Workflow
+```
 
-### 5.4 Infrastructure Layer
+A file asset records its ownership, original filename, declared media type, size, checksum, storage backend, storage key, and lifecycle status.
 
-Responsibilities:
+The `AVAILABLE` status indicates that registration has completed and the asset is eligible for downstream processing.
 
-- Database access.
-- Storage implementations.
-- Redis integration.
-- Background task integration.
-- External provider communication.
-- Logging and observability.
+The asset's storage backend is recorded on the asset itself. Processing resolves the backend using this recorded value rather than assuming every asset uses the currently configured default backend.
 
-Infrastructure implements interfaces defined by the appropriate application or domain boundaries.
+## 7. Storage Architecture
 
-## 6. Intelligence Engine
+### 7.1 Storage Protocol
 
-The engine coordinates the file intelligence lifecycle.
+Application services interact with the storage abstraction.
 
-It should not be a collection of unrelated utility functions.
+The protocol allows the application to work with storage implementations without embedding local filesystem assumptions into processing services.
 
-Each stage has a defined responsibility and produces structured output.
+### 7.2 Local Filesystem Backend
 
-### 6.1 Classification
-
-Determines:
-
-- Probable file format.
-- Detected media type.
-- File characteristics.
-- Identification confidence.
-- Supported processing capabilities.
-
-File extensions alone must never be treated as authoritative evidence of file content.
-
-### 6.2 Extraction
-
-Extracts meaningful content from supported inputs.
-
-Examples:
-
-- PDF text.
-- Document paragraphs.
-- Spreadsheet values.
-- Source code structures.
-- JSON objects.
-- CSV records.
-- Media metadata.
-
-Extraction should preserve useful source-location information where supported.
-
-The PDF intelligence implementation is a future product milestone; this architecture does not claim that PDF extraction is already available.
-
-### 6.3 Analysis
-
-Examines extracted content to identify:
-
-- Structure.
-- Patterns.
-- Quality issues.
-- Potential inconsistencies.
-- Opportunities for improvement.
-- Format-specific findings.
-
-Analysis results must identify their origin and confidence where applicable.
-
-### 6.4 Relationships
-
-Identifies relationships between files and internal structures.
-
-Examples:
-
-- Imports between source files.
-- References between documents.
-- Relationships between datasets.
-- Shared identifiers.
-- Project dependencies.
-
-Relationships should be evidence-backed rather than inferred without qualification.
-
-### 6.5 Planning
-
-Converts analysis findings into proposed actions.
-
-A transformation plan should describe:
-
-- Target resources.
-- Intended changes.
-- Expected outputs.
-- Preconditions.
-- Risks.
-- Required permissions.
-- Verification criteria.
-
-Planning does not automatically authorize execution.
-
-### 6.6 Transformation
-
-Executes approved operations using appropriate adapters.
-
-Transformations must:
-
-- Validate inputs.
-- Respect resource limits.
-- Preserve original inputs by default.
-- Record generated artifacts.
-- Report failures.
-- Avoid unauthorized destructive changes.
-
-### 6.7 Verification
-
-Independently evaluates transformation results.
-
-Verification may include:
-
-- Syntax validation.
-- Schema validation.
-- File readability.
-- Structural consistency.
-- Hash and integrity checks.
-- Format-specific validation.
-
-A successful transformation process does not automatically mean its output is correct.
-
-### 6.8 Reporting
-
-Produces structured summaries of:
-
-- Input resources.
-- Processing stages.
-- Findings.
-- Proposed and executed actions.
-- Generated artifacts.
-- Verification outcomes.
-- Warnings and failures.
-
-## 7. Adapter Architecture
-
-Adapters isolate format-specific implementation details.
-
-An adapter may implement one or more capabilities:
-
-- Identification.
-- Extraction.
-- Analysis.
-- Transformation.
-- Verification.
-
-Adapters must declare their capabilities explicitly.
-
-The core engine communicates with adapters through stable interfaces.
-
-### 7.1 Initial Adapter Families
-
-| Family | Initial Candidates |
-|---|---|
-| Code | Python, Java, JavaScript, TypeScript |
-| Documents | PDF, DOCX, TXT, Markdown |
-| Data | CSV, JSON, XLSX |
-| Media | PNG, JPEG, SVG, WAV, MP3, MP4 |
-| Archives | ZIP, TAR, GZIP |
-
-This list is a proposed support roadmap, not a claim that all formats are already implemented.
-
-### 7.2 Adapter Isolation
-
-Format-specific dependencies must remain inside appropriate adapter modules wherever possible.
-
-An adapter must not directly modify unrelated application state.
-
-Adapters should return structured results rather than exposing library-specific objects throughout the engine.
-
-### 7.3 Adapter Failure
-
-The engine must handle:
-
-- Unsupported formats.
-- Malformed files.
-- Missing dependencies.
-- Resource-limit violations.
-- Timeouts.
-- Parser errors.
-
-Failure in one adapter must not corrupt unrelated processing operations.
-
-## 8. Persistence Architecture
-
-### 8.1 PostgreSQL
-
-PostgreSQL is the primary relational database and the authoritative source of durable application state.
-
-It stores or is intended to store:
-
-- User and authorization records.
-- Workspaces and projects.
-- File metadata.
-- Ingestion batches.
-- File registration operations.
-- Processing jobs.
-- Analysis results.
-- Transformation plans.
-- Artifact metadata.
-- Processing history.
-
-Large binary files should not be stored directly in relational records by default.
-
-**Current implementation:**
-
-The initial domain schema includes:
-
-- Workspaces.
-- Projects.
-- Ingestion batches.
-- File assets.
-- File registration operations.
-
-The registration-operation schema and lifecycle services provide a durable registration foundation.
-
-### 8.2 SQLAlchemy
-
-SQLAlchemy 2 provides database interaction.
-
-Repositories and application services isolate persistence operations from business logic.
-
-The backend uses asynchronous SQLAlchemy sessions for database operations.
-
-### 8.3 Alembic
-
-Alembic manages schema migrations.
-
-Database schema changes must be version-controlled.
-
-Migrations must be reviewed and tested against the supported database environment.
-
-### 8.4 Redis
-
-Redis initially supports:
-
-- Background job brokering.
-- Job coordination.
-- Selected caching use cases.
-- Temporary coordination data.
-
-Redis must not become the authoritative store for durable application records.
-
-**Architectural rule:** Losing Redis must not make accepted durable registration operations undiscoverable or permanently unrecoverable.
-
-The registration worker claims work directly from PostgreSQL. Redis and Celery are not correctness dependencies for this worker implementation.
-
-## 9. Background Processing
-
-**Intended general processing technology:** Celery and Redis.
-
-File processing can be resource-intensive and should not block HTTP request handling.
-
-The broader platform is intended to accept eligible processing requests and create durable job records. Workers will execute processing workflows.
-
-The system should distinguish:
-
-- Job submission.
-- Job acceptance.
-- Job execution.
-- Job completion.
-- Job failure.
-- Cancellation requests.
-- Verification status.
-
-Workers must be designed for retries and duplicate-delivery scenarios.
-
-Operations that may be repeated must use appropriate idempotency safeguards.
-
-The database remains authoritative for durable job and operation state.
-
-### 9.1 Durable Registration Recovery
-
-**Status: Core registration workflow implemented; automated reconciliation remains outstanding.**
-
-File registration requires stronger recovery guarantees than ordinary best-effort task retries.
-
-The implemented registration architecture uses PostgreSQL as its source of truth.
-
-A worker can claim eligible registration operations directly from PostgreSQL.
-
-Redis and Celery may accelerate future execution, but correctness does not depend on a queued message remaining available.
-
-The implemented worker supports:
-
-- Claiming pending operations.
-- Claiming due retry operations.
-- Reclaiming expired processing leases.
-- Verifying staged content.
-- Publishing or reusing permanent storage objects.
-- Completing registration.
-- Classifying failures.
-- Scheduling retries.
-- Moving operations requiring intervention to `NEEDS_ATTENTION`.
-
-The worker currently exposes `FileRegistrationWorker.run_once()`.
-
-A continuously running recovery process, deployment-level scheduling, automated reconciliation loops, and operational repair tooling remain future work.
-
-### 9.2 Worker Claiming and Fencing
-
-Workers claim eligible operations through database transactions using row locking and `SELECT ... FOR UPDATE SKIP LOCKED`.
-
-A successful claim:
-
-1. Locks an eligible operation.
-2. Increments its `lease_generation`.
-3. Assigns a `lease_owner`.
-4. Sets `lease_expires_at`.
-5. Increments `attempt_count`.
-6. Commits the claim.
-
-Every subsequent state-changing database operation must be conditioned on:
-
-- Operation ID.
-- Current lease generation.
-- `PROCESSING` status.
-- Valid lease ownership and expiration where required.
-
-If a fenced update affects zero rows, the worker is stale and must not finalize the operation.
-
-Lease expiry permits another worker to reclaim the operation with a higher generation. It does not automatically mean that the operation has failed.
-
-PostgreSQL time is authoritative for lease-expiration decisions.
-
-The implemented worker supports lease renewal. Its heartbeat renews the lease through a separate database session.
-
-Fencing protects database state from stale workers. Deterministic storage keys and idempotent storage operations protect storage side effects.
-
-### 9.3 Retry and Failure Policy
-
-The implemented registration lifecycle distinguishes:
-
-- **Transient failures:** recoverable failures that may succeed on retry.
-- **Permanent failures:** definitive failures that should not be retried automatically.
-- **Integrity failures:** content mismatches or unexpected storage state.
-- **Operational uncertainty:** conditions requiring investigation, including missing staging content.
-
-Retryable failures enter `RETRY_WAIT`.
-
-Permanent failures enter `FAILED`.
-
-Integrity or recovery conditions requiring intervention enter `NEEDS_ATTENTION`.
-
-The configured registration defaults are:
-
-| Setting | Configured value |
-|---|---:|
-| Maximum automatic claims | 8 |
-| Initial retry delay | 5 seconds |
-| Backoff multiplier | 2 |
-| Maximum retry delay | 15 minutes |
-| Retry jitter | ±20% |
-| Lease duration | 120 seconds |
-| Lease renewal interval | 30 seconds |
-
-After the configured attempt limit, an operation requiring further intervention enters `NEEDS_ATTENTION`.
-
-These values are implemented configuration defaults, not merely proposed design values.
-
-### 9.4 Worker Execution Boundaries
-
-The current worker executes one registration operation per `run_once()` invocation.
-
-The implementation does not yet provide:
-
-- A continuously running daemon.
-- A scheduled polling service.
-- Celery task integration for registration.
-- Deployment orchestration.
-- Automatic staging cleanup.
-- Automated storage/database reconciliation.
-
-These are separate operational capabilities and must not be assumed from the existence of the worker service.
-
-## 10. Storage Architecture
-
-File storage is accessed through defined abstractions so application services remain independent of the underlying storage provider.
-
-### 10.1 Storage Interface
-
-The `StorageBackend` structural protocol defines storage operations, including:
-
-- `store(source, storage_key)` — atomically persist a file under an application-generated key.
-- `delete(storage_key)` — remove a stored object.
-- `exists(storage_key)` — check whether an object exists.
-- `inspect(storage_key)` — inspect actual stored-object metadata, including size and SHA-256 digest.
-
-The storage contract requires implementations to publish complete objects atomically.
-
-A failed store operation must not publish a new object or modify an existing object at the requested key.
-
-Application services should depend on this protocol rather than concrete storage implementations.
-
-Content inspection is implemented and used by durable registration to verify actual permanent object content.
-
-### 10.2 Local Storage Implementation
-
-`LocalStorageBackend` provides the initial filesystem implementation.
-
-Its current behavior includes:
-
-- Uses a configurable storage root through `STORAGE_LOCAL_PATH`.
-- Accepts canonical UUID storage keys rather than user-controlled paths.
-- Keeps original filenames separate from physical storage keys.
-- Rejects source paths that are symbolic links or non-regular files.
-- Writes objects to temporary files inside the storage root.
-- Flushes and synchronizes completed temporary-file contents.
-- Publishes completed objects atomically using a hard link.
-- Prevents overwriting an existing storage object.
-- Inspects existing objects using `lstat`.
-- Rejects symbolic links and non-regular destination objects.
-- Calculates actual object size and SHA-256 during inspection.
-- Offloads blocking filesystem operations through `asyncio.to_thread`.
-
-Temporary-file cleanup is attempted after storage operations. If cleanup continues to fail after retries, the storage operation can still succeed when the canonical object has already been published.
-
-The remaining temporary artifact is logged and is not exposed as a storage object through the canonical storage-key interface.
-
-The storage root must remain application-controlled.
-
-The current implementation does not attempt to protect against every possible race involving a hostile local process with filesystem access.
-
-### 10.3 Storage Backend Factory
-
-`create_storage_backend(settings)` selects the configured implementation.
-
-Currently supported:
-
-- `local` — creates `LocalStorageBackend`.
-
-The `s3` configuration is recognized but not implemented.
-
-Selecting it raises an explicit `UnsupportedStorageBackendError`.
-
-The application must never silently fall back to local storage when a requested backend is unavailable.
-
-### 10.4 Configuration
-
-Storage and acquisition configuration are managed through application settings:
-
-- `STORAGE_BACKEND` — configured storage provider.
-- `STORAGE_LOCAL_PATH` — local storage root.
-- `MAX_UPLOAD_SIZE_BYTES` — configurable maximum staged upload size, defaulting to 100 MiB.
-- Durable staging configuration — separate staging roots and registration worker settings.
-
-The staging service enforces the configured size limit incrementally while consuming asynchronous byte chunks.
-
-It does not rely on a declared `Content-Length` value.
-
-### 10.5 Ephemeral File Staging
-
-The ephemeral file staging service provides an acquisition boundary before persistent storage and database registration.
+The current backend stores objects on the local filesystem.
 
 Its responsibilities include:
 
-- Create a temporary staging file.
-- Consume asynchronous byte chunks without loading the entire upload into memory.
-- Enforce the configured maximum size while streaming.
-- Calculate a SHA-256 digest incrementally.
-- Record the final size and digest.
-- Flush and synchronize the staged file.
-- Remove the temporary file when the staging context exits, including failure paths.
+- Resolving storage keys.
+- Validating object access.
+- Safely writing stored objects.
+- Reading or copying stored objects.
+- Preventing unintended overwrites.
+- Cleaning up temporary resources.
 
-This staging mechanism is temporary and scoped to the current staging workflow.
+### 7.3 Temporary Processing Copies
 
-It is not durable across process termination.
+PDF extraction does not operate directly on the original stored object.
 
-The ephemeral staging service does not expose an HTTP upload endpoint.
+The asset extraction service:
 
-API-level request handling, authentication, authorization, and upload orchestration remain separate implementation work.
+1. Loads the asset and validates its status.
+2. Resolves its storage backend.
+3. Copies the object to a temporary local directory.
+4. Runs PDF extraction against the temporary copy.
+5. Removes the temporary directory when processing exits.
 
-### 10.6 Durable Staging
+This keeps extraction independent of the storage provider's physical representation and protects the original stored object from accidental modification.
 
-**Status: Implemented.**
+## 8. PDF Processing Architecture
 
-The durable staging subsystem is separate from the ephemeral staging service.
+PDF processing is separated into three main responsibilities.
 
-Its layout separates incomplete uploads from completed staging objects:
+### 8.1 PDF Extraction Engine
+
+Module:
+
+`backend/app/services/pdf_extraction.py`
+
+Responsibilities:
+
+- Validate PDF input.
+- Reject unsupported or invalid input.
+- Read PDF metadata.
+- Determine page count.
+- Extract text page by page.
+- Return normalized extraction results.
+
+The extraction engine uses pypdf.
+
+Synchronous PDF parsing is executed through `asyncio.to_thread` to avoid directly blocking the asynchronous request handler during parsing.
+
+### 8.2 Asset Extraction Service
+
+Module:
+
+`backend/app/services/pdf_asset_extraction.py`
+
+Responsibilities:
+
+- Retrieve a registered file asset.
+- Validate asset availability.
+- Resolve the correct storage backend.
+- Create a temporary processing copy.
+- Invoke the PDF extraction engine.
+- Clean up temporary resources.
+
+This service does not persist extraction results.
+
+It owns a short database transaction for loading the asset and reading the storage information. Storage copying and PDF parsing occur after that transaction ends.
+
+### 8.3 Extraction Persistence Service
+
+Module:
+
+`backend/app/services/pdf_extraction_persistence.py`
+
+Responsibilities:
+
+- Retrieve and lock the target file asset.
+- Verify that the asset still exists and is available.
+- Prevent duplicate extraction records.
+- Persist PDF metadata.
+- Persist individual page text.
+- Commit the extraction as one database transaction.
+
+The asset row is locked during the persistence transaction to serialize concurrent attempts for the same asset.
+
+A unique database constraint on `pdf_extractions.file_asset_id` provides an additional integrity safeguard.
+
+### 8.4 Processing Orchestrator
+
+Module:
+
+`backend/app/services/pdf_processing.py`
+
+The orchestrator coordinates the extraction and persistence services.
 
 ```text
-data/
-├── staging/
-│   ├── incoming/
-│   │   └── <staging-key>.part
-│   └── ready/
-│       └── <staging-key>
-└── storage/
-    └── <storage-key>
+File Asset ID
+     |
+     v
+PDF Asset Extraction
+     |
+     v
+Normalized PDF Result
+     |
+     v
+PDF Extraction Persistence
+     |
+     v
+Persisted Extraction
 ```
 
-Responsibilities include:
+The orchestrator does not duplicate extraction or persistence logic.
 
-- Write incomplete uploads under `incoming`.
-- Enforce upload limits while streaming.
-- Flush and synchronize completed content.
-- Atomically publish completed staging files into `ready`.
-- Keep staging and permanent storage roots logically separate.
-- Provide safe staging access and cleanup operations.
-- Preserve ready content for registration admission and processing.
+## 9. PDF Persistence Model
 
-The incoming-to-ready rename requires both directories to reside on the same filesystem.
+PDF extraction data is stored separately from the original file asset.
 
-Durable staging and permanent storage do not need to share a filesystem.
+### 9.1 PdfExtraction
 
-The durable staging adapter provides the filesystem boundary. Registration admission coordinates staging ownership with PostgreSQL advisory locks.
+One extraction record belongs to one file asset.
 
-#### 10.6.1 Staging Ownership
+It stores:
 
-A committed registration operation referencing a staging key represents the durable claim on that staged content.
-
-Registration admission uses a PostgreSQL transaction-scoped advisory lock keyed by staging identity to coordinate access.
-
-The admission service independently verifies the actual staged file size and SHA-256 digest before persisting the registration operation.
-
-The initial implementation does not use a separate staging database record.
-
-#### 10.6.2 Staging Lifecycle Limitations
-
-The durable staging subsystem is implemented, but complete staging lifecycle management is not.
-
-Outstanding capabilities include:
-
-- Automated cleanup of abandoned partial uploads.
-- Automated cleanup of ready staging objects after terminal registration.
-- A staging janitor.
-- A scheduled cleanup process.
-- Full lifecycle coordination between cleanup and active uploads.
-
-The staging implementation also has known filesystem limitations:
-
-- Directory-entry synchronization is not implemented.
-- Filesystem operations remain exposed to some local-process TOCTOU races.
-- Ready-file immutability is contractual rather than enforced against every external process with filesystem permissions.
-- Configured roots are resolved at construction; runtime checks do not eliminate every possible pre-existing symlink condition.
-
-These limitations do not invalidate the implemented staging workflow, but they must be considered in production hardening.
-
-### 10.7 Durable Registration Architecture
-
-**Status: Implemented through Sprint 5D.**
-
-The durable registration architecture separates three concepts:
-
-- `FileRegistrationOperation` — durable intent and execution state.
-- `FileAsset` — successfully registered file metadata.
-- `IngestionBatch` — grouping and lifecycle of accepted file registrations.
-
-PostgreSQL is authoritative for registration-operation state.
-
-The operation record exists before asynchronous worker processing begins.
-
-#### 10.7.1 Registration Operation Model
-
-The implemented `FileRegistrationOperation` model records registration intent and execution state, including:
-
-- Operation identity.
-- Project identity.
-- Optional ingestion-batch association.
-- Registration status.
-- Storage backend and storage key.
-- Durable staging key.
-- Original filename and file metadata.
-- Actual file size and SHA-256 digest.
-- Attempt count.
-- Lease generation.
-- Lease owner and expiration.
-- Next retry time.
-- Idempotency key.
-- Request fingerprint.
-- Bounded failure information.
+- File asset ID.
+- PDF title.
+- Author.
+- Subject.
+- Creator.
+- Producer.
+- Page count.
 - Creation and update timestamps.
 
-The database enforces important invariants, including:
+The file asset ID has a unique constraint, enforcing one persisted extraction per asset in the current implementation.
 
-- Project-scoped idempotency-key uniqueness.
-- Unique staging keys.
-- Unique operation storage locations.
-- Nonnegative attempt count, lease generation, and file size.
-- Lease fields being present only for `PROCESSING`.
-- Retry scheduling being present only for `RETRY_WAIT`.
-- Project and ingestion-batch ownership consistency.
-- Valid registration status values.
-- A nullable, unique `FileAsset.registration_operation_id` relationship.
+### 9.2 PdfExtractionPage
 
-The nullable operation reference permits existing or unmanaged file assets to remain valid.
+Each extracted page is stored as an individual record.
 
-One registration operation can be associated with at most one `FileAsset`.
+It stores:
 
-#### 10.7.2 Registration State Machine
+- Extraction ID.
+- Page number.
+- Extracted text.
 
-The database model supports six states:
+The database enforces:
 
-| State | Meaning |
+- A positive page number.
+- Unique page numbers within one extraction.
+- A non-null text value.
+- A foreign key to the parent extraction.
+
+An empty page text value is valid because a PDF page may contain no extractable text.
+
+### 9.3 Referential Integrity
+
+Deleting a file asset cascades to its extraction record. Deleting an extraction cascades to its page records.
+
+This prevents orphaned extraction data.
+
+## 10. Database and Transaction Boundaries
+
+Database transactions are kept focused around database work.
+
+Current service conventions:
+
+| Operation | Transaction responsibility |
 |---|---|
-| `PENDING` | Durable registration intent accepted and awaiting processing. |
-| `PROCESSING` | A worker currently owns the operation lease. |
-| `RETRY_WAIT` | A recoverable failure occurred and retry is scheduled. |
-| `COMPLETED` | Permanent object verified and FileAsset committed. |
-| `FAILED` | Definitive permanent failure. |
-| `NEEDS_ATTENTION` | Integrity or recovery uncertainty requires investigation. |
+| File registration | Registration service |
+| Asset lookup for extraction | Asset extraction service |
+| Extraction persistence | Persistence service |
 
-Implemented lifecycle transitions include:
+The asset extraction service reads the asset and storage information inside a short transaction, then performs filesystem and parsing operations outside that transaction.
 
-```mermaid
-stateDiagram-v2
-    [*] --> PENDING
+The persistence service owns its transaction and locks the target asset while checking and creating extraction data.
 
-    PENDING --> PROCESSING
-    RETRY_WAIT --> PROCESSING
+Callers must provide an `AsyncSession` without an already active transaction when invoking services that own their transaction.
 
-    PROCESSING --> COMPLETED
-    PROCESSING --> RETRY_WAIT
-    PROCESSING --> FAILED
-    PROCESSING --> NEEDS_ATTENTION
+This convention avoids holding database transactions open during potentially expensive file I/O and parsing.
 
-    NEEDS_ATTENTION --> PENDING: Authorized recovery decision
+## 11. API Architecture
 
-    COMPLETED --> [*]
-    FAILED --> [*]
+Current PDF extraction endpoint:
+
+```http
+POST /files/{file_asset_id}/pdf-extraction
 ```
 
-Lease reclamation is a new processing claim with a higher fencing generation, not a separate business status.
+The endpoint:
 
-`COMPLETED` and `FAILED` are terminal states.
+1. Validates the UUID path parameter.
+2. Obtains an asynchronous database session.
+3. Calls the PDF processing orchestrator.
+4. Maps domain exceptions to HTTP responses.
+5. Returns the persisted extraction and page data.
 
-`NEEDS_ATTENTION` requires an explicit recovery decision before requeueing.
+Important response mappings:
 
-#### 10.7.3 Idempotent Admission
+| Condition | HTTP status |
+|---|---:|
+| Extraction created | 201 |
+| File asset not found | 404 |
+| Asset unavailable | 409 |
+| Extraction already exists | 409 |
+| Unsupported document format | 415 |
+| Invalid or encrypted PDF | 422 |
 
-**Status: Implemented.**
+The endpoint currently performs processing synchronously within the request workflow. Background PDF processing is planned for a later milestone.
 
-Registration admission accepts an idempotency key scoped to a project.
+## 12. Redis and Asynchronous Work
 
-Implemented behavior:
+Redis is part of the infrastructure stack and supports coordination and worker-related workflows.
 
-- Same project and same key with the same request fingerprint: return the existing operation.
-- Same project and same key with a different fingerprint: reject the conflicting request.
-- Same key in different projects: independent operations are allowed.
+The existing file-processing foundation includes durable worker claim, lease, retry, and fencing mechanisms.
 
-The request fingerprint identifies the logical registration request and its content.
+However, the current PDF endpoint does not enqueue a PDF extraction job. It invokes the processing orchestrator directly.
 
-The database uniqueness constraint protects against duplicate operations for the same project and key.
+Future asynchronous processing should reuse the established worker foundation rather than introducing a separate, inconsistent job lifecycle.
 
-The admission transaction validates the target project and coordinates staged-content ownership.
+## 13. Error Handling
 
-A project must be `ACTIVE` when a registration intent is accepted.
+Errors are handled at the layer where they can be interpreted correctly.
 
-Once accepted, an operation may finish even if the project is archived later. Archiving prevents new registration admission; it does not invalidate previously accepted work.
+Examples:
 
-#### 10.7.4 Deterministic Storage Publication
+- Storage errors originate from the storage implementation.
+- PDF parsing errors originate from the extraction engine.
+- Missing or unavailable assets are reported by asset-level services.
+- Duplicate extraction attempts are rejected by persistence.
+- The API translates expected service exceptions into HTTP responses.
 
-**Status: Implemented.**
+Unexpected exceptions should not be silently converted into successful responses.
 
-Each registration operation receives a deterministic storage key.
+## 14. Security and Reliability Considerations
 
-Workers must never overwrite an existing permanent object.
+Current architectural safeguards include:
 
-The implemented publication behavior includes:
+- Content-based file format detection.
+- Validation of asset availability before extraction.
+- Storage access through an abstraction.
+- Safe local object-copy behavior.
+- Temporary processing copies.
+- Atomic persistence of extraction metadata and page records.
+- Database foreign keys and uniqueness constraints.
+- Asset row locking during extraction persistence.
+- Cleanup of temporary processing resources.
 
-1. If no object exists, publish the staged content.
-2. If an object exists and its actual size and SHA-256 match the operation, reuse it.
-3. If an object exists with different content, treat it as an integrity failure.
-4. If staging content is missing or an integrity condition requires intervention, move the operation to `NEEDS_ATTENTION`.
+Further hardening remains necessary for production deployment, including authentication, authorization, quotas, retention policies, malware scanning, and resource limits.
 
-Storage verification inspects actual content rather than trusting metadata supplied by the caller.
+## 15. Current Limitations
 
-#### 10.7.5 Database Finalization
+The architecture does not yet provide:
 
-**Status: Implemented.**
+- OCR for scanned PDFs.
+- Image or table extraction.
+- PDF extraction versioning.
+- Automatic reprocessing.
+- Background PDF extraction jobs.
+- Multiple production storage providers.
+- AI enrichment or embeddings.
+- Semantic search or retrieval.
+- Production authentication and authorization.
 
-After permanent storage publication and verification, the worker creates the `FileAsset` record and marks the registration operation `COMPLETED` in the same PostgreSQL transaction.
+These capabilities belong to future milestones and should not be treated as existing functionality.
 
-The operation must not become `COMPLETED` unless its corresponding asset is committed.
+## 16. Architectural Evolution
 
-A unique operation reference on `FileAsset` prevents multiple assets from being associated with the same registration operation.
+Future development should preserve the modular boundaries established here.
 
-The database transaction does not include the filesystem operation.
+Planned areas include:
 
-The worker therefore uses deterministic storage identity, content inspection, and idempotent reuse to make retries safer.
+1. Additional document extraction engines.
+2. Transformation pipelines.
+3. Asynchronous processing through durable workers.
+4. AI enrichment and structured analysis.
+5. Search and retrieval.
+6. Stronger security and production operations.
 
-#### 10.7.6 Worker Execution and Recovery Boundaries
+New capabilities should extend existing abstractions where appropriate instead of duplicating file lifecycle, storage, and processing logic.
 
-The current implementation provides:
+## 17. Architecture Decision Rule
 
-- PostgreSQL-driven operation claims.
-- Lease ownership and renewal.
-- Fencing-generation checks.
-- Retry and failure transitions.
-- Permanent object inspection.
-- Matching-object reuse.
-- Atomic database finalization.
-- A single-operation `run_once()` execution method.
+Prefer the simplest design that preserves:
 
-It does not yet provide a complete operational recovery platform.
+- Correctness.
+- Clear ownership of responsibilities.
+- Data integrity.
+- Safe resource handling.
+- Testability.
+- A practical path to future extension.
 
-Specifically, the following remain outstanding:
+Do not introduce distributed services, abstractions, or infrastructure solely for hypothetical scale.
 
-- Continuous worker daemon or process management.
-- Scheduled worker invocation.
-- Automated database/storage reconciliation.
-- Automated orphan-object detection.
-- Automated missing-object detection.
-- Staging janitor and cleanup scheduling.
-- Operational repair interface and audit workflow.
-- Comprehensive process-interruption and ambiguous-commit failure-injection testing.
-
-Idempotent retry behavior and matching-object reuse are safeguards. They must not be described as a complete automated reconciliation system.
-
-### 10.8 Legacy File Registration Path
-
-The existing `register_staged_file` service coordinates project validation, optional ingestion-batch validation, persistent storage, and database registration.
-
-Its current workflow:
-
-1. Validate staged-file metadata and digest.
-2. Verify the staged path refers to a regular file and independently calculate its actual size and SHA-256 digest.
-3. Validate the target project and, when supplied, its ingestion batch.
-4. Store the file using an application-generated storage key.
-5. Create and flush the `FileAsset` database record.
-6. Commit the database transaction.
-
-Project and ingestion-batch rows are locked during registration to protect the relevant state checks.
-
-The service owns its database transaction and expects a session without an already active transaction.
-
-Filesystem storage and PostgreSQL cannot participate in one atomic transaction.
-
-The current legacy path therefore uses best-effort compensation: if registration fails after storage succeeds, it attempts to delete the newly stored object.
-
-This is not a guarantee of atomic consistency across the database and storage systems.
-
-An ambiguous database commit outcome can make it impossible for the service to know whether the database transaction committed before compensation runs.
-
-Cleanup can also fail, leaving an orphaned storage object.
-
-The durable registration workflow provides a separate recovery-oriented path. The legacy service remains present and must not be assumed to have been removed or converted automatically.
-
-### 10.9 Future Storage Implementations
-
-The abstraction allows additional providers, including S3-compatible object storage, without coupling application services to provider-specific APIs.
-
-New implementations must preserve the storage interface's safety and consistency expectations, including atomic publication, content verification, and no-overwrite behavior.
-
-## 11. AI Provider Architecture
-
-AI is an optional capability.
-
-The engine must not depend on a specific AI vendor.
-
-A provider abstraction will support:
-
-- OpenAI.
-- Anthropic.
-- Local inference providers.
-
-AI integration may support:
-
-- Semantic interpretation.
-- Complex document understanding.
-- Suggested transformations.
-- Natural-language explanations.
-- Relationship discovery assistance.
-
-### 11.1 AI Boundaries
-
-- AI output is untrusted input.
-- AI-generated transformations require validation.
-- AI suggestions do not automatically authorize execution.
-- Sensitive files must not be transmitted without authorization.
-- Provider-specific logic must not leak throughout the core engine.
-- Deterministic verification remains independent of AI.
-
-## 12. Local and Cloud Execution
-
-ForgeStruct will support two execution environments.
-
-### 12.1 Local Execution
-
-The desktop environment should support local file access and processing.
-
-Advantages:
-
-- User-controlled file access.
-- Reduced unnecessary data transmission.
-- Offline-capable deterministic workflows.
-- Direct filesystem integration.
-
-### 12.2 Cloud Execution
-
-The cloud environment supports browser-based workflows and centralized processing.
-
-Responsibilities include:
-
-- API access.
-- Project management.
-- Storage management.
-- Background processing.
-- Optional cloud AI.
-
-### 12.3 Shared Contracts
-
-Both execution environments should reuse compatible:
-
-- Processing contracts.
-- Adapter interfaces.
-- Domain concepts.
-- Verification definitions.
-
-However, shared contracts do not require every runtime component to be deployed or executed in the same process.
-
-## 13. Security Architecture
-
-Security must be considered at every processing boundary.
-
-Initial controls include:
-
-- Input validation.
-- Authentication and authorization.
-- File size restrictions.
-- Resource limits.
-- Path traversal prevention.
-- Safe temporary-file handling.
-- Restricted archive extraction.
-- Malware and suspicious-content handling evaluation.
-- Secret management.
-- Controlled external transmission.
-- Audit-relevant operation history.
-
-Untrusted files must be treated as potentially hostile.
-
-Parsing and transformation should be isolated appropriately, with stronger process isolation introduced for higher-risk adapters.
-
-Registration operations also enforce service-level invariants, including:
-
-- Project state validation during admission.
-- Project-scoped idempotency.
-- Immutable storage-key assignment.
-- Lease-generation fencing.
-- No-overwrite storage behavior.
-- Explicit handling of integrity conflicts.
-
-Service-layer project validation is not a substitute for authentication or API-level resource authorization.
-
-The complete authenticated file-management API and resource-level authorization workflow remain future work.
-
-## 14. Observability
-
-The platform should produce structured operational information.
-
-Implemented foundations include:
-
-- Structured application logging.
-- Request tracing and correlation context.
-- Standardized error handling.
-
-Durable registration observability should additionally cover:
-
-- Registration operation ID.
-- Operation state transitions.
-- Attempt count.
-- Lease generation.
-- Lease ownership and expiration.
-- Retry scheduling.
-- Error classification.
-- Reconciliation outcomes.
-- Staging cleanup failures.
-
-The current registration implementation records bounded failure information. A complete reconciliation and staging-cleanup observability workflow remains future work.
-
-Sensitive file content, credentials, and API keys must not be written into logs.
-
-## 15. Testing Architecture
-
-Testing operates at several levels.
-
-### Unit Tests
-
-Validate individual domain rules, services, contracts, and adapters.
-
-### Integration Tests
-
-Validate interactions between:
-
-- Backend and PostgreSQL.
-- Backend and Redis where applicable.
-- Workers and registration state.
-- Adapters and engine orchestration.
-- Storage and application services.
-
-Database integration tests must verify database-enforced constraints, not only application-level validation.
-
-Current durable registration integration tests cover basic worker completion, matching-object reuse, and missing staging behavior.
-
-### End-to-End Tests
-
-Validate complete user workflows.
-
-A complete upload-to-intelligence-processing workflow remains future implementation work.
-
-### Adapter Conformance Tests
-
-Ensure each adapter satisfies its declared contracts and expected failure behavior.
-
-### Security and Resource Tests
-
-Evaluate malicious inputs, oversized files, archive expansion, timeouts, and resource consumption.
-
-### Recovery and Failure-Injection Tests
-
-The durable registration implementation still requires expanded testing for:
-
-- Worker termination during publication.
-- Worker termination during finalization.
-- Full process interruption and restart recovery.
-- Lease expiration and reclaim under concurrent workers.
-- Stale worker fencing under failure.
-- Duplicate delivery.
-- Ambiguous database commit acknowledgement.
-- Existing object with mismatched content.
-- Automated reconciliation.
-- Cleanup failure after successful registration.
-
-The current passing test suite must not be interpreted as coverage of every recovery scenario.
-
-## 16. Initial Repository Mapping
-
-| Directory | Architectural Responsibility |
-|---|---|
-| `apps/web/` | Browser application |
-| `apps/desktop/` | Tauri desktop application |
-| `backend/` | FastAPI and application backend |
-| `engine/classification/` | Classification lifecycle |
-| `engine/extraction/` | Extraction lifecycle |
-| `engine/analysis/` | Analysis lifecycle |
-| `engine/relationships/` | Relationship discovery |
-| `engine/planning/` | Transformation planning |
-| `engine/transformation/` | Transformation execution |
-| `engine/verification/` | Output verification |
-| `engine/reporting/` | Structured reporting |
-| `adapters/` | Format-specific integrations |
-| `worker/` | Background execution |
-| `packages/contracts/` | Shared processing contracts |
-| `packages/shared/` | Reusable internal utilities |
-| `infrastructure/` | Infrastructure definitions |
-| `tests/` | Automated test suites |
-| `docs/` | Product and engineering documentation |
-
-This mapping is an initial responsibility allocation. Module boundaries may be refined as implementation reveals actual dependencies.
-
-The presence of a directory in this mapping describes its intended responsibility and does not necessarily indicate that the directory or component has been implemented.
-
-## 17. Architectural Constraints
-
-The following constraints govern implementation:
-
-1. No premature microservices.
-2. No mandatory AI dependency.
-3. No direct coupling between the engine and vendor-specific AI APIs.
-4. No format-specific processing inside API routes.
-5. No uncontrolled filesystem access.
-6. No silent destructive transformations.
-7. No assumption that file extensions prove file types.
-8. No assumption that successful execution proves output correctness.
-9. No direct use of Redis as the durable source of application truth.
-10. No claim of universal file-format support without tested implementations.
-11. No claim of atomic consistency between PostgreSQL and external storage.
-12. No blind deletion of a published object after an ambiguous database commit.
-13. No worker finalization without validating its current lease generation.
-14. No overwriting permanent objects during idempotent publication.
-15. No automatic disposal of unfinished operations whose recovery outcome is uncertain.
-16. No removal of staging content while a nonterminal operation depends on it.
-
-## 18. Future Architectural Evolution
-
-Potential future improvements include:
-
-- Dedicated processing services.
-- Sandboxed execution environments.
-- Distributed worker pools.
-- Plugin distribution and versioning.
-- Advanced dependency graphs.
-- Event-driven processing.
-- Object storage integration.
-- Local model orchestration.
-- Enterprise access controls.
-- Continuous worker execution and scheduling.
-- Automated storage/database reconciliation.
-- Staging lifecycle management.
-- Operational repair and recovery tooling.
-- Complete authenticated file-management APIs.
-- Format-specific intelligence adapters.
-
-These are architectural extension points, not commitments to implement them immediately.
-
-## 19. Architecture Status
-
-**Document status:** Active — Evolving.
-
-**Current implementation milestone:** M2 — File Management Foundation.
-
-**Current implementation:** Sprint 5D — Durable Registration Worker and Completion.
-
-### Implemented Foundations
-
-- Modular FastAPI backend foundation.
-- Structured logging and request tracing.
-- Standardized API error handling.
-- Initial PostgreSQL domain schema.
-- SQLAlchemy models and Alembic migrations.
-- Local storage abstraction and implementation.
-- Permanent storage inspection using actual size and SHA-256.
-- Ephemeral asynchronous file staging.
-- Durable staging subsystem.
-- Staged-file verification.
-- Existing best-effort file registration service.
-- Durable `FileRegistrationOperation` database model.
-- Six-state registration status model.
-- Database constraints for registration invariants.
-- Project-scoped idempotency uniqueness.
-- Registration admission service.
-- PostgreSQL advisory-lock coordination for staging ownership.
-- Worker claims using PostgreSQL row locking.
-- Lease renewal and generation fencing.
-- Retry and failure classification.
-- Deterministic permanent storage publication and matching-object reuse.
-- Atomic database finalization of FileAsset and registration operation.
-- Worker `run_once()` execution.
-- Unit and integration test coverage for implemented behavior.
-
-### Outstanding Work
-
-- Continuous worker process and scheduling.
-- Automated staging janitor.
-- Abandoned partial-upload cleanup.
-- Ready staging cleanup.
-- Automated storage/database reconciliation.
-- Full interruption and ambiguous-commit recovery testing.
-- Operational repair and recovery tooling.
-- Complete authenticated file-management API.
-- Content-based format detection.
-- PDF intelligence and extraction.
-- Additional format adapters.
-- GitHub Actions CI and clean-checkout verification.
-
-### Current Status
-
-The Sprint 5 durable registration implementation is complete through the worker and atomic completion lifecycle.
-
-The implementation provides durable staging, admission, worker claims, leases, fencing, retries, storage verification, and atomic registration completion.
-
-It does not yet provide continuous worker scheduling, staging cleanup automation, or a full reconciliation process.
-
-The existing legacy best-effort registration path remains present as a separate implementation.
-
-Sprint 5 closure requires consolidated documentation, final repository verification, and commit/push.
-
-Significant architectural changes must be recorded as architectural decision records under `docs/decisions/`.
+ForgeStruct should evolve from working, verified capabilities.

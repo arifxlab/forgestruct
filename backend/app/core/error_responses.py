@@ -1,5 +1,6 @@
-from backend.app.schemas.errors import ErrorBody, ErrorDetail, ErrorResponse
 from fastapi.responses import JSONResponse
+
+from backend.app.schemas.errors import ErrorBody, ErrorDetail, ErrorResponse
 
 
 def build_error_response(
