@@ -100,6 +100,49 @@ def test_pdf_extraction_returns_created_response(
     process_mock.assert_awaited_once()
 
 
+def test_pdf_extraction_returns_persisted_response(
+    client: TestClient,
+    extraction_id,
+    file_asset_id,
+) -> None:
+    extraction = make_extraction(extraction_id, file_asset_id)
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = extraction
+
+    async def override_get_db_session() -> AsyncGenerator[AsyncSession, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    response = client.get(f"/files/{file_asset_id}/pdf-extraction")
+
+    assert response.status_code == 200
+    assert response.json()["id"] == str(extraction_id)
+    assert response.json()["pages"] == [
+        {"page_number": 1, "text": "First page."},
+        {"page_number": 2, "text": "Second page."},
+    ]
+    session.scalar.assert_awaited_once()
+
+
+def test_pdf_extraction_returns_not_found_when_no_persisted_result(
+    client: TestClient,
+    file_asset_id,
+) -> None:
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = None
+
+    async def override_get_db_session() -> AsyncGenerator[AsyncSession, None]:
+        yield session
+
+    app.dependency_overrides[get_db_session] = override_get_db_session
+
+    response = client.get(f"/files/{file_asset_id}/pdf-extraction")
+
+    assert response.status_code == 404
+    session.scalar.assert_awaited_once()
+
+
 @pytest.mark.parametrize(
     ("error", "expected_status", "expected_error_code"),
     [

@@ -1,65 +1,300 @@
 
 # ForgeStruct Data Flow
 
-**Version:** 0.4
-**Last Updated:** 2026-12-03
+**Version:** 0.5
+**Last Updated:** 2026-12-04
 **Status:** Active Development
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's file lifecycle and current PDF extraction workflow.
+This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF extraction workflow.
 
-It focuses on the implemented behavior rather than planned capabilities.
+It focuses on implemented behavior rather than planned capabilities.
 
-## 2. Main Data Flow
+ForgeStruct separates:
 
-ForgeStruct separates file acquisition, registration, storage, processing, and persistence.
+- File upload and staging.
+- Durable file registration.
+- Permanent storage publication.
+- File asset retrieval.
+- Explicit document processing requests.
+- Extraction result persistence.
+
+File registration and PDF extraction are separate workflows. Registering a file does not automatically trigger PDF extraction.
+
+## 2. Main Data Flows
+
+ForgeStruct currently has two primary data flows.
+
+### 2.1 File Registration
 
 ```text
-Incoming File
+HTTP Upload
      |
      v
-Staging
+Multipart Upload
      |
      v
-File Registration
+Durable Staging
      |
      v
-FileAsset Record
+Registration Admission
      |
      v
-AVAILABLE
+PostgreSQL Registration Operation
      |
      v
-Format Detection
+HTTP 202 Accepted
      |
      v
-Processing
+Registration Worker
      |
      v
-Extraction
+Claim and Lease
      |
      v
-Persistence
+Staging Verification
+     |
+     v
+Permanent Storage Publication
+     |
+     v
+Storage Verification
+     |
+     v
+Registration Completion
+     |
+     v
+AVAILABLE FileAsset
 ```
 
-The PDF extraction endpoint currently executes extraction and persistence synchronously within the API request.
+The upload request stages the incoming content and admits a durable registration operation. A separate worker performs the permanent registration workflow.
 
-## 3. File Acquisition and Registration
+### 2.2 PDF Extraction
 
-### 3.1 Staging
+```text
+AVAILABLE FileAsset
+       |
+       v
+Explicit PDF Extraction Request
+       |
+       v
+Asset Lookup and Validation
+       |
+       v
+Storage Resolution
+       |
+       v
+Temporary Local Copy
+       |
+       v
+PDF Extraction
+       |
+       v
+Extraction Persistence
+       |
+       v
+API Response
+```
 
-An incoming file is first handled by the staging workflow.
+PDF extraction currently executes synchronously within the API request. It is not submitted to the file-registration worker.
 
-The staging process prepares the file for registration and records the information required by subsequent lifecycle operations.
+## 3. File Upload and Registration
 
-The staged file is not yet equivalent to a fully available file asset.
+### 3.1 Upload Endpoint
 
-### 3.2 Registration
+Current endpoint:
 
-Registration creates the persistent file asset and associates it with the relevant project and ingestion context.
+```http
+POST /projects/{project_id}/files
+```
 
-The file asset records:
+The endpoint accepts a multipart upload containing:
+
+- `upload`: the incoming file.
+- `Idempotency-Key`: a request idempotency key.
+- `ingestion_batch_id`: an optional ingestion batch identifier.
+
+The endpoint streams file content into staging in 1 MiB chunks rather than requiring the entire upload to be held in application memory.
+
+### 3.2 Durable Staging
+
+The incoming file is first written to the configured staging storage.
+
+Staging provides a durable intermediate location for content awaiting registration.
+
+At this point, the staged object is not yet equivalent to an available permanent file asset.
+
+The staging workflow preserves the information needed by the registration operation, including the staged object reference and content metadata.
+
+### 3.3 Registration Admission
+
+After staging, the API invokes the registration admission workflow.
+
+Admission creates the durable registration operation in PostgreSQL and associates it with the relevant project and ingestion context.
+
+The operation records the information required by the background worker to complete registration.
+
+The API responds with:
+
+```http
+HTTP/1.1 202 Accepted
+```
+
+This response indicates that registration has been accepted for asynchronous processing. It does not mean that the file is already available.
+
+### 3.4 Idempotency
+
+The upload endpoint supports the `Idempotency-Key` request header.
+
+An idempotency replay reuses the original registration operation rather than creating another registration for the same admitted request.
+
+When a newly staged object is not needed because of an idempotency replay, the API performs best-effort cleanup of that unused staged object.
+
+Idempotency conflicts and staging conflicts are handled as request-level failures rather than silently creating duplicate operations.
+
+### 3.5 Registration Admission Failures
+
+The upload workflow distinguishes expected failures, including:
+
+| Failure | HTTP status |
+|---|---:|
+| Upload exceeds configured size limit | 413 |
+| Project or ingestion batch does not exist | 404 |
+| Archived or non-writable project state | 409 |
+| Idempotency conflict | 409 |
+| Staging conflict | 409 |
+| Invalid metadata or idempotency key | 422 |
+
+The exact response depends on the failure raised by the admission workflow.
+
+## 4. Background File Registration
+
+### 4.1 Separate Worker Process
+
+File registration is performed by a separate worker process.
+
+The worker can be started independently:
+
+```powershell
+uv run python -m backend.app.workers.registration
+```
+
+Starting the FastAPI application does not automatically start the registration worker.
+
+The worker continuously polls for eligible registration operations.
+
+### 4.2 Operation Claiming
+
+The worker claims an eligible registration operation before processing it.
+
+The claim establishes ownership through a worker identity and lease.
+
+The lease allows the system to distinguish an operation currently being processed from one that may need to be recovered after a worker interruption.
+
+### 4.3 Lease Renewal
+
+The worker maintains its lease while processing.
+
+Lease ownership is important because an expired or superseded worker must not be allowed to complete an operation after another worker has taken responsibility.
+
+The registration workflow uses lease ownership and fencing checks to protect state transitions.
+
+### 4.4 Staging Verification
+
+Before publishing the permanent object, the worker verifies the staged content and its recorded metadata.
+
+The worker uses the staged object reference associated with the registration operation.
+
+A missing or inconsistent staged object prevents successful registration.
+
+### 4.5 Permanent Storage Publication
+
+After staging verification, the worker publishes the content to the configured permanent storage backend.
+
+The permanent storage operation uses the storage abstraction rather than embedding filesystem-specific behavior into the registration workflow.
+
+The staged object and permanent object have separate responsibilities:
+
+- Staging holds content awaiting registration.
+- Permanent storage holds the registered file content.
+
+### 4.6 Storage Verification
+
+After publication, the worker verifies the permanent object.
+
+Verification includes:
+
+- Storage object identity.
+- Content size.
+- SHA-256 checksum.
+
+The worker does not treat publication alone as sufficient evidence of successful registration.
+
+### 4.7 Registration Completion
+
+After successful storage verification, the worker completes the registration operation and updates the associated file asset lifecycle state.
+
+The file asset becomes available for downstream processing when registration completes successfully.
+
+### 4.8 Failure Classification and Retry
+
+The registration worker classifies failures and records the corresponding operation outcome.
+
+The workflow distinguishes retryable failures from integrity-related failures.
+
+Retry handling includes backoff and jitter.
+
+Lease ownership and fencing checks protect the operation from stale worker completion attempts.
+
+The worker also supports recovery when a matching permanent object already exists, avoiding unnecessary publication during certain interrupted workflows.
+
+### 4.9 Worker Runtime Behavior
+
+The worker runner:
+
+- Uses a unique worker identity.
+- Polls at a configured interval.
+- Handles shutdown signals.
+- Logs iteration-level exceptions.
+- Continues polling after recoverable iteration-level errors.
+- Disposes its database engine during shutdown.
+
+The application provides a worker process, but deployment-managed supervision and automatic process restart policies are not yet implemented by ForgeStruct itself.
+
+## 5. Registration and Asset Retrieval APIs
+
+### 5.1 Registration Status
+
+Current endpoint:
+
+```http
+GET /projects/{project_id}/file-registrations/{operation_id}
+```
+
+This endpoint retrieves the registration operation associated with the project.
+
+It allows clients to inspect registration progress without keeping the original upload request open.
+
+The registration response includes the storage backend identifier when available.
+
+### 5.2 File Asset Retrieval
+
+Current endpoint:
+
+```http
+GET /files/{file_asset_id}
+```
+
+This endpoint retrieves the registered file asset.
+
+The asset response exposes the asset's public metadata and lifecycle information.
+
+Internal storage details such as the storage key are not exposed by this response.
+
+### 5.3 File Asset Data
+
+The persisted file asset includes:
 
 | Field | Purpose |
 |---|---|
@@ -78,7 +313,7 @@ The file asset records:
 
 The file asset becomes eligible for downstream processing when its status is `AVAILABLE`.
 
-## 4. File Format Detection
+## 6. File Format Detection
 
 ForgeStruct uses content-based format detection.
 
@@ -95,9 +330,11 @@ Current recognized formats include:
 
 This distinction matters because filenames and client-provided media types are not reliable proof of actual file content.
 
-The detected format determines which processing workflow can accept the file.
+Format detection identifies the content type that a processing workflow may accept.
 
-## 5. PDF Extraction Request
+Registration and format detection should not be interpreted as an automatic extraction pipeline. PDF extraction currently requires an explicit API request.
+
+## 7. PDF Extraction Request
 
 Current endpoint:
 
@@ -134,17 +371,19 @@ API Response
 
 The persistence operation is executed only after extraction succeeds.
 
-## 6. Asset Extraction Flow
+The PDF workflow is synchronous from the API client's perspective.
+
+## 8. Asset Extraction Flow
 
 The asset extraction service is responsible for retrieving the original file safely and preparing it for PDF parsing.
 
-### 6.1 Asset Lookup
+### 8.1 Asset Lookup
 
 The service queries the database using the supplied asset UUID.
 
 If no matching asset exists, it raises `FileAssetNotFoundError`.
 
-### 6.2 Availability Validation
+### 8.2 Availability Validation
 
 The service requires:
 
@@ -156,7 +395,7 @@ An asset in another lifecycle state cannot proceed through this extraction workf
 
 Unavailable assets raise `FileAssetNotAvailableError`.
 
-### 6.3 Storage Resolution
+### 8.3 Storage Resolution
 
 The service reads the asset's recorded `storage_backend` and `storage_key`.
 
@@ -164,7 +403,7 @@ It resolves the storage implementation using the asset's backend identifier.
 
 It does not assume that the globally configured default backend is necessarily the backend used by the asset.
 
-### 6.4 Database Transaction Boundary
+### 8.4 Database Transaction Boundary
 
 Asset lookup and storage information retrieval occur inside a short database transaction.
 
@@ -172,7 +411,7 @@ The transaction ends before storage copying and PDF parsing begin.
 
 This avoids holding database locks or transactions open during potentially expensive file operations.
 
-### 6.5 Temporary Copy
+### 8.5 Temporary Copy
 
 The service asks the storage backend to copy the stored object into a temporary local directory.
 
@@ -180,19 +419,19 @@ The original stored file remains unchanged.
 
 The temporary copy provides a local path that can be passed to the PDF extraction engine.
 
-### 6.6 Extraction and Cleanup
+### 8.6 Extraction and Cleanup
 
 The extraction engine processes the temporary PDF.
 
 The temporary directory is cleaned up when the operation exits, including when extraction raises an exception.
 
-## 7. PDF Extraction Engine
+## 9. PDF Extraction Engine
 
 The PDF extraction engine uses pypdf.
 
 It accepts a local PDF path and returns a normalized result.
 
-### 7.1 Result Structure
+### 9.1 Result Structure
 
 The result contains:
 
@@ -219,7 +458,7 @@ class PdfExtractionResult:
     pages: tuple[PdfPageText, ...]
 ```
 
-### 7.2 Extracted Metadata
+### 9.2 Extracted Metadata
 
 The engine extracts:
 
@@ -231,7 +470,7 @@ The engine extracts:
 
 Metadata values may be absent.
 
-### 7.3 Page Text
+### 9.3 Page Text
 
 Each page is represented by:
 
@@ -242,7 +481,7 @@ Pages without extractable text may contain an empty string.
 
 The engine also records the total page count.
 
-### 7.4 Validation and Failures
+### 9.4 Validation and Failures
 
 The extraction workflow rejects:
 
@@ -254,11 +493,11 @@ The extraction workflow rejects:
 
 These failures prevent persistence of a successful extraction record.
 
-## 8. Extraction Persistence Flow
+## 10. Extraction Persistence Flow
 
 The persistence service converts the normalized extraction result into relational database records.
 
-### 8.1 Asset Lock
+### 10.1 Asset Lock
 
 The service retrieves the target asset using a row-level lock.
 
@@ -273,7 +512,7 @@ FOR UPDATE;
 
 The lock serializes competing persistence attempts for the same asset.
 
-### 8.2 Validation
+### 10.2 Validation
 
 Before inserting data, the service verifies:
 
@@ -283,7 +522,7 @@ Before inserting data, the service verifies:
 
 A failed validation aborts the transaction.
 
-### 8.3 Parent Record
+### 10.3 Parent Record
 
 A `PdfExtraction` record stores:
 
@@ -292,13 +531,13 @@ A `PdfExtraction` record stores:
 - Page count.
 - Timestamps.
 
-### 8.4 Page Records
+### 10.4 Page Records
 
 Each extracted page becomes a `PdfExtractionPage` record linked to its parent extraction.
 
 The parent and page records are inserted in the same transaction.
 
-### 8.5 Atomicity
+### 10.5 Atomicity
 
 The persistence service owns its database transaction.
 
@@ -306,7 +545,7 @@ If an insertion or constraint check fails, the transaction is rolled back.
 
 This prevents a partially persisted extraction from being treated as successful.
 
-## 9. Database Relationships
+## 11. Database Relationships
 
 ```text
 FileAsset
@@ -341,23 +580,26 @@ Foreign keys use cascading deletion:
 
 This preserves referential integrity.
 
-## 10. Transaction Ownership
+## 12. Transaction Ownership
 
 The current service transaction convention is:
 
-| Service | Database transaction |
+| Service or operation | Database transaction |
 |---|---|
-| File registration | Owned by registration service |
+| Registration admission | Owned by the admission workflow |
+| Registration worker operations | Owned by the worker's database operations |
 | Asset extraction | Short transaction owned by asset extraction service |
 | Extraction persistence | Owned by persistence service |
 
-The PDF processing orchestrator coordinates these services but does not open an encompassing database transaction.
+The PDF processing orchestrator coordinates extraction and persistence but does not open an encompassing database transaction.
 
 Callers must provide a session without an already active transaction to services that manage their own transaction.
 
 Storage I/O and PDF parsing occur outside the asset lookup transaction.
 
-## 11. API Response Flow
+The registration worker uses durable operation state and lease ownership to coordinate work across separate process executions.
+
+## 13. API Response Flow
 
 After successful persistence, the API serializes the extraction record and its pages.
 
@@ -395,9 +637,9 @@ Example response shape:
 
 The UUID strings and metadata above are illustrative placeholders, not fixed application values.
 
-## 12. Error Flow
+## 14. Error Flow
 
-Expected domain failures are translated into HTTP responses.
+Expected PDF domain failures are translated into HTTP responses.
 
 | Failure | HTTP status |
 |---|---:|
@@ -412,9 +654,26 @@ Expected domain failures are translated into HTTP responses.
 
 Failed extraction does not create a successful persisted extraction record.
 
-## 13. Data Integrity and Safety
+File registration has its own admission and worker failure handling. Registration failures are recorded against the durable registration operation rather than being treated as PDF extraction failures.
 
-The current workflow applies several safeguards:
+## 15. Data Integrity and Safety
+
+The current workflows apply several safeguards.
+
+### File Registration
+
+- Multipart streaming rather than loading the entire upload into memory.
+- Durable staging before registration completion.
+- Idempotency support for upload admission.
+- Durable registration operations in PostgreSQL.
+- Worker claiming and lease ownership.
+- Lease renewal and fencing checks.
+- Staging metadata verification.
+- Permanent storage publication through a storage abstraction.
+- Size and SHA-256 verification after publication.
+- Classified worker failures and retry handling.
+
+### PDF Extraction
 
 - Content-based file detection.
 - Asset lifecycle validation.
@@ -427,11 +686,9 @@ The current workflow applies several safeguards:
 - Foreign key constraints and cascading deletion.
 - Atomic persistence of extraction and page records.
 
-These safeguards protect the consistency of the file and extraction lifecycle.
+## 16. Current Processing Boundaries
 
-## 14. Current Processing Boundaries
-
-The current PDF workflow does not yet perform:
+The current implementation does not yet perform:
 
 - OCR.
 - Scanned-document text recognition.
@@ -441,14 +698,17 @@ The current PDF workflow does not yet perform:
 - AI summarization.
 - Semantic indexing.
 - Background PDF extraction jobs.
-- Automatic extraction retries.
+- Automatic PDF extraction retries.
 - Extraction versioning.
+- Deployment-managed worker supervision and restart policies.
+- Automated staging cleanup and abandoned upload cleanup.
+- Automated storage/database reconciliation.
 
-The current endpoint executes extraction directly in the request workflow.
+The registration worker and PDF extraction workflow have separate responsibilities.
 
-Future asynchronous processing should preserve the same extraction and persistence boundaries while moving execution into the durable worker system.
+Future asynchronous document processing should reuse the established worker and storage boundaries without assuming that PDF extraction is already part of the registration lifecycle.
 
-## 15. Future Data Flows
+## 17. Future Data Flows
 
 Future milestones may introduce:
 
@@ -507,7 +767,7 @@ Retrieval
 
 These are planned flows, not current implementation claims.
 
-## 16. Design Rule
+## 18. Design Rule
 
 Every new data flow should make the following explicit:
 

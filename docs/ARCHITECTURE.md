@@ -1,514 +1,680 @@
-
 # ForgeStruct Architecture
 
-**Version:** 0.4
+**Version:** 0.5
 **Last Updated:** 2026-12-03
 **Architecture Style:** Modular Monolith
-**Status:** Active Development
+**Project Status:** Active Development
+
+---
 
 ## 1. Purpose
 
-ForgeStruct is a universal file intelligence and transformation platform.
+ForgeStruct is a modular file intelligence and transformation platform designed to provide reliable file acquisition, registration, storage, processing, extraction, and structured data delivery.
 
-Its architecture separates file acquisition, registration, storage, processing, extraction, persistence, and API delivery into maintainable application modules.
+The architecture separates the responsibilities of:
 
-The system is designed to support multiple document formats and processing capabilities without coupling core workflows to a specific storage provider, extraction engine, or AI provider.
+- File upload and staging
+- Durable file registration
+- Permanent file storage
+- File format detection
+- Document processing and extraction
+- Extraction persistence
+- API delivery
 
-The current implementation prioritizes a reliable file lifecycle and a working PDF extraction pipeline.
+The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
+
+The current implementation includes a durable file-registration workflow and a PDF extraction pipeline.
 
 ## 2. Architectural Principles
 
 ### 2.1 Modular Monolith
 
-ForgeStruct currently uses one deployable backend application organized into independent modules.
+ForgeStruct uses a modular monolith architecture.
 
-This approach provides:
+Application responsibilities are separated into modules within one Python application rather than distributed across independent services.
 
-- Clear separation of responsibilities.
-- Straightforward local development.
-- Shared transactional database access.
-- Lower operational complexity than premature microservices.
-- A future path toward independently deployable workers or services.
+This approach keeps development and deployment manageable while maintaining clear boundaries between responsibilities.
 
-Modules should communicate through explicit service interfaces rather than importing implementation details unnecessarily.
+### 2.2 Separation of Responsibilities
 
-### 2.2 Separation of Concerns
+The system separates:
 
-The application separates:
+- API request handling
+- File staging
+- Registration admission
+- Registration execution
+- Permanent storage
+- File format detection
+- Document extraction
+- Extraction persistence
 
-- HTTP request handling.
-- Business orchestration.
-- Domain and persistence models.
-- Database access.
-- File storage.
-- Document extraction.
-- Configuration and infrastructure.
-
-API routes should translate HTTP requests into service calls and map domain exceptions into HTTP responses. They should not implement document extraction or storage mechanics.
+API endpoints coordinate application services but do not directly implement the underlying processing workflows.
 
 ### 2.3 Storage Abstraction
 
-Application services depend on the storage protocol rather than directly manipulating provider-specific storage paths.
+Application services depend on storage protocols rather than directly depending on a particular storage implementation.
 
-The current implementation provides local filesystem storage.
+This allows storage implementations to evolve without requiring changes throughout the application.
 
-Storage operations include staging, registration-related object management, and copying stored objects into temporary processing locations.
+### 2.4 Durable Registration
 
-### 2.4 Explicit Processing Boundaries
+File registration is represented by a persistent operation rather than an in-memory background task.
 
-File registration and document extraction are separate operations.
+Registration operations support durable claims, leases, retries, and fenced state transitions.
 
-A registered asset must be in the `AVAILABLE` state before PDF extraction can proceed.
+The API process and registration worker are separate execution processes.
 
-Extraction reads a stored object without modifying the original file.
+### 2.5 Explicit Processing Boundaries
+
+A file asset must be registered and have an `AVAILABLE` status before document extraction can proceed.
+
+Extraction operates on the stored original through a temporary processing copy. It does not modify the original asset.
+
+### 2.6 Controlled Transactions
+
+Database transactions are kept separate from potentially long-running storage and document-processing operations where practical.
+
+Services that own transactions define their transaction boundaries explicitly.
 
 ## 3. Technology Stack
 
 | Area | Technology |
 |---|---|
 | Language | Python 3.12 |
-| API | FastAPI |
-| Validation | Pydantic |
+| API framework | FastAPI |
+| Data validation | Pydantic |
 | ORM | SQLAlchemy 2.x |
-| Migrations | Alembic |
-| Database | PostgreSQL |
-| Coordination and queues | Redis |
+| Database migrations | Alembic |
+| Relational database | PostgreSQL |
+| Coordination infrastructure | Redis |
 | PDF extraction | pypdf |
-| Storage | Local filesystem |
+| Permanent storage | Local filesystem |
+| Staging storage | Durable local staging |
 | Dependency management | uv |
-| Containerization | Docker Compose |
+| Infrastructure | Docker Compose |
 | Testing | pytest |
 | Linting | Ruff |
-| Static analysis | mypy |
+| Type checking | mypy |
 
 ## 4. High-Level Architecture
 
-```text
-                    Clients
-                       |
-                       v
-                FastAPI Application
-                       |
-             +---------+----------+
-             |                    |
-             v                    v
-        File APIs           PDF Extraction API
-             |                    |
-             v                    v
-       File Services        PDF Processing Service
-             |                    |
-             v              +-----+------+
-       Registration         |            |
-             |              v            v
-             v        Asset Extraction  Persistence
-       Storage Layer        |            |
-             |              v            v
-             v         PDF Extraction  PostgreSQL
-       Local Storage       Engine
-             |
-             v
-       Original Files
+ForgeStruct currently has two primary execution paths: API request handling and background file registration.
 
-       PostgreSQL <----> Redis
-       (persistence)    (coordination)
+```text
+                         Clients
+                            |
+                            v
+                       FastAPI API
+                            |
+             +--------------+--------------+
+             |              |              |
+             v              v              v
+       Health API     File Registration   PDF Extraction
+                            API              API
+             |              |                |
+             |              v                v
+             |       Staging Services   PDF Processing
+             |              |                |
+             |              v                v
+             |       Registration       Asset Extraction
+             |       Admission                |
+             |              |                 v
+             |              v           PDF Extraction
+             |       PostgreSQL                |
+             |       Registration              v
+             |       Operations          Extraction
+             |              |             Persistence
+             |              |                 |
+                          +--------------+-----------------+
+                            |
+                       PostgreSQL
+
+
+                    Infrastructure
+                     /          \
+                    v            v
+               PostgreSQL      Redis
+               (persistence)  (coordination)
 ```
 
-This diagram represents the logical architecture, not a claim that every workflow currently runs asynchronously.
+The diagram represents logical responsibilities and interactions. It does not represent every internal service call or transaction.
+
+The registration worker is a separate process. Starting the FastAPI application does not automatically start that worker.
 
 ## 5. Application Structure
 
-The backend follows a responsibility-oriented structure.
+The application is organized around API, staging, worker, service, storage, database, and domain responsibilities.
 
 ```text
-backend/
-└── app/
-    ├── api/
-    │   └── pdf_extraction.py
-    ├── core/
-    │   └── configuration and shared application concerns
-    ├── db/
-    │   └── database configuration and session management
-    ├── models/
-    │   ├── file_asset.py
-    │   └── pdf_extraction.py
-    ├── services/
-    │   ├── file_format_detection.py
-    │   ├── pdf_extraction.py
-    │   ├── pdf_asset_extraction.py
-    │   ├── pdf_extraction_persistence.py
-    │   └── pdf_processing.py
-    ├── storage/
-    │   ├── protocols.py
-    │   ├── local.py
-    │   └── factory.py
-    └── main.py
+backend/app/
+├── api/
+│   ├── file_registration.py
+│   ├── health.py
+│   └── pdf_extraction.py
+│
+├── core/
+│   ├── config.py
+│   └── logging.py
+│
+├── db/
+│   └── session.py
+│
+├── models/
+│   ├── file_asset.py
+│   ├── file_registration_operation.py
+│   ├── pdf_extraction.py
+│   └── ...
+│
+├── staging/
+│   ├── exceptions.py
+│   ├── factory.py
+│   ├── local.py
+│   ├── locking.py
+│   ├── protocols.py
+│   └── types.py
+│
+├── storage/
+│   ├── factory.py
+│   ├── local.py
+│   ├── protocols.py
+│   └── types.py
+│
+├── services/
+│   ├── file_format_detection.py
+│   ├── file_registration.py
+│   ├── file_registration_admission.py
+│   ├── file_registration_claim.py
+│   ├── file_registration_completion.py
+│   ├── file_registration_failure.py
+│   ├── file_registration_lease.py
+│   ├── file_registration_worker.py
+│   ├── file_staging.py
+│   ├── pdf_asset_extraction.py
+│   ├── pdf_extraction.py
+│   ├── pdf_extraction_persistence.py
+│   ├── pdf_processing.py
+│   ├── registration_claim.py
+│   └── registration_fingerprint.py
+│
+├── workers/
+│   └── registration.py
+│
+└── main.py
 ```
 
-The tree highlights important current modules. It is not an exhaustive listing of every source file.
+The structure is representative rather than exhaustive. Supporting modules, schemas, repositories, and domain models are omitted from this overview.
 
-### API Layer
+### 5.1 API Layer
 
-Responsible for:
+The API layer exposes HTTP endpoints and translates application outcomes into HTTP responses.
 
-- HTTP routing.
-- Request parameter validation.
-- Response serialization.
-- HTTP status codes.
-- Translating service exceptions into HTTP errors.
+It is responsible for:
 
-### Service Layer
+- Request validation
+- Dependency injection
+- Calling application services
+- Response serialization
+- HTTP error mapping
 
-Responsible for:
+### 5.2 Staging Layer
 
-- File lifecycle operations.
-- Format detection.
-- PDF extraction orchestration.
-- Asset state validation.
-- Persistence workflows.
+The staging layer provides durable temporary storage for incoming uploads.
 
-### Model Layer
+It exposes a protocol and a configured implementation, allowing the registration workflow to operate without directly depending on local staging internals.
 
-Responsible for representing persistent entities and their relationships.
+### 5.3 Worker Layer
 
-SQLAlchemy models define database structure and relationships. Alembic manages schema evolution.
+The worker entry point provides an independent process for executing durable file-registration operations.
 
-### Storage Layer
+The worker service contains the operation-processing orchestration, while smaller services handle claiming, lease renewal, completion, and failure transitions.
 
-Responsible for stored-object operations behind a storage protocol.
+### 5.4 Service Layer
 
-The local backend handles filesystem-specific behavior, including safe object access and copy operations.
+The service layer contains application workflows and business operations.
 
-## 6. File Lifecycle
+Services coordinate storage, staging, database operations, format detection, and document processing without placing those responsibilities inside HTTP endpoints.
 
-The file lifecycle separates incoming file handling from processing.
+## 6. File Acquisition and Registration Lifecycle
+
+File acquisition and registration are separate from document extraction.
+
+The registration workflow is:
 
 ```text
-Incoming File
-     |
-     v
-Staging
-     |
-     v
-Registration
-     |
-     v
-FileAsset
-     |
-     v
-AVAILABLE
-     |
-     v
-Format Detection
-     |
-     v
-Processing Workflow
+Incoming Upload
+      |
+      v
+Durable Staging
+      |
+      v
+Registration Admission
+      |
+      v
+Registration Operation
+      |
+      v
+Worker Claim
+      |
+      v
+Staging Verification
+      |
+      v
+Permanent Storage Publication
+      |
+      v
+Storage Verification
+      |
+      v
+Registration Completion
+      |
+      v
+FileAsset AVAILABLE
 ```
 
-A file asset records its ownership, original filename, declared media type, size, checksum, storage backend, storage key, and lifecycle status.
+### 6.1 Upload and Staging
 
-The `AVAILABLE` status indicates that registration has completed and the asset is eligible for downstream processing.
+The file-registration API accepts multipart uploads through:
 
-The asset's storage backend is recorded on the asset itself. Processing resolves the backend using this recorded value rather than assuming every asset uses the currently configured default backend.
+`POST /projects/{project_id}/files`
 
-## 7. Storage Architecture
+The upload is streamed into the configured staging backend in bounded chunks.
 
-### 7.1 Storage Protocol
+Staging records the file content and its metadata, including:
 
-Application services interact with the storage abstraction.
+- Staging key
+- File size
+- SHA-256 checksum
 
-The protocol allows the application to work with storage implementations without embedding local filesystem assumptions into processing services.
+The configured maximum upload size is enforced during staging.
 
-### 7.2 Local Filesystem Backend
+If an upload cannot be admitted as a registration operation, the API attempts best-effort cleanup of the staged object.
 
-The current backend stores objects on the local filesystem.
+### 6.2 Registration Admission
+
+After staging, the admission service validates the registration request and creates or retrieves a durable registration operation.
+
+Admission includes:
+
+- Project validation
+- Optional ingestion batch validation
+- Idempotency key validation
+- Staged-object metadata validation
+- Registration operation persistence
+
+An idempotency replay returns the existing operation. The original staged object belonging to that operation must remain untouched.
+
+### 6.3 Durable Registration Operations
+
+A registration operation represents the durable work required to publish a staged file into permanent storage and create its file asset.
+
+The operation records information needed to process and recover the work, including its status, staging reference, file metadata, storage destination, attempt count, and lease information.
+
+The operation is not dependent on the lifetime of the HTTP request.
+
+### 6.4 Worker Execution
+
+The registration worker claims eligible operations and processes at most one operation per `run_once()` invocation.
 
 Its responsibilities include:
 
-- Resolving storage keys.
-- Validating object access.
-- Safely writing stored objects.
-- Reading or copying stored objects.
-- Preventing unintended overwrites.
-- Cleaning up temporary resources.
+1. Claiming an eligible registration operation.
+2. Maintaining the claim through lease renewal.
+3. Inspecting existing permanent storage content.
+4. Verifying staged-object metadata.
+5. Publishing staged content when necessary.
+6. Inspecting and verifying published content.
+7. Completing registration through a database transaction.
+8. Recording classified failures through fenced state transitions.
 
-### 7.3 Temporary Processing Copies
+Storage verification checks the storage key, file size, and SHA-256 checksum against the registration metadata.
 
-PDF extraction does not operate directly on the original stored object.
+Existing matching storage content can be recognized and reused during recovery rather than blindly publishing it again.
 
-The asset extraction service:
+### 6.5 Lease and Retry Handling
 
-1. Loads the asset and validates its status.
-2. Resolves its storage backend.
-3. Copies the object to a temporary local directory.
-4. Runs PDF extraction against the temporary copy.
-5. Removes the temporary directory when processing exits.
+The worker uses durable leases to coordinate operation ownership.
 
-This keeps extraction independent of the storage provider's physical representation and protects the original stored object from accidental modification.
+Lease renewal runs while an operation is being processed. If lease renewal becomes uncertain or ownership is lost, processing avoids completing the operation under an invalid claim.
+
+Failures are classified into dispositions that determine whether an operation should be retried or moved to a terminal state.
+
+Retry scheduling uses configurable parameters:
+
+- Maximum attempts
+- Initial retry delay
+- Backoff multiplier
+- Maximum retry delay
+- Jitter ratio
+
+Fenced transitions prevent stale workers from completing or failing operations after losing ownership.
+
+### 6.6 Registration Completion
+
+After permanent storage content has been verified, the completion service persists the resulting file asset and transitions the registration operation.
+
+The resulting file asset becomes available for subsequent processing.
+
+## 7. Staging and Permanent Storage
+
+ForgeStruct distinguishes between staging storage and permanent storage.
+
+### 7.1 Staging Storage
+
+Staging holds uploaded content while it awaits registration processing.
+
+Its responsibilities include:
+
+- Receiving upload streams
+- Enforcing upload size limits
+- Calculating content metadata
+- Persisting staged objects
+- Inspecting staged objects
+- Providing access to ready staged content
+- Deleting unused staged objects
+
+The staging protocol isolates the registration workflow from the concrete staging implementation.
+
+### 7.2 Permanent Storage
+
+Permanent storage holds registered file content.
+
+The storage abstraction exposes the operations required by application services, including storing and inspecting objects.
+
+The local filesystem is the current implementation.
+
+Each file asset records the storage information needed to resolve its original content later.
+
+### 7.3 Processing Copies
+
+Document extraction does not operate by modifying the permanent original.
+
+The extraction service obtains a temporary local copy of the stored object, processes it, and cleans up the temporary resources.
+
+This separates document processing from permanent storage implementation details.
 
 ## 8. PDF Processing Architecture
 
-PDF processing is separated into three main responsibilities.
+PDF processing is divided into three primary responsibilities.
 
 ### 8.1 PDF Extraction Engine
 
-Module:
+`pdf_extraction.py` contains the PDF extraction logic.
 
-`backend/app/services/pdf_extraction.py`
+Responsibilities include:
 
-Responsibilities:
+- Validating PDF input
+- Extracting document metadata
+- Determining page count
+- Extracting text page by page
 
-- Validate PDF input.
-- Reject unsupported or invalid input.
-- Read PDF metadata.
-- Determine page count.
-- Extract text page by page.
-- Return normalized extraction results.
+The current implementation uses `pypdf`.
 
-The extraction engine uses pypdf.
+Synchronous PDF parsing is executed through `asyncio.to_thread` so that the event loop is not blocked by the parsing operation.
 
-Synchronous PDF parsing is executed through `asyncio.to_thread` to avoid directly blocking the asynchronous request handler during parsing.
+### 8.2 PDF Asset Extraction Service
 
-### 8.2 Asset Extraction Service
+`pdf_asset_extraction.py` coordinates extraction from a registered file asset.
 
-Module:
+Its responsibilities include:
 
-`backend/app/services/pdf_asset_extraction.py`
+1. Retrieving the file asset.
+2. Validating that the asset exists and is available.
+3. Resolving the asset's recorded storage backend.
+4. Creating a temporary processing copy.
+5. Invoking the PDF extraction engine.
+6. Cleaning up temporary resources.
 
-Responsibilities:
+The service does not persist extraction results.
 
-- Retrieve a registered file asset.
-- Validate asset availability.
-- Resolve the correct storage backend.
-- Create a temporary processing copy.
-- Invoke the PDF extraction engine.
-- Clean up temporary resources.
+The asset database read is performed in a short transaction. Storage I/O and PDF parsing happen after that transaction has ended.
 
-This service does not persist extraction results.
+### 8.3 PDF Processing Orchestrator
 
-It owns a short database transaction for loading the asset and reading the storage information. Storage copying and PDF parsing occur after that transaction ends.
+`pdf_processing.py` coordinates the extraction and persistence services.
 
-### 8.3 Extraction Persistence Service
+It connects the extraction result to the persistence workflow without merging the responsibilities of those services.
 
-Module:
+### 8.4 PDF Extraction Persistence
 
-`backend/app/services/pdf_extraction_persistence.py`
+`pdf_extraction_persistence.py` persists extraction metadata and page-level text.
 
-Responsibilities:
+Its responsibilities include:
 
-- Retrieve and lock the target file asset.
-- Verify that the asset still exists and is available.
-- Prevent duplicate extraction records.
-- Persist PDF metadata.
-- Persist individual page text.
-- Commit the extraction as one database transaction.
+- Retrieving and locking the target file asset
+- Ensuring the asset exists and is available
+- Preventing duplicate extraction records
+- Persisting extraction metadata
+- Persisting page-level text
+- Committing the persistence transaction
 
-The asset row is locked during the persistence transaction to serialize concurrent attempts for the same asset.
-
-A unique database constraint on `pdf_extractions.file_asset_id` provides an additional integrity safeguard.
-
-### 8.4 Processing Orchestrator
-
-Module:
-
-`backend/app/services/pdf_processing.py`
-
-The orchestrator coordinates the extraction and persistence services.
-
-```text
-File Asset ID
-     |
-     v
-PDF Asset Extraction
-     |
-     v
-Normalized PDF Result
-     |
-     v
-PDF Extraction Persistence
-     |
-     v
-Persisted Extraction
-```
-
-The orchestrator does not duplicate extraction or persistence logic.
+The asset row is locked during the persistence workflow. Database constraints provide additional protection against duplicate extraction records.
 
 ## 9. PDF Persistence Model
 
-PDF extraction data is stored separately from the original file asset.
+PDF extraction persistence is represented through relational models.
 
-### 9.1 PdfExtraction
+The current model supports:
 
-One extraction record belongs to one file asset.
+- One extraction record per file asset
+- Multiple page records per extraction
+- Structured extraction metadata
+- Page-level extracted text
+- Referential integrity between assets, extractions, and pages
 
-It stores:
+Database constraints and cascading relationships maintain consistency between related records.
 
-- File asset ID.
-- PDF title.
-- Author.
-- Subject.
-- Creator.
-- Producer.
-- Page count.
-- Creation and update timestamps.
+## 10. Database Transaction Boundaries
 
-The file asset ID has a unique constraint, enforcing one persisted extraction per asset in the current implementation.
+Database transactions are kept explicit across the registration and extraction workflows.
 
-### 9.2 PdfExtractionPage
+### 10.1 Registration Admission
 
-Each extracted page is stored as an individual record.
+Registration admission persists the durable operation and its associated metadata.
 
-It stores:
+The API does not perform permanent storage publication as part of the admission transaction.
 
-- Extraction ID.
-- Page number.
-- Extracted text.
+### 10.2 Registration Execution
 
-The database enforces:
+The worker uses separate database sessions for claiming, lease renewal, completion, and failure transitions.
 
-- A positive page number.
-- Unique page numbers within one extraction.
-- A non-null text value.
-- A foreign key to the parent extraction.
+Storage publication and content verification occur outside the database transaction used to claim or complete the operation.
 
-An empty page text value is valid because a PDF page may contain no extractable text.
+### 10.3 PDF Asset Extraction
 
-### 9.3 Referential Integrity
+The extraction service retrieves the asset in a short database transaction.
 
-Deleting a file asset cascades to its extraction record. Deleting an extraction cascades to its page records.
+Temporary file creation, storage access, and PDF parsing happen outside that transaction.
 
-This prevents orphaned extraction data.
+### 10.4 PDF Extraction Persistence
 
-## 10. Database and Transaction Boundaries
+The persistence service owns the transaction used to lock the asset and persist extraction records and page data.
 
-Database transactions are kept focused around database work.
+Services that own their transaction boundaries expect callers to provide an `AsyncSession` without an already-active transaction.
 
-Current service conventions:
-
-| Operation | Transaction responsibility |
-|---|---|
-| File registration | Registration service |
-| Asset lookup for extraction | Asset extraction service |
-| Extraction persistence | Persistence service |
-
-The asset extraction service reads the asset and storage information inside a short transaction, then performs filesystem and parsing operations outside that transaction.
-
-The persistence service owns its transaction and locks the target asset while checking and creating extraction data.
-
-Callers must provide an `AsyncSession` without an already active transaction when invoking services that own their transaction.
-
-This convention avoids holding database transactions open during potentially expensive file I/O and parsing.
+This avoids accidental nested transaction ownership and makes commit and rollback behavior explicit.
 
 ## 11. API Architecture
 
-Current PDF extraction endpoint:
+The API exposes file registration, registration status, file asset retrieval, health checks, and PDF extraction.
 
-```http
-POST /files/{file_asset_id}/pdf-extraction
-```
+### 11.1 File Registration
 
-The endpoint:
+`POST /projects/{project_id}/files`
 
-1. Validates the UUID path parameter.
-2. Obtains an asynchronous database session.
-3. Calls the PDF processing orchestrator.
-4. Maps domain exceptions to HTTP responses.
-5. Returns the persisted extraction and page data.
+Accepts a multipart upload and an `Idempotency-Key` header. An optional ingestion batch identifier can also be supplied.
 
-Important response mappings:
+The endpoint stages the upload and admits a durable registration operation.
 
-| Condition | HTTP status |
-|---|---:|
-| Extraction created | 201 |
-| File asset not found | 404 |
-| Asset unavailable | 409 |
-| Extraction already exists | 409 |
-| Unsupported document format | 415 |
-| Invalid or encrypted PDF | 422 |
+It returns **202 Accepted**, indicating that registration has been accepted for asynchronous execution.
 
-The endpoint currently performs processing synchronously within the request workflow. Background PDF processing is planned for a later milestone.
+### 11.2 Registration Status
+
+`GET /projects/{project_id}/file-registrations/{operation_id}`
+
+Retrieves the registration operation associated with the specified project.
+
+The response includes operation status, file metadata, attempt count, error information where available, and timestamps.
+
+### 11.3 File Asset Retrieval
+
+`GET /files/{file_asset_id}`
+
+Retrieves the registered file asset and its public metadata.
+
+The response does not expose internal storage keys or storage backend details.
+
+### 11.4 PDF Extraction Creation
+
+`POST /files/{file_asset_id}/pdf-extraction`
+
+Starts PDF extraction for an available registered file asset.
+
+The current workflow invokes the PDF processing orchestrator synchronously within the API request.
+
+### 11.5 PDF Extraction Retrieval
+
+The PDF extraction retrieval endpoint exposes persisted extraction metadata and page-level results.
+
+This allows clients to retrieve previously generated extraction results without repeating the extraction process.
+
+### 11.6 HTTP Error Mapping
+
+The API maps application outcomes to appropriate HTTP responses.
+
+The file-registration API includes mappings for:
+
+- `404 Not Found` — missing project, ingestion batch, registration operation, or file asset.
+- `409 Conflict` — archived or non-writable resources, idempotency conflicts, and conflicting registration state.
+- `413 Content Too Large` — upload exceeds the configured size limit.
+- `422 Unprocessable Content` — invalid registration metadata or request values.
+- `202 Accepted` — registration operation successfully admitted.
+
+The PDF API additionally distinguishes missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests.
 
 ## 12. Redis and Asynchronous Work
 
 Redis is part of the infrastructure stack and supports coordination and worker-related workflows.
 
-The existing file-processing foundation includes durable worker claim, lease, retry, and fencing mechanisms.
+The file-registration workflow is backed by persistent registration operations in PostgreSQL. Its correctness does not depend solely on an in-memory task or an HTTP request remaining alive.
 
-However, the current PDF endpoint does not enqueue a PDF extraction job. It invokes the processing orchestrator directly.
+### 12.1 Registration Worker Process
 
-Future asynchronous processing should reuse the established worker foundation rather than introducing a separate, inconsistent job lifecycle.
+The registration worker is launched independently:
+
+```powershell
+uv run python -m backend.app.workers.registration
+```
+
+The API process is started separately:
+
+```powershell
+uv run uvicorn backend.app.main:app --reload
+```
+
+The worker:
+
+- Creates a unique worker identifier.
+- Continuously polls for eligible registration operations.
+- Processes one claimed operation per iteration.
+- Waits between iterations when no work is available.
+- Handles SIGINT and SIGTERM shutdown signals.
+- Disposes its database engine when stopping.
+- Logs operation outcomes and iteration failures.
+
+The worker runner catches iteration-level exceptions and continues its polling loop.
+
+The application does not currently provide deployment-level worker supervision or automatic process restart guarantees. Those responsibilities belong to the deployment and operational environment.
+
+### 12.2 PDF Processing Execution
+
+PDF extraction currently executes synchronously through the API workflow.
+
+It does not enqueue a PDF extraction job into the registration worker.
+
+The existing durable worker foundation provides reusable architectural concepts for future asynchronous document processing, but PDF background execution remains a separate future capability.
 
 ## 13. Error Handling
 
-Errors are handled at the layer where they can be interpreted correctly.
+ForgeStruct distinguishes between expected domain failures and unexpected infrastructure or execution failures.
 
-Examples:
+API endpoints translate known application exceptions into HTTP responses.
 
-- Storage errors originate from the storage implementation.
-- PDF parsing errors originate from the extraction engine.
-- Missing or unavailable assets are reported by asset-level services.
-- Duplicate extraction attempts are rejected by persistence.
-- The API translates expected service exceptions into HTTP responses.
+Worker execution classifies processing failures and persists retry or terminal outcomes through dedicated failure-transition services.
 
-Unexpected exceptions should not be silently converted into successful responses.
+Unexpected iteration-level errors are logged by the worker runner so that the polling process can continue.
 
-## 14. Security and Reliability Considerations
+Sensitive internal exception details are not returned directly to API clients.
 
-Current architectural safeguards include:
+## 14. Security and Reliability Safeguards
 
-- Content-based file format detection.
-- Validation of asset availability before extraction.
-- Storage access through an abstraction.
-- Safe local object-copy behavior.
-- Temporary processing copies.
-- Atomic persistence of extraction metadata and page records.
-- Database foreign keys and uniqueness constraints.
-- Asset row locking during extraction persistence.
-- Cleanup of temporary processing resources.
+The current architecture includes several reliability and security-oriented boundaries:
 
-Further hardening remains necessary for production deployment, including authentication, authorization, quotas, retention policies, malware scanning, and resource limits.
+- Configurable upload size enforcement
+- Chunked upload staging
+- SHA-256 content verification
+- Idempotent registration admission
+- Durable registration operations
+- Worker leases and renewal
+- Fenced completion and failure transitions
+- Verification of permanent storage content
+- File asset availability checks before extraction
+- Temporary processing copies
+- Database foreign-key and uniqueness constraints
+- Row locking during extraction persistence
+- Cleanup of temporary processing resources
+- Best-effort cleanup of unused staged uploads
+- API responses that avoid exposing internal file storage keys
 
-## 15. Current Limitations
+Authentication, authorization, quotas, retention policies, malware scanning, and additional operational controls remain areas for future development.
 
-The architecture does not yet provide:
+## 15. Current Architectural Limitations
 
-- OCR for scanned PDFs.
-- Image or table extraction.
-- PDF extraction versioning.
-- Automatic reprocessing.
-- Background PDF extraction jobs.
-- Multiple production storage providers.
-- AI enrichment or embeddings.
-- Semantic search or retrieval.
-- Production authentication and authorization.
+The current implementation does not yet provide:
 
-These capabilities belong to future milestones and should not be treated as existing functionality.
+- OCR for scanned documents
+- Image and table extraction
+- PDF extraction versioning
+- Reprocessing and extraction history
+- Background PDF extraction jobs
+- Multiple production storage providers
+- Automated staging retention and cleanup policies
+- Storage/database reconciliation tooling
+- Deployment-managed worker supervision and restart policies
+- Operational repair tooling for abandoned or inconsistent operations
+- Authentication and authorization
+- AI embeddings and semantic search
+- Full document intelligence workflows
 
-## 16. Architectural Evolution
+These are known limitations rather than implicit capabilities.
 
-Future development should preserve the modular boundaries established here.
+## 16. Planned Architectural Evolution
 
-Planned areas include:
+Future development may introduce:
 
-1. Additional document extraction engines.
-2. Transformation pipelines.
-3. Asynchronous processing through durable workers.
-4. AI enrichment and structured analysis.
-5. Search and retrieval.
-6. Stronger security and production operations.
+- Additional file format processors
+- Reusable asynchronous processing workflows
+- Background PDF and document processing
+- Extraction versioning and reprocessing
+- Additional permanent storage providers
+- Storage/database reconciliation
+- Automated staging cleanup
+- Worker supervision and operational recovery
+- Authentication and authorization
+- AI enrichment and embedding pipelines
+- Search and retrieval capabilities
 
-New capabilities should extend existing abstractions where appropriate instead of duplicating file lifecycle, storage, and processing logic.
+New capabilities should reuse existing abstractions where appropriate without weakening established lifecycle, persistence, and transaction boundaries.
 
 ## 17. Architecture Decision Rule
 
-Prefer the simplest design that preserves:
+New features should preserve the separation between file acquisition, durable registration, permanent storage, processing, persistence, and API delivery.
 
-- Correctness.
-- Clear ownership of responsibilities.
-- Data integrity.
-- Safe resource handling.
-- Testability.
-- A practical path to future extension.
+Before introducing a new module or abstraction, determine whether it:
 
-Do not introduce distributed services, abstractions, or infrastructure solely for hypothetical scale.
+1. Has a distinct responsibility.
+2. Owns a clear lifecycle or transaction boundary.
+3. Reduces coupling between existing modules.
+4. Can be tested independently.
+5. Solves a real requirement in the current roadmap.
 
-ForgeStruct should evolve from working, verified capabilities.
+ForgeStruct should evolve through explicit architectural boundaries rather than unnecessary abstraction or premature distribution into microservices.

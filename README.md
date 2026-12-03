@@ -1,4 +1,3 @@
-
 # ForgeStruct
 
 **Universal File Intelligence & Transformation Platform**
@@ -15,17 +14,19 @@ ForgeStruct aims to provide a unified foundation for file intelligence across do
 
 ## Current Capabilities
 
-The following capabilities have implementation foundations in the current codebase.
+The following capabilities are implemented in the current codebase.
 
 ### File Management
 
-- File acquisition and staging.
-- Durable file registration.
-- Content integrity verification.
+- Multipart file upload through the API.
+- Durable file staging.
+- File registration with idempotency support.
+- Content integrity verification using SHA-256.
+- Durable registration operations with worker claims, leases, retries, and fencing.
 - File asset lifecycle management.
 - Local filesystem storage backend.
 - Storage abstraction designed for additional backends.
-- Durable registration operations with worker claims, leases, retries, and fencing.
+- File registration status and asset retrieval endpoints.
 
 ### File Intelligence
 
@@ -42,8 +43,8 @@ The following capabilities have implementation foundations in the current codeba
 - Normalized extraction result contracts.
 - Persistent extraction records in PostgreSQL.
 - Persistent per-page extraction content.
-- API endpoint for processing registered PDF assets.
-- Integration testing of the extraction and persistence workflow.
+- API endpoints for processing and retrieving registered PDF assets.
+- Integration coverage for the complete upload-to-extraction lifecycle.
 
 PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
 
@@ -68,7 +69,7 @@ PDF processing currently targets text-based extraction. OCR, scanned-document re
 
 ## Architecture
 
-ForgeStruct initially follows a modular monolith architecture.
+ForgeStruct follows a modular monolith architecture.
 
 The backend separates responsibilities into:
 
@@ -76,6 +77,8 @@ The backend separates responsibilities into:
 - **Service layer:** Application workflows and business operations.
 - **Domain models:** Durable entities and lifecycle state.
 - **Storage layer:** Storage backend protocols and implementations.
+- **Staging layer:** Durable temporary file acquisition and validation.
+- **Worker layer:** Background registration processing.
 - **Database layer:** SQLAlchemy models, sessions, and Alembic migrations.
 - **Processing layer:** Format detection and format-specific extraction.
 
@@ -88,25 +91,69 @@ The architecture prioritizes:
 - Durable state in PostgreSQL.
 - Storage backend independence.
 - Testable application services.
+- Recoverable background operations.
+
+## File Management API
+
+### Upload a file
+
+```http
+POST /projects/{project_id}/files
+```
+
+Accepts a multipart upload using the `upload` field.
+
+The endpoint also supports:
+
+- `Idempotency-Key` header.
+- Optional `ingestion_batch_id`.
+- Configured maximum upload size.
+- Durable staging before registration admission.
+
+Registration admission creates a durable operation. A separate registration worker processes eligible operations and publishes files to permanent storage.
+
+### Retrieve registration status
+
+```http
+GET /projects/{project_id}/file-registrations/{operation_id}
+```
+
+Returns the registration operation's current status and relevant metadata.
+
+### Retrieve a registered file
+
+```http
+GET /files/{file_asset_id}
+```
+
+Returns public file asset metadata without exposing internal storage keys or backend details.
 
 ## PDF Processing API
 
-The initial PDF processing endpoint is:
+### Create an extraction
 
 ```http
 POST /files/{file_asset_id}/pdf-extraction
 ```
 
-The endpoint processes an existing registered file asset and returns its persisted extraction result.
+Processes an existing registered file asset and persists its extraction result.
 
 The asset must be in the `AVAILABLE` state.
+
+### Retrieve an extraction
+
+```http
+GET /files/{file_asset_id}/pdf-extraction
+```
+
+Returns persisted extraction metadata and per-page text.
 
 Relevant response outcomes include:
 
 | Status | Meaning |
 |---|---|
 | 201 | Extraction created successfully |
-| 404 | File asset not found |
+| 404 | File asset or extraction not found |
 | 409 | Asset unavailable or extraction already exists |
 | 415 | Unsupported document format |
 | 422 | Invalid, encrypted, or unprocessable PDF |
@@ -138,13 +185,23 @@ Apply database migrations:
 uv run alembic upgrade head
 ```
 
-### Run the application
+### Run the API
 
 ```powershell
 uv run uvicorn backend.app.main:app --reload
 ```
 
-The API documentation is available at:
+### Run the registration worker
+
+In a separate terminal:
+
+```powershell
+uv run python -m backend.app.workers.registration
+```
+
+The API and registration worker run as separate processes.
+
+API documentation is available at:
 
 ```text
 http://127.0.0.1:8000/docs
@@ -178,33 +235,42 @@ uv run alembic check
 
 ## Project Status
 
-**Current implementation:** Sprint 6 — PDF Intelligence vertical slice.
+**Current implementation:** Sprint 7 — Complete PDF upload, registration, and extraction lifecycle.
 
 ### Completed engineering work
 
 - Backend and database foundation.
-- File acquisition, staging, and registration foundations.
+- File acquisition and durable staging.
+- Idempotent registration admission.
 - Durable registration lifecycle and worker infrastructure.
+- Permanent storage publication and recovery handling.
+- File asset retrieval API.
 - Content-based format detection.
 - PDF extraction engine.
 - Storage-backed PDF asset processing.
 - Persistent PDF extraction records and page content.
-- PDF processing API.
-- Unit and integration coverage for the PDF workflow.
+- PDF extraction creation and retrieval APIs.
+- End-to-end PDF lifecycle integration coverage.
 
 ### Current verification
 
-The latest full regression run reported:
+Latest full regression run:
 
-- 339 passed.
+- 350 passed.
 - 16 skipped.
 - 0 failed.
 
 The skipped tests are associated with symbolic-link operations unavailable in the Windows test environment.
 
-Ruff and mypy also passed during the latest full verification.
+Additional verification:
 
-Sprint 6 remains in closeout until documentation, repository verification, and its commit/push are complete.
+- Ruff checks passed.
+- mypy checks passed.
+- Alembic current revision: `49972ecf9ff8 (head)`.
+- Alembic schema consistency check passed.
+- Focused registration and PDF integration tests: 5 passed.
+
+These results describe the latest observed verification run; rerun checks after subsequent changes.
 
 ## Roadmap
 

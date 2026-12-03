@@ -3,9 +3,12 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
+from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import selectinload
 
 from backend.app.db.session import get_db_session
+from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
     FileAssetNotFoundError,
@@ -88,5 +91,30 @@ async def extract_file_asset_pdf_endpoint(
             status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
             detail="PDF extraction failed.",
         ) from None
+
+    return PdfExtractionResponse.model_validate(extraction)
+
+
+@router.get(
+    "/{file_asset_id}/pdf-extraction",
+    response_model=PdfExtractionResponse,
+    status_code=status.HTTP_200_OK,
+)
+async def get_file_asset_pdf_extraction_endpoint(
+    file_asset_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> PdfExtractionResponse:
+    """Retrieve previously persisted PDF extraction results."""
+
+    extraction = await session.scalar(
+        select(PdfExtraction)
+        .where(PdfExtraction.file_asset_id == file_asset_id)
+        .options(selectinload(PdfExtraction.pages))
+    )
+    if extraction is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="PDF extraction not found for this file asset.",
+        )
 
     return PdfExtractionResponse.model_validate(extraction)

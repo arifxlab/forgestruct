@@ -1,7 +1,6 @@
-
 # ForgeStruct — Product Roadmap
 
-**Document Version:** 0.4
+**Document Version:** 0.5
 **Project:** ForgeStruct
 **Last Updated:** 2026-12-03
 
@@ -55,7 +54,7 @@ ForgeStruct is organized into twelve product milestones.
 | M1 | Backend Foundation | Completed |
 | M2 | File Management Foundation | In Progress |
 | M3 | File Intelligence and Format Detection | Implemented; closeout pending |
-| M4 | PDF Intelligence | Implemented; closeout pending |
+| M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
 | M5 | Document Processing and Extraction | Planned |
 | M6 | Transformation Engine | Planned |
 | M7 | Asynchronous Processing Infrastructure | Planned |
@@ -131,19 +130,23 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 #### File Acquisition and Registration
 
 - File staging workflows.
+- Multipart file upload API.
 - Durable registration operations.
 - File asset persistence.
-- File integrity verification.
+- File integrity verification using SHA-256.
 - Registration state management.
 - Idempotency support.
 - Worker claim and lease lifecycle.
 - Fenced worker mutations.
 - Retry and recovery foundations.
 - Atomic registration completion.
+- Registration status API.
+- File asset retrieval API.
+- Separate registration worker process.
 
 ### Remaining
 
-- Continuous worker scheduling.
+- Deployment-managed worker supervision and restart policies.
 - Automated staging cleanup.
 - Abandoned upload cleanup.
 - Automated storage/database reconciliation.
@@ -151,6 +154,8 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 - Operational repair tooling.
 - Complete authenticated file-management API.
 - Additional storage backend implementations.
+
+The registration worker currently runs as a separate process and continuously polls for eligible operations. Deployment supervision, operational automation, and broader recovery tooling remain future work.
 
 The completed registration lifecycle does not imply that all operational automation and recovery tooling is finished.
 
@@ -180,7 +185,7 @@ Format recognition does not imply that every recognized format has a complete ex
 
 ## 9. M4 — PDF Intelligence
 
-**Status: Implemented; Sprint 6 closeout pending**
+**Status: Implemented; Sprint 7 closeout pending**
 
 ### Objectives
 
@@ -217,7 +222,9 @@ Deliver the first complete format-specific intelligence capability.
 #### API
 
 - `POST /files/{file_asset_id}/pdf-extraction`
+- `GET /files/{file_asset_id}/pdf-extraction`
 - Structured extraction response.
+- Persisted extraction retrieval, including per-page text.
 - Explicit HTTP error mapping.
 - Duplicate extraction conflict handling.
 
@@ -228,7 +235,8 @@ Deliver the first complete format-specific intelligence capability.
 - Asset orchestration tests.
 - Persistence tests.
 - API tests.
-- End-to-end integration test for PDF extraction and persistence.
+- Integration coverage for PDF extraction and persistence.
+- Integration coverage for the upload-to-registration-to-extraction lifecycle.
 
 ### Current limitations
 
@@ -298,7 +306,7 @@ Expand the existing durable worker foundation into a reusable processing executi
 
 - Background document processing.
 - Processing job lifecycle.
-- Worker scheduling and execution.
+- Reusable worker scheduling and execution.
 - Retry policies.
 - Lease and recovery mechanisms.
 - Processing status and diagnostics.
@@ -389,23 +397,31 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**Sprint 6 — PDF Intelligence vertical slice.**
+**Sprint 7 — PDF upload, registration, and extraction lifecycle.**
 
-The PDF extraction workflow is implemented and verified through unit, API, and integration tests.
+Sprint 7 completes the implementation of the upload-to-registration-to-PDF-extraction workflow, including durable registration operations, a separate registration worker, file asset retrieval, and persisted PDF extraction retrieval.
 
-Latest full regression verification:
+**Implementation is complete; Sprint 7 closeout remains pending documentation review, final repository verification, and commit/push.**
+
+### Latest full regression verification
 
 | Check | Result |
 |---|---|
 | Ruff | Passed |
 | mypy | Passed |
-| Pytest | 339 passed |
+| Pytest | 350 passed |
 | Skipped tests | 16 |
 | Failed tests | 0 |
 
 The skipped tests are related to symbolic-link operations unavailable in the Windows test environment.
 
-Sprint 6 remains open until documentation, final repository verification, and commit/push are complete.
+### Additional verification
+
+- Focused registration and PDF lifecycle integration tests: 5 passed.
+- Alembic current revision: `49972ecf9ff8` (head).
+- Alembic schema consistency check: Passed.
+
+These results describe the latest observed verification run. Checks should be rerun after subsequent code changes.
 
 ## 18. Delivery Strategy
 

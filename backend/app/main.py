@@ -1,5 +1,7 @@
 from fastapi import FastAPI
 
+import backend.app.models.workspace  # noqa: F401
+from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.core.exceptions import register_exception_handlers
@@ -21,6 +23,8 @@ app.include_router(
     health_router,
     prefix="/health",
 )
+
+app.include_router(file_registration_router)
 
 app.include_router(
     pdf_extraction_router,

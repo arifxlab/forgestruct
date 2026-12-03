@@ -1,8 +1,8 @@
 
 # ForgeStruct Testing Strategy
 
-**Version:** 0.4
-**Last Updated:** 2026-12-03
+**Version:** 0.5
+**Last Updated:** 2026-12-04
 **Status:** Active Development
 
 ## 1. Purpose
@@ -15,6 +15,8 @@ The testing strategy prioritizes:
 - Database integrity.
 - File lifecycle correctness.
 - Storage safety.
+- Registration reliability.
+- Worker coordination and recovery.
 - Extraction reliability.
 - API contract correctness.
 - Regression prevention.
@@ -33,6 +35,8 @@ Tests should verify observable behavior rather than implementation details where
 | mypy | Static type checking |
 | Alembic | Database migration verification |
 | pypdf | PDF fixture creation and extraction |
+| PostgreSQL | Relational persistence testing |
+| Redis | Coordination infrastructure |
 
 ## 3. Test Organization
 
@@ -44,8 +48,24 @@ tests/
 │   ├── api/
 │   ├── services/
 │   ├── storage/
-│   └── ...
+│   ├── test_file_asset_api.py
+│   ├── test_file_registration.py
+│   ├── test_file_registration_api.py
+│   ├── test_file_registration_claim.py
+│   ├── test_file_registration_completion.py
+│   ├── test_file_registration_failure.py
+│   ├── test_file_registration_lease.py
+│   ├── test_file_registration_status_api.py
+│   └── test_pdf_extraction_api.py
 ├── integration/
+│   ├── test_file_registration_admission_integration.py
+│   ├── test_file_registration_claim_integration.py
+│   ├── test_file_registration_completion_integration.py
+│   ├── test_file_registration_failure_integration.py
+│   ├── test_file_registration_integration.py
+│   ├── test_file_registration_lease_integration.py
+│   ├── test_file_registration_worker_integration.py
+│   ├── test_pdf_lifecycle_api_integration.py
 │   └── test_pdf_processing_integration.py
 └── ...
 ```
@@ -59,6 +79,10 @@ Unit tests verify individual components in isolation.
 Examples:
 
 - File format detection.
+- Upload validation and API response mapping.
+- Registration admission behavior.
+- Idempotency handling.
+- Registration status and asset retrieval.
 - PDF extraction validation.
 - Storage operations.
 - Asset availability checks.
@@ -73,9 +97,13 @@ Integration tests verify interactions between multiple real application componen
 
 Examples:
 
-- File registration with storage.
+- File registration with staging and permanent storage.
+- Registration worker operation claiming and completion.
+- Storage verification and registration state transitions.
+- Registration failure and retry behavior.
 - Storage retrieval and PDF extraction.
 - PDF extraction and database persistence.
+- Upload-to-registration-to-extraction lifecycle.
 - Database relationship behavior.
 
 Integration tests should exercise meaningful workflows rather than merely repeat unit-test assertions.
@@ -126,8 +154,6 @@ Run:
 uv run ruff check backend tests
 ```
 
-Ruff verifies configured linting rules.
-
 Expected result:
 
 ```text
@@ -142,13 +168,13 @@ Run:
 uv run mypy backend
 ```
 
-mypy verifies static typing across the backend source.
-
 Expected result:
 
 ```text
-Success: no issues found
+Success: no issues found in 60 source files
 ```
+
+The source-file count reflects the current verification baseline and may change as the application grows.
 
 ### Git Diff Validation
 
@@ -188,6 +214,12 @@ Expected clean result:
 No new upgrade operations detected.
 ```
 
+The current verified migration revision is:
+
+```text
+49972ecf9ff8
+```
+
 Migration verification should be performed whenever persistent models or database constraints change.
 
 ## 7. Storage Testing
@@ -205,12 +237,150 @@ Important cases include:
 - Temporary file cleanup.
 - Destination validation.
 - Symlink handling where supported.
+- Staged content publication.
+- Permanent object verification.
+- Content size verification.
+- SHA-256 verification.
 
 Storage operations should preserve the integrity of existing stored objects.
 
 Windows-specific test limitations should be distinguished from application failures. For example, symbolic-link tests may be skipped when the operating system or test environment cannot create symbolic links.
 
-## 8. PDF Extraction Testing
+## 8. File Registration API Testing
+
+The registration API accepts multipart uploads and admits durable registration operations.
+
+Current endpoint:
+
+```http
+POST /projects/{project_id}/files
+```
+
+Tests cover:
+
+- Successful multipart upload.
+- Streaming upload behavior.
+- Upload size limits.
+- Missing projects.
+- Missing ingestion batches.
+- Non-writable or archived project states.
+- Invalid metadata.
+- Invalid idempotency keys.
+- Idempotency replay.
+- Idempotency conflicts.
+- Staging failures.
+- Cleanup of unused staged objects.
+- Durable registration admission.
+- Correct HTTP status and response serialization.
+
+The successful admission response is:
+
+```http
+HTTP/1.1 202 Accepted
+```
+
+This response confirms that the registration operation was accepted. It does not mean permanent storage publication or file availability has already completed.
+
+## 9. Registration Status and Asset API Testing
+
+The registration status endpoint is:
+
+```http
+GET /projects/{project_id}/file-registrations/{operation_id}
+```
+
+The file asset retrieval endpoint is:
+
+```http
+GET /files/{file_asset_id}
+```
+
+Tests verify:
+
+- Existing registration operation retrieval.
+- Missing operation handling.
+- Project and operation association.
+- Existing file asset retrieval.
+- Missing asset handling.
+- Response serialization.
+- Public asset metadata.
+- Appropriate handling of internal storage details.
+
+The asset API must not expose internal storage keys.
+
+## 10. Registration Worker Testing
+
+The registration worker performs durable registration independently of the HTTP upload request.
+
+The worker integration tests verify important parts of the registration lifecycle.
+
+### 10.1 Operation Claiming
+
+Verify:
+
+- Eligible registration operation claiming.
+- Worker ownership.
+- Lease assignment.
+- Prevention of conflicting active ownership.
+
+### 10.2 Lease Management
+
+Verify:
+
+- Lease renewal.
+- Lease expiration handling.
+- Lost lease behavior.
+- Fencing against stale worker completion.
+
+### 10.3 Staging Verification
+
+Verify:
+
+- Existing staged object handling.
+- Missing staged object handling.
+- Staged metadata verification.
+- Size and checksum consistency.
+
+### 10.4 Permanent Storage Publication
+
+Verify:
+
+- Successful publication.
+- Existing matching permanent object recovery.
+- Storage destination conflicts.
+- Permanent object verification.
+- Storage key consistency.
+- Size verification.
+- SHA-256 verification.
+
+### 10.5 Completion and Failure Handling
+
+Verify:
+
+- Successful registration completion.
+- File asset availability transition.
+- Classified registration failures.
+- Retryable failure handling.
+- Integrity-related failure handling.
+- Retry scheduling and backoff.
+- Lost lease and fencing behavior.
+
+### 10.6 Worker Runtime
+
+The worker runner is a separate process.
+
+Its runtime behavior includes:
+
+- Unique worker identity.
+- Configured polling interval.
+- Shutdown signal handling.
+- Iteration-level exception logging.
+- Continued polling after iteration-level failures.
+- Database engine disposal during shutdown.
+
+Deployment-level process supervision and automatic restart policies are not currently provided by the application itself.
+
+## 11. PDF Extraction Testing
 
 PDF extraction tests cover both valid documents and failure conditions.
 
@@ -240,7 +410,7 @@ Verify appropriate errors for:
 
 Verify that the asynchronous extraction interface returns the same normalized result as the underlying extraction engine.
 
-## 9. PDF Asset Extraction Testing
+## 12. PDF Asset Extraction Testing
 
 Asset extraction tests verify the integration between database assets, storage, and PDF parsing.
 
@@ -258,7 +428,7 @@ Important scenarios:
 
 The service should not persist extraction records. Persistence belongs to the dedicated persistence service.
 
-## 10. PDF Persistence Testing
+## 13. PDF Persistence Testing
 
 Persistence tests verify database behavior and transactional integrity.
 
@@ -278,11 +448,9 @@ Important scenarios:
 
 The asset row lock and unique extraction constraint should protect against competing attempts to persist extraction results for the same asset.
 
-## 11. PDF API Testing
+## 14. PDF API Testing
 
-The PDF API tests use FastAPI's `TestClient` and controlled service dependencies.
-
-The endpoint is:
+The PDF API endpoint is:
 
 ```http
 POST /files/{file_asset_id}/pdf-extraction
@@ -305,17 +473,17 @@ Tests also verify response serialization, including extraction metadata and page
 
 Service behavior should be tested independently from HTTP response mapping.
 
-## 12. PDF Integration Workflow
+## 15. PDF Integration Workflow
 
 The PDF integration test exercises the actual processing workflow.
 
 It verifies the following sequence:
 
 ```text
-Generate PDF Fixture
+Create PDF Fixture
        |
        v
-Stage and Register File
+Register File
        |
        v
 Create FileAsset
@@ -350,14 +518,74 @@ It verifies that:
 - Page records are persisted.
 - The original stored PDF remains available.
 
-This test provides end-to-end coverage of the current PDF vertical slice without requiring an external document or AI provider.
+## 16. Full File Lifecycle Integration Testing
 
-## 13. Running Focused Tests
+The lifecycle integration test covers the relationship between upload, registration, and PDF extraction.
 
-Run storage tests:
+The expected workflow is:
+
+```text
+HTTP Multipart Upload
+         |
+         v
+Durable Staging
+         |
+         v
+Registration Admission
+         |
+         v
+HTTP 202 Accepted
+         |
+         v
+Registration Worker
+         |
+         v
+Permanent Storage Publication
+         |
+         v
+Registration Completion
+         |
+         v
+AVAILABLE FileAsset
+         |
+         v
+PDF Extraction Request
+         |
+         v
+Extraction Persistence
+         |
+         v
+Verify Final Result
+```
+
+This workflow verifies that the file-registration lifecycle and PDF extraction lifecycle work together without treating them as a single operation.
+
+The integration coverage uses generated test data and local infrastructure rather than requiring an external document or AI provider.
+
+## 17. Running Focused Tests
+
+Run file registration API tests:
 
 ```powershell
-uv run pytest -v tests/unit/storage
+uv run pytest -v tests/unit/test_file_registration_api.py
+```
+
+Run registration status API tests:
+
+```powershell
+uv run pytest -v tests/unit/test_file_registration_status_api.py
+```
+
+Run file asset API tests:
+
+```powershell
+uv run pytest -v tests/unit/test_file_asset_api.py
+```
+
+Run registration worker integration tests:
+
+```powershell
+uv run pytest -v tests/integration/test_file_registration_worker_integration.py
 ```
 
 Run PDF extraction API tests:
@@ -366,16 +594,16 @@ Run PDF extraction API tests:
 uv run pytest -v tests/unit/test_pdf_extraction_api.py
 ```
 
-Run PDF asset extraction tests:
-
-```powershell
-uv run pytest -v tests/unit/services/test_pdf_asset_extraction.py
-```
-
 Run PDF integration tests:
 
 ```powershell
 uv run pytest -v tests/integration/test_pdf_processing_integration.py
+```
+
+Run the complete file lifecycle integration test:
+
+```powershell
+uv run pytest -v tests/integration/test_pdf_lifecycle_api_integration.py
 ```
 
 Run the complete suite:
@@ -386,27 +614,45 @@ uv run pytest -v
 
 Focused tests are useful during development. The full suite remains the regression gate before a sprint is considered complete.
 
-## 14. Current Verification Baseline
+## 18. Current Verification Baseline
 
-**Sprint 6 regression baseline:**
+**Sprint 7 verification baseline:**
 
 | Check | Result |
 |---|---|
 | Ruff | Passed |
 | mypy | Passed |
-| pytest | 339 passed |
+| pytest passed | 350 |
 | pytest skipped | 16 |
 | pytest failed | 0 |
+| Focused registration/PDF integration tests | 5 passed |
 | Alembic current | `49972ecf9ff8` |
 | Alembic migration check | No new upgrade operations detected |
 
+The full regression suite completed with:
+
+```text
+350 passed, 16 skipped, 0 failed
+```
+
+The focused integration suite completed with:
+
+```text
+5 passed
+```
+
 The 16 skipped tests are associated with symbolic-link creation limitations in the Windows test environment.
 
-The full regression suite passed before the final API status-constant cleanup. The focused PDF API suite was rerun after that cleanup and passed all 8 tests.
+Static checks completed successfully:
 
-This baseline records the observed verification results; it does not replace rerunning relevant checks after future code changes.
+```text
+Ruff: All checks passed
+mypy: Success: no issues found in 60 source files
+```
 
-## 15. Test Quality Guidelines
+These results record the observed Sprint 7 verification. They do not replace rerunning relevant checks after future code changes.
+
+## 19. Test Quality Guidelines
 
 New tests should:
 
@@ -423,7 +669,7 @@ New tests should:
 
 Tests should not be added merely to increase test count. Each test should protect a real behavior or prevent a meaningful regression.
 
-## 16. Sprint Completion Gate
+## 20. Sprint Completion Gate
 
 Before completing a sprint:
 
@@ -439,14 +685,17 @@ Before completing a sprint:
 
 A sprint is complete when its delivered functionality works, is verified, and is documented.
 
-## 17. Future Testing Coverage
+## 21. Future Testing Coverage
 
 Future milestones should add tests for:
 
 - Additional document formats.
 - Transformation pipelines.
-- Background processing and worker recovery.
-- Retry and lease expiration behavior.
+- More extensive worker crash and recovery scenarios.
+- Multi-worker contention and concurrency.
+- Retry and lease expiration edge cases.
+- Automated staging cleanup.
+- Storage/database reconciliation.
 - AI provider failures.
 - Embedding generation.
 - Retrieval correctness.
