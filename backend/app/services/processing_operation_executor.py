@@ -1,0 +1,243 @@
+"""Execution of a claimed PDF processing operation."""
+
+import asyncio
+from contextlib import suppress
+from dataclasses import dataclass
+from enum import StrEnum
+from uuid import UUID
+
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.core.config import Settings
+from backend.app.models.enums import ProcessingOperationType
+from backend.app.services.pdf_asset_extraction import (
+    FileAssetNotAvailableError,
+    FileAssetNotFoundError,
+    extract_file_asset_pdf,
+)
+from backend.app.services.pdf_extraction import (
+    EncryptedPdfError,
+    InvalidPdfError,
+    PdfExtractionError,
+    PdfExtractionResult,
+    UnsupportedDocumentFormatError,
+)
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_completion import (
+    ProcessingCompletionAlreadyExistsError,
+    ProcessingCompletionAssetNotAvailableError,
+    ProcessingCompletionAssetNotFoundError,
+    ProcessingCompletionLeaseLostError,
+    complete_processing_operation,
+)
+from backend.app.services.processing_operation_failure import (
+    ProcessingFailureDisposition,
+    ProcessingFailureLeaseLostError,
+    ProcessingFailureResult,
+    transition_processing_failure,
+)
+from backend.app.services.processing_operation_lease import renew_processing_lease
+
+
+class ProcessingExecutionOutcome(StrEnum):
+    COMPLETED = "completed"
+    RETRY_WAIT = "retry_wait"
+    FAILED = "failed"
+    NEEDS_ATTENTION = "needs_attention"
+    LEASE_LOST = "lease_lost"
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessingExecutionResult:
+    operation_id: UUID
+    outcome: ProcessingExecutionOutcome
+
+
+def _classify_failure(
+    error: Exception,
+) -> tuple[ProcessingFailureDisposition, str, str]:
+    if isinstance(error, EncryptedPdfError):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_ENCRYPTED",
+            "The PDF is encrypted and cannot be extracted.",
+        )
+
+    if isinstance(error, UnsupportedDocumentFormatError):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_UNSUPPORTED_FORMAT",
+            "The file is not a supported PDF document.",
+        )
+
+    if isinstance(error, (InvalidPdfError, PdfExtractionError)):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_INVALID",
+            "The PDF could not be parsed as a valid document.",
+        )
+
+    if isinstance(
+        error,
+        (
+            FileAssetNotFoundError,
+            FileAssetNotAvailableError,
+            ProcessingCompletionAlreadyExistsError,
+            ProcessingCompletionAssetNotAvailableError,
+            ProcessingCompletionAssetNotFoundError,
+        ),
+    ):
+        return (
+            ProcessingFailureDisposition.INTEGRITY,
+            "PDF_ASSET_INTEGRITY_ERROR",
+            "PDF extraction could not complete because the file asset is inconsistent.",
+        )
+
+    if isinstance(error, IntegrityError):
+        return (
+            ProcessingFailureDisposition.INTEGRITY,
+            "PDF_EXTRACTION_INTEGRITY_ERROR",
+            "PDF extraction could not be persisted because of an integrity conflict.",
+        )
+
+    return (
+        ProcessingFailureDisposition.RETRYABLE,
+        "PDF_EXTRACTION_FAILED",
+        "PDF extraction processing failed.",
+    )
+
+
+def _failure_outcome(failure: ProcessingFailureResult) -> ProcessingExecutionOutcome:
+    return ProcessingExecutionOutcome(failure.status.value)
+
+
+class ProcessingOperationExecutor:
+    """Execute a claimed PDF operation while keeping its lease alive."""
+
+    def __init__(
+        self,
+        session_factory: async_sessionmaker[AsyncSession],
+        settings: Settings,
+    ) -> None:
+        self._session_factory = session_factory
+        self._settings = settings
+
+    async def process_claim(self, claim: ProcessingClaim) -> ProcessingExecutionResult:
+        """Extract and persist one claimed operation using fenced services."""
+
+        if claim.operation_type != ProcessingOperationType.PDF_EXTRACTION.value:
+            raise ValueError("The processing executor only supports PDF extraction operations.")
+
+        lease_lost = asyncio.Event()
+        extraction_task = asyncio.create_task(self._extract(claim))
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (extraction_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+
+            if renewal_task in done:
+                lease_lost.set()
+                extraction_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await extraction_task
+                with suppress(asyncio.CancelledError, Exception):
+                    await renewal_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                extraction_result = await extraction_task
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                async with self._session_factory() as session:
+                    await complete_processing_operation(session, claim, extraction_result)
+            except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (extraction_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+
+            with suppress(asyncio.CancelledError, Exception):
+                await extraction_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _extract(self, claim: ProcessingClaim) -> PdfExtractionResult:
+        async with self._session_factory() as session:
+            return await extract_file_asset_pdf(
+                session,
+                claim.file_asset_id,
+                self._settings,
+            )
+
+    async def _renew_lease_until_stopped(
+        self,
+        claim: ProcessingClaim,
+        lease_lost: asyncio.Event,
+    ) -> None:
+        try:
+            while not lease_lost.is_set():
+                await asyncio.sleep(self._settings.processing_worker_lease_renewal_seconds)
+
+                if lease_lost.is_set():
+                    return
+
+                async with self._session_factory() as session:
+                    await renew_processing_lease(
+                        session,
+                        claim,
+                        lease_seconds=self._settings.processing_worker_lease_seconds,
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            lease_lost.set()
+
+    async def _transition_failure(
+        self,
+        claim: ProcessingClaim,
+        error: Exception,
+        lease_lost: asyncio.Event,
+    ) -> ProcessingExecutionResult:
+        if lease_lost.is_set():
+            return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+        disposition, error_code, error_message = _classify_failure(error)
+        try:
+            async with self._session_factory() as session:
+                failure = await transition_processing_failure(
+                    session,
+                    claim,
+                    disposition=disposition,
+                    error_code=error_code,
+                    error_message=error_message,
+                    settings=self._settings,
+                )
+        except ProcessingFailureLeaseLostError:
+            return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+        return self._result(claim, _failure_outcome(failure))
+
+    @staticmethod
+    def _result(
+        claim: ProcessingClaim,
+        outcome: ProcessingExecutionOutcome,
+    ) -> ProcessingExecutionResult:
+        return ProcessingExecutionResult(operation_id=claim.operation_id, outcome=outcome)

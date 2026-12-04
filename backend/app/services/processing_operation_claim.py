@@ -1,0 +1,132 @@
+"""Database-backed claiming of durable processing operations."""
+
+from datetime import datetime, timedelta
+
+from sqlalchemy import func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.config import Settings, get_settings
+from backend.app.models.enums import ProcessingOperationStatus
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.services.processing_claim import ProcessingClaim
+
+
+class ProcessingClaimConfigurationError(ValueError):
+    """Raised when processing claim configuration is invalid."""
+
+
+class ProcessingClaimTransactionError(RuntimeError):
+    """Raised when the claim service does not own the transaction."""
+
+
+def _validate_claim_input(
+    *,
+    worker_id: str,
+    lease_seconds: int,
+    max_attempts: int,
+) -> str:
+    if not isinstance(worker_id, str) or not worker_id.strip():
+        raise ProcessingClaimConfigurationError("Worker ID must be a non-empty string.")
+
+    normalized_worker_id = worker_id.strip()
+
+    if len(normalized_worker_id) > 150:
+        raise ProcessingClaimConfigurationError("Worker ID must not exceed 150 characters.")
+
+    if not isinstance(lease_seconds, int) or isinstance(lease_seconds, bool):
+        raise ProcessingClaimConfigurationError("Lease duration must be an integer.")
+
+    if lease_seconds <= 0:
+        raise ProcessingClaimConfigurationError("Lease duration must be greater than zero.")
+
+    if not isinstance(max_attempts, int) or isinstance(max_attempts, bool):
+        raise ProcessingClaimConfigurationError("Maximum attempts must be an integer.")
+
+    if max_attempts <= 0:
+        raise ProcessingClaimConfigurationError("Maximum attempts must be greater than zero.")
+
+    return normalized_worker_id
+
+
+async def claim_next_processing_operation(
+    session: AsyncSession,
+    *,
+    worker_id: str,
+    lease_seconds: int,
+    settings: Settings | None = None,
+) -> ProcessingClaim | None:
+    """Atomically claim one eligible processing operation."""
+
+    if session.in_transaction():
+        raise ProcessingClaimTransactionError(
+            "Processing claim service requires ownership of the session transaction."
+        )
+
+    effective_settings = settings or get_settings()
+    normalized_worker_id = _validate_claim_input(
+        worker_id=worker_id,
+        lease_seconds=lease_seconds,
+        max_attempts=effective_settings.processing_worker_max_attempts,
+    )
+
+    async with session.begin():
+        current_time = func.clock_timestamp()
+        eligibility = or_(
+            ProcessingOperation.status == ProcessingOperationStatus.PENDING,
+            (
+                (ProcessingOperation.status == ProcessingOperationStatus.RETRY_WAIT)
+                & (ProcessingOperation.next_attempt_at <= current_time)
+            ),
+            (
+                (ProcessingOperation.status == ProcessingOperationStatus.PROCESSING)
+                & (ProcessingOperation.lease_expires_at <= current_time)
+            ),
+        )
+
+        while True:
+            statement = (
+                select(ProcessingOperation)
+                .where(eligibility)
+                .order_by(
+                    ProcessingOperation.created_at,
+                    ProcessingOperation.id,
+                )
+                .limit(1)
+                .with_for_update(skip_locked=True)
+            )
+            operation = await session.scalar(statement)
+            if operation is None:
+                return None
+
+            if operation.attempt_count >= effective_settings.processing_worker_max_attempts:
+                operation.status = ProcessingOperationStatus.NEEDS_ATTENTION
+                operation.lease_owner = None
+                operation.lease_expires_at = None
+                operation.next_attempt_at = None
+                await session.flush()
+                continue
+
+            database_now: datetime | None = await session.scalar(select(func.clock_timestamp()))
+            if database_now is None:
+                raise RuntimeError(
+                    "Database clock returned no timestamp while claiming an operation."
+                )
+
+            lease_expires_at = database_now + timedelta(seconds=lease_seconds)
+            operation.status = ProcessingOperationStatus.PROCESSING
+            operation.attempt_count += 1
+            operation.lease_generation += 1
+            operation.lease_owner = normalized_worker_id
+            operation.lease_expires_at = lease_expires_at
+            operation.next_attempt_at = None
+            await session.flush()
+
+            return ProcessingClaim(
+                operation_id=operation.id,
+                file_asset_id=operation.file_asset_id,
+                operation_type=operation.operation_type.value,
+                attempt_count=operation.attempt_count,
+                lease_generation=operation.lease_generation,
+                lease_owner=normalized_worker_id,
+                lease_expires_at=lease_expires_at,
+            )

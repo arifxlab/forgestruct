@@ -40,7 +40,7 @@ class Settings(BaseSettings):
 
     # Background processing
     # Redis/Celery will accelerate scheduling but PostgreSQL remains the
-    # source of truth for durable file-registration operations.
+    # source of truth for durable background operations.
     registration_worker_lease_seconds: int = Field(default=120, gt=0)
     registration_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
     registration_worker_max_attempts: int = Field(default=8, gt=0)
@@ -49,6 +49,19 @@ class Settings(BaseSettings):
     registration_retry_backoff_multiplier: float = Field(default=2.0, ge=1.0)
     registration_retry_max_delay_seconds: int = Field(default=900, gt=0)
     registration_retry_jitter_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
+
+    processing_worker_lease_seconds: int = Field(default=120, gt=0)
+    processing_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
+    processing_worker_max_attempts: int = Field(default=8, gt=0)
+    processing_worker_poll_interval_seconds: int = Field(default=2, gt=0)
+    processing_retry_initial_delay_seconds: int = Field(default=5, gt=0)
+    processing_retry_backoff_multiplier: float = Field(
+        default=2.0,
+        ge=1.0,
+        allow_inf_nan=False,
+    )
+    processing_retry_max_delay_seconds: int = Field(default=900, gt=0)
+    processing_retry_jitter_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
 
     # Storage
     storage_backend: Literal["local", "s3"] = "local"
@@ -121,6 +134,7 @@ class Settings(BaseSettings):
                 raise ValueError("ANTHROPIC_API_KEY cannot be empty.")
 
         self.validate_registration_worker_configuration()
+        self.validate_processing_worker_configuration()
         self.validate_storage_boundaries()
 
         return self
@@ -141,6 +155,21 @@ class Settings(BaseSettings):
             raise ValueError(
                 "REGISTRATION_RETRY_MAX_DELAY_SECONDS must be greater than "
                 "or equal to REGISTRATION_RETRY_INITIAL_DELAY_SECONDS."
+            )
+
+    def validate_processing_worker_configuration(self) -> None:
+        """Ensure processing lease and retry settings are internally consistent."""
+
+        if self.processing_worker_lease_renewal_seconds >= self.processing_worker_lease_seconds:
+            raise ValueError(
+                "PROCESSING_WORKER_LEASE_RENEWAL_SECONDS must be "
+                "shorter than PROCESSING_WORKER_LEASE_SECONDS."
+            )
+
+        if self.processing_retry_max_delay_seconds < self.processing_retry_initial_delay_seconds:
+            raise ValueError(
+                "PROCESSING_RETRY_MAX_DELAY_SECONDS must be greater than "
+                "or equal to PROCESSING_RETRY_INITIAL_DELAY_SECONDS."
             )
 
     def validate_storage_boundaries(self) -> None:

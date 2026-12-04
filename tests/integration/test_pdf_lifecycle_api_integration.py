@@ -16,6 +16,10 @@ from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
 )
+from backend.app.services.processing_operation_executor import (
+    ProcessingExecutionOutcome,
+)
+from backend.app.services.processing_operation_worker import ProcessingOperationWorker
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
 from httpx import ASGITransport, AsyncClient
@@ -185,8 +189,7 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
 
             asset = await db_session.scalar(
                 select(FileAsset).where(
-                    FileAsset.registration_operation_id
-                    == worker_result.operation_id
+                    FileAsset.registration_operation_id == worker_result.operation_id
                 )
             )
 
@@ -210,36 +213,72 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
             assert "storage_backend" not in asset_data
 
             # 6. Trigger real PDF extraction through the API.
-            extraction_response = await client.post(
-                f"/files/{asset.id}/pdf-extraction"
+            extraction_response = await client.post(f"/files/{asset.id}/pdf-extraction")
+
+            assert extraction_response.status_code == 202
+            extraction_operation = extraction_response.json()
+            processing_operation_id = extraction_operation["id"]
+
+            assert extraction_operation["file_asset_id"] == str(asset.id)
+            assert extraction_operation["operation_type"] == "pdf_extraction"
+            assert extraction_operation["status"] == "pending"
+            assert extraction_operation["attempt_count"] == 0
+
+            # 7. Execute the real worker against the same transaction-bound sessions.
+            processing_worker = ProcessingOperationWorker(
+                session_factory=session_factory,
+                settings=settings,
+                worker_id=f"pdf-processing-worker-{uuid4()}",
             )
 
-            assert extraction_response.status_code == 201
-            extraction_data = extraction_response.json()
+            processing_result = await processing_worker.run_once()
 
-            assert extraction_data["file_asset_id"] == str(asset.id)
-            assert extraction_data["title"] == "PDF Lifecycle API Integration"
-            assert extraction_data["author"] == "ForgeStruct"
-            assert extraction_data["subject"] == "Complete PDF lifecycle"
-            assert extraction_data["creator"] == "ForgeStruct integration test"
-            assert extraction_data["producer"] == "pypdf"
-            assert extraction_data["page_count"] == 1
-            assert extraction_data["pages"] == [
+            assert processing_result is not None
+            assert processing_result.operation_id == UUID(processing_operation_id)
+            assert processing_result.outcome == ProcessingExecutionOutcome.COMPLETED
+
+            # 8. Retrieve the completed processing operation through the API.
+            operation_response = await client.get(
+                f"/processing-operations/{processing_operation_id}"
+            )
+
+            assert operation_response.status_code == 200
+            operation_data = operation_response.json()
+            for internal_field in (
+                "lease_owner",
+                "lease_generation",
+                "lease_expires_at",
+                "next_attempt_at",
+                "last_error",
+            ):
+                assert internal_field not in operation_data
+
+            assert operation_data["id"] == processing_operation_id
+            assert operation_data["file_asset_id"] == str(asset.id)
+            assert operation_data["operation_type"] == "pdf_extraction"
+            assert operation_data["status"] == "completed"
+            assert operation_data["attempt_count"] == 1
+            assert operation_data["last_error_code"] is None
+
+            # 9. Retrieve and verify the persisted extraction result.
+            retrieval_response = await client.get(f"/files/{asset.id}/pdf-extraction")
+
+            assert retrieval_response.status_code == 200
+            retrieval_data = retrieval_response.json()
+
+            assert retrieval_data["file_asset_id"] == str(asset.id)
+            assert retrieval_data["title"] == "PDF Lifecycle API Integration"
+            assert retrieval_data["author"] == "ForgeStruct"
+            assert retrieval_data["subject"] == "Complete PDF lifecycle"
+            assert retrieval_data["creator"] == "ForgeStruct integration test"
+            assert retrieval_data["producer"] == "pypdf"
+            assert retrieval_data["page_count"] == 1
+            assert retrieval_data["pages"] == [
                 {
                     "page_number": 1,
                     "text": "Real PDF integration text.",
                 }
             ]
-
-            # 7. Retrieve the persisted extraction independently.
-            retrieval_response = await client.get(
-                f"/files/{asset.id}/pdf-extraction"
-            )
-
-            assert retrieval_response.status_code == 200
-            retrieval_data = retrieval_response.json()
-
-            assert retrieval_data == extraction_data
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)

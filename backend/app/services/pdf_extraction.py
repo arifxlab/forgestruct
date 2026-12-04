@@ -112,4 +112,15 @@ def _extract_pdf_sync(path: Path) -> PdfExtractionResult:
 async def extract_pdf(path: Path) -> PdfExtractionResult:
     """Extract PDF contents without blocking the asynchronous event loop."""
 
-    return await asyncio.to_thread(_extract_pdf_sync, path)
+    parser_task = asyncio.create_task(asyncio.to_thread(_extract_pdf_sync, path))
+    try:
+        return await asyncio.shield(parser_task)
+    except asyncio.CancelledError:
+        while not parser_task.done():
+            try:
+                await asyncio.shield(parser_task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        raise

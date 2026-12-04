@@ -1,0 +1,23 @@
+"""Application ORM models.
+
+Import all mapped models here so SQLAlchemy can resolve string-based
+relationships regardless of which model a caller imports first.
+"""
+
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.ingestion_batch import IngestionBatch
+from backend.app.models.pdf_extraction import PdfExtraction
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.workspace import Workspace
+
+__all__ = [
+    "FileAsset",
+    "FileRegistrationOperation",
+    "IngestionBatch",
+    "PdfExtraction",
+    "ProcessingOperation",
+    "Project",
+    "Workspace",
+]

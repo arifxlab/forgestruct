@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         FileRegistrationOperation,
     )
     from backend.app.models.pdf_extraction import PdfExtraction
+    from backend.app.models.processing_operation import ProcessingOperation
 
 
 class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -153,4 +154,11 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         cascade="all, delete-orphan",
         passive_deletes=True,
         uselist=False,
+    )
+
+    processing_operations: Mapped[list[ProcessingOperation]] = relationship(
+        "ProcessingOperation",
+        back_populates="file_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

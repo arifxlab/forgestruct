@@ -1,3 +1,4 @@
+from datetime import datetime
 from typing import Annotated
 from uuid import UUID
 
@@ -8,21 +9,15 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app.db.session import get_db_session
+from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
 from backend.app.models.pdf_extraction import PdfExtraction
-from backend.app.services.pdf_asset_extraction import (
-    FileAssetNotAvailableError,
-    FileAssetNotFoundError,
-)
-from backend.app.services.pdf_extraction import (
-    EncryptedPdfError,
-    InvalidPdfError,
-    PdfExtractionError,
-    UnsupportedDocumentFormatError,
-)
-from backend.app.services.pdf_extraction_persistence import (
+from backend.app.services.processing_operation_admission import (
     PdfExtractionAlreadyExistsError,
+    ProcessingAssetNotAvailableError,
+    ProcessingAssetNotFoundError,
+    ProcessingOperationAlreadyExistsError,
+    admit_pdf_extraction,
 )
-from backend.app.services.pdf_processing import process_file_asset_pdf
 
 router = APIRouter(tags=["PDF Extraction"])
 
@@ -48,51 +43,48 @@ class PdfExtractionResponse(BaseModel):
     pages: list[PdfExtractionPageResponse]
 
 
+class PdfExtractionOperationResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    file_asset_id: UUID
+    operation_type: ProcessingOperationType
+    status: ProcessingOperationStatus
+    attempt_count: int
+    last_error_code: str | None
+    created_at: datetime
+    updated_at: datetime
+
+
 @router.post(
     "/{file_asset_id}/pdf-extraction",
-    response_model=PdfExtractionResponse,
-    status_code=status.HTTP_201_CREATED,
+    response_model=PdfExtractionOperationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
 )
 async def extract_file_asset_pdf_endpoint(
     file_asset_id: UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> PdfExtractionResponse:
-    """Extract and persist text and metadata from an available PDF asset."""
+) -> PdfExtractionOperationResponse:
+    """Admit a durable PDF extraction operation for an available file asset."""
 
     try:
-        extraction = await process_file_asset_pdf(session, file_asset_id)
-    except FileAssetNotFoundError:
+        operation = await admit_pdf_extraction(session, file_asset_id)
+    except ProcessingAssetNotFoundError:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File asset not found.",
         ) from None
-    except FileAssetNotAvailableError:
+    except (
+        ProcessingAssetNotAvailableError,
+        PdfExtractionAlreadyExistsError,
+        ProcessingOperationAlreadyExistsError,
+    ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
-            detail="File asset is not available for processing.",
-        ) from None
-    except PdfExtractionAlreadyExistsError:
-        raise HTTPException(
-            status_code=status.HTTP_409_CONFLICT,
-            detail="PDF extraction already exists for this file asset.",
-        ) from None
-    except UnsupportedDocumentFormatError:
-        raise HTTPException(
-            status_code=status.HTTP_415_UNSUPPORTED_MEDIA_TYPE,
-            detail="The file content is not a supported PDF document.",
-        ) from None
-    except (InvalidPdfError, EncryptedPdfError):
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="The PDF document is invalid or encrypted.",
-        ) from None
-    except PdfExtractionError:
-        raise HTTPException(
-            status_code=status.HTTP_422_UNPROCESSABLE_CONTENT,
-            detail="PDF extraction failed.",
+            detail="The PDF extraction request conflicts with the current file state.",
         ) from None
 
-    return PdfExtractionResponse.model_validate(extraction)
+    return PdfExtractionOperationResponse.model_validate(operation)
 
 
 @router.get(

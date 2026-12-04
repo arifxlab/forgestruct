@@ -1,9 +1,11 @@
 from fastapi import FastAPI
 
+import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
 from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
+from backend.app.api.processing_operations import router as processing_operations_router
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.lifespan import lifespan
 from backend.app.core.request_context import RequestContextMiddleware
@@ -29,4 +31,9 @@ app.include_router(file_registration_router)
 app.include_router(
     pdf_extraction_router,
     prefix="/files",
+)
+
+app.include_router(
+    processing_operations_router,
+    prefix="/processing-operations",
 )

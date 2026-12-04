@@ -4,8 +4,9 @@ from logging.config import fileConfig
 # Import model modules to register their tables in Base.metadata for Alembic.
 import backend.app.models.file_asset  # noqa: F401
 import backend.app.models.file_registration_operation  # noqa: F401
-import backend.app.models.pdf_extraction  # noqa: F401
 import backend.app.models.ingestion_batch  # noqa: F401
+import backend.app.models.pdf_extraction  # noqa: F401
+import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.project  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
 from alembic import context

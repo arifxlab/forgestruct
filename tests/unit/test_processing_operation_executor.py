@@ -1,0 +1,518 @@
+import asyncio
+import threading
+from contextlib import AbstractAsyncContextManager, suppress
+from datetime import UTC, datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, Mock
+from uuid import uuid4
+
+import pytest
+from backend.app.core.config import Settings
+from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus
+from backend.app.services import pdf_asset_extraction, pdf_extraction
+from backend.app.services import processing_operation_executor as executor_module
+from backend.app.services.pdf_asset_extraction import FileAssetNotFoundError
+from backend.app.services.pdf_extraction import (
+    EncryptedPdfError,
+    InvalidPdfError,
+    PdfExtractionResult,
+    PdfMetadata,
+    PdfPageText,
+    UnsupportedDocumentFormatError,
+)
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_completion import (
+    ProcessingCompletionLeaseLostError,
+)
+from backend.app.services.processing_operation_executor import (
+    ProcessingExecutionOutcome,
+    ProcessingOperationExecutor,
+)
+from backend.app.services.processing_operation_failure import (
+    ProcessingFailureDisposition,
+    ProcessingFailureLeaseLostError,
+    ProcessingFailureResult,
+)
+from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+
+
+class SessionContext(AbstractAsyncContextManager[AsyncMock]):
+    def __init__(self) -> None:
+        self.session = AsyncMock()
+
+    async def __aenter__(self) -> AsyncMock:
+        return self.session
+
+    async def __aexit__(self, exc_type, exc_value, traceback) -> bool:
+        return False
+
+
+def build_settings() -> Settings:
+    return Settings(
+        _env_file=None,
+        postgres_password="test-postgres-password",
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        redis_url="redis://localhost:6379/0",
+        celery_broker_url="redis://localhost:6379/1",
+        celery_result_backend="redis://localhost:6379/2",
+        secret_key="test-secret-key",
+        processing_worker_lease_seconds=60,
+        processing_worker_lease_renewal_seconds=30,
+    )
+
+
+def build_claim() -> ProcessingClaim:
+    return ProcessingClaim(
+        operation_id=uuid4(),
+        file_asset_id=uuid4(),
+        operation_type="pdf_extraction",
+        attempt_count=1,
+        lease_generation=2,
+        lease_owner="processing-worker",
+        lease_expires_at=datetime.now(UTC),
+    )
+
+
+def build_result() -> PdfExtractionResult:
+    return PdfExtractionResult(
+        metadata=PdfMetadata(
+            title="Test PDF",
+            author=None,
+            subject=None,
+            creator=None,
+            producer=None,
+        ),
+        page_count=1,
+        pages=(PdfPageText(page_number=1, text="test content"),),
+    )
+
+
+def build_executor() -> tuple[ProcessingOperationExecutor, Mock, list[AsyncMock]]:
+    sessions: list[AsyncMock] = []
+
+    def create_session_context() -> SessionContext:
+        context = SessionContext()
+        sessions.append(context.session)
+        return context
+
+    session_factory = Mock(side_effect=create_session_context)
+    return ProcessingOperationExecutor(session_factory, build_settings()), session_factory, sessions
+
+
+def build_executor_with_blocking_parser(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[
+    ProcessingOperationExecutor,
+    asyncio.Event,
+    threading.Event,
+    threading.Event,
+    list[Path],
+    list[bool],
+]:
+    parser_started = asyncio.Event()
+    parser_release = threading.Event()
+    parser_finished = threading.Event()
+    parser_paths: list[Path] = []
+    parser_file_checks: list[bool] = []
+    loop = asyncio.get_running_loop()
+
+    def blocking_parser(path: Path) -> PdfExtractionResult:
+        parser_paths.append(path)
+        parser_file_checks.append(path.is_file())
+        loop.call_soon_threadsafe(parser_started.set)
+        if not parser_release.wait(timeout=5):
+            raise TimeoutError("The test did not release the PDF parser thread.")
+        parser_file_checks.append(path.is_file())
+        parser_finished.set()
+        return build_result()
+
+    class TestStorage:
+        async def copy_to(self, _storage_key: str, destination: Path) -> None:
+            destination.write_bytes(b"test PDF bytes")
+
+    asset = SimpleNamespace(
+        status=FileAssetStatus.AVAILABLE,
+        storage_backend="local",
+        storage_key="test.pdf",
+    )
+    session_context = SessionContext()
+    session_context.session.begin = Mock(return_value=AsyncMock())
+    session_context.session.scalar.return_value = asset
+    session_factory = Mock(return_value=session_context)
+
+    monkeypatch.setattr(
+        pdf_asset_extraction,
+        "create_storage_backend_for",
+        Mock(return_value=TestStorage()),
+    )
+    monkeypatch.setattr(pdf_extraction, "_extract_pdf_sync", blocking_parser)
+
+    return (
+        ProcessingOperationExecutor(session_factory, build_settings()),
+        parser_started,
+        parser_release,
+        parser_finished,
+        parser_paths,
+        parser_file_checks,
+    )
+
+
+@pytest.mark.asyncio
+async def test_successful_execution_extracts_then_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_claim()
+    extraction_result = build_result()
+    extract = AsyncMock(return_value=extraction_result)
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module, "extract_file_asset_pdf", extract)
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, session_factory, sessions = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    assert result.operation_id == claim.operation_id
+    extract.assert_awaited_once_with(
+        sessions[0],
+        claim.file_asset_id,
+        executor._settings,
+    )
+    complete.assert_awaited_once_with(
+        sessions[1],
+        claim,
+        extraction_result,
+    )
+    transition.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
+            UnsupportedDocumentFormatError("document contents must not be stored"),
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_UNSUPPORTED_FORMAT",
+        ),
+        (
+            EncryptedPdfError("password=private-value"),
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_ENCRYPTED",
+        ),
+        (
+            FileAssetNotFoundError("asset details must not be stored"),
+            ProcessingFailureDisposition.INTEGRITY,
+            "PDF_ASSET_INTEGRITY_ERROR",
+        ),
+        (
+            RuntimeError("token=private-value; document contents"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "PDF_EXTRACTION_FAILED",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_extraction_failure_uses_safe_classification(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_claim()
+    extract = AsyncMock(side_effect=error)
+    transition = AsyncMock()
+    failure_status = {
+        ProcessingFailureDisposition.RETRYABLE: ProcessingOperationStatus.RETRY_WAIT,
+        ProcessingFailureDisposition.PERMANENT: ProcessingOperationStatus.FAILED,
+        ProcessingFailureDisposition.INTEGRITY: ProcessingOperationStatus.NEEDS_ATTENTION,
+    }[disposition]
+    transition.return_value = ProcessingFailureResult(
+        status=failure_status,
+        next_attempt_at=None,
+    )
+    monkeypatch.setattr(executor_module, "extract_file_asset_pdf", extract)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    monkeypatch.setattr(executor_module, "complete_processing_operation", AsyncMock())
+    executor, session_factory, _ = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome(failure_status.value)
+    _, transitioned_claim = transition.await_args.args
+    assert transitioned_claim == claim
+    assert transition.await_args.kwargs["disposition"] == disposition
+    assert transition.await_args.kwargs["error_code"] == error_code
+    assert "private-value" not in transition.await_args.kwargs["error_message"]
+    assert "document contents" not in transition.await_args.kwargs["error_message"]
+    assert session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_lease_is_renewed_while_extraction_is_running(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sleep = asyncio.sleep
+    renewal_observed = asyncio.Event()
+    extraction_release = asyncio.Event()
+    claim = build_claim()
+
+    async def extract(*_args) -> PdfExtractionResult:
+        await extraction_release.wait()
+        return build_result()
+
+    extract_mock = AsyncMock(side_effect=extract)
+
+    async def renew(_session, _claim, *, lease_seconds: int) -> datetime:
+        assert lease_seconds == 60
+        renewal_observed.set()
+        return datetime.now(UTC)
+
+    async def fast_sleep(_delay: float) -> None:
+        await real_sleep(0)
+
+    monkeypatch.setattr(executor_module.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(executor_module, "extract_file_asset_pdf", extract_mock)
+    monkeypatch.setattr(executor_module, "renew_processing_lease", AsyncMock(side_effect=renew))
+    monkeypatch.setattr(executor_module, "complete_processing_operation", AsyncMock())
+    executor, _, _ = build_executor()
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    await asyncio.wait_for(renewal_observed.wait(), timeout=1)
+    assert not execution.done()
+    extraction_release.set()
+
+    result = await execution
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_cancels_extraction_without_transitioning(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sleep = asyncio.sleep
+    extraction_started = asyncio.Event()
+    extraction_cancelled = asyncio.Event()
+    claim = build_claim()
+
+    async def extract(*_args) -> PdfExtractionResult:
+        extraction_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            extraction_cancelled.set()
+
+    async def renew(*_args, **_kwargs) -> datetime:
+        raise ProcessingLeaseLostError("lease detail must not be persisted")
+
+    async def fast_sleep(_delay: float) -> None:
+        await real_sleep(0)
+
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(executor_module, "extract_file_asset_pdf", AsyncMock(side_effect=extract))
+    monkeypatch.setattr(executor_module, "renew_processing_lease", AsyncMock(side_effect=renew))
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, _ = build_executor()
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    await asyncio.wait_for(extraction_started.wait(), timeout=1)
+    result = await asyncio.wait_for(execution, timeout=1)
+
+    assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+    assert extraction_cancelled.is_set()
+    complete.assert_not_awaited()
+    transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_lease_loss_waits_for_parser_before_temporary_file_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sleep = asyncio.sleep
+    lease_loss_observed = asyncio.Event()
+    claim = build_claim()
+    (
+        executor,
+        parser_started,
+        parser_release,
+        parser_finished,
+        parser_paths,
+        parser_file_checks,
+    ) = build_executor_with_blocking_parser(monkeypatch)
+
+    async def fast_sleep(_delay: float) -> None:
+        await real_sleep(0)
+
+    async def lose_lease(*_args, **_kwargs) -> datetime:
+        await parser_started.wait()
+        lease_loss_observed.set()
+        raise ProcessingLeaseLostError("lease detail must not be persisted")
+
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module.asyncio, "sleep", fast_sleep)
+    monkeypatch.setattr(
+        executor_module,
+        "renew_processing_lease",
+        AsyncMock(side_effect=lose_lease),
+    )
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    try:
+        await asyncio.wait_for(parser_started.wait(), timeout=1)
+        await asyncio.wait_for(lease_loss_observed.wait(), timeout=1)
+        await real_sleep(0.01)
+
+        assert not execution.done()
+        assert parser_paths[0].is_file()
+        assert parser_paths[0].parent.is_dir()
+
+        parser_release.set()
+        result = await asyncio.wait_for(execution, timeout=1)
+
+        assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+        assert parser_finished.is_set()
+        assert parser_file_checks == [True, True]
+        assert not parser_paths[0].exists()
+        assert not parser_paths[0].parent.exists()
+        complete.assert_not_awaited()
+        transition.assert_not_awaited()
+    finally:
+        parser_release.set()
+        if not execution.done():
+            execution.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(execution, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_executor_cancellation_waits_for_parser_before_temporary_file_cleanup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real_sleep = asyncio.sleep
+    claim = build_claim()
+    (
+        executor,
+        parser_started,
+        parser_release,
+        parser_finished,
+        parser_paths,
+        parser_file_checks,
+    ) = build_executor_with_blocking_parser(monkeypatch)
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    try:
+        await asyncio.wait_for(parser_started.wait(), timeout=1)
+        execution.cancel()
+        await real_sleep(0.01)
+
+        assert not execution.done()
+        assert parser_paths[0].is_file()
+        assert parser_paths[0].parent.is_dir()
+
+        parser_release.set()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(execution, timeout=1)
+
+        assert parser_finished.is_set()
+        assert parser_file_checks == [True, True]
+        assert not parser_paths[0].exists()
+        assert not parser_paths[0].parent.exists()
+        complete.assert_not_awaited()
+        transition.assert_not_awaited()
+    finally:
+        parser_release.set()
+        if not execution.done():
+            execution.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(execution, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_unexpected_renewal_task_exit_cancels_extraction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    extraction_started = asyncio.Event()
+    extraction_cancelled = asyncio.Event()
+    claim = build_claim()
+
+    async def extract(*_args) -> PdfExtractionResult:
+        extraction_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            extraction_cancelled.set()
+
+    async def fail_renewal_sleep(_delay: float) -> None:
+        raise RuntimeError("unexpected renewal scheduler failure")
+
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module.asyncio, "sleep", fail_renewal_sleep)
+    monkeypatch.setattr(executor_module, "extract_file_asset_pdf", AsyncMock(side_effect=extract))
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, _ = build_executor()
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    await asyncio.wait_for(extraction_started.wait(), timeout=1)
+    result = await asyncio.wait_for(execution, timeout=1)
+
+    assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+    assert extraction_cancelled.is_set()
+    complete.assert_not_awaited()
+    transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_completion_service_remains_final_lease_fence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_claim()
+    monkeypatch.setattr(
+        executor_module,
+        "extract_file_asset_pdf",
+        AsyncMock(return_value=build_result()),
+    )
+    complete = AsyncMock(side_effect=ProcessingCompletionLeaseLostError("lease lost"))
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, _ = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+    transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_failure_service_remains_final_lease_fence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_claim()
+    monkeypatch.setattr(
+        executor_module,
+        "extract_file_asset_pdf",
+        AsyncMock(side_effect=InvalidPdfError("invalid document")),
+    )
+    transition = AsyncMock(side_effect=ProcessingFailureLeaseLostError("lease lost"))
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, _ = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+    assert transition.await_count == 1

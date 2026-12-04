@@ -31,6 +31,56 @@ def test_supports_custom_max_upload_size() -> None:
     assert settings.max_upload_size_bytes == 52428800
 
 
+def test_processing_attempt_limit_has_a_single_shared_default() -> None:
+    settings = build_settings()
+
+    assert settings.processing_worker_max_attempts == 8
+
+
+def test_processing_worker_poll_interval_is_configurable() -> None:
+    settings = build_settings(processing_worker_poll_interval_seconds=5)
+
+    assert settings.processing_worker_poll_interval_seconds == 5
+
+
+@pytest.mark.parametrize("value", [1.0, 1.5, 2.0])
+def test_accepts_finite_processing_retry_backoff_multiplier(value: float) -> None:
+    settings = build_settings(processing_retry_backoff_multiplier=value)
+
+    assert settings.processing_retry_backoff_multiplier == value
+
+
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_rejects_non_finite_processing_retry_backoff_multiplier(value: float) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(processing_retry_backoff_multiplier=value)
+
+
+def test_rejects_processing_retry_backoff_multiplier_below_one() -> None:
+    with pytest.raises(ValidationError):
+        build_settings(processing_retry_backoff_multiplier=0.99)
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_rejects_non_positive_processing_worker_poll_interval(value: int) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(processing_worker_poll_interval_seconds=value)
+
+
+@pytest.mark.parametrize("value", [0, -1])
+def test_rejects_non_positive_processing_attempt_limit(value: int) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(processing_worker_max_attempts=value)
+
+
+def test_rejects_processing_retry_cap_below_initial_delay() -> None:
+    with pytest.raises(ValidationError, match="PROCESSING_RETRY_MAX_DELAY_SECONDS"):
+        build_settings(
+            processing_retry_initial_delay_seconds=10,
+            processing_retry_max_delay_seconds=5,
+        )
+
+
 @pytest.mark.parametrize("value", [0, -1])
 def test_rejects_non_positive_max_upload_size(value: int) -> None:
     with pytest.raises(ValidationError):
@@ -200,3 +250,18 @@ def test_supports_valid_retry_backoff_multiplier(value: float) -> None:
 def test_rejects_invalid_retry_jitter_ratio(value: float) -> None:
     with pytest.raises(ValidationError):
         build_settings(registration_retry_jitter_ratio=value)
+
+
+def test_processing_worker_defaults() -> None:
+    settings = build_settings()
+
+    assert settings.processing_worker_lease_seconds == 120
+    assert settings.processing_worker_lease_renewal_seconds == 30
+
+
+def test_rejects_processing_renewal_interval_equal_to_lease_duration() -> None:
+    with pytest.raises(ValidationError, match="shorter than"):
+        build_settings(
+            processing_worker_lease_seconds=30,
+            processing_worker_lease_renewal_seconds=30,
+        )

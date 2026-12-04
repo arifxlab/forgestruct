@@ -37,6 +37,19 @@ class FileRegistrationStatus(StrEnum):
     NEEDS_ATTENTION = "needs_attention"
 
 
+class ProcessingOperationType(StrEnum):
+    PDF_EXTRACTION = "pdf_extraction"
+
+
+class ProcessingOperationStatus(StrEnum):
+    PENDING = "pending"
+    PROCESSING = "processing"
+    RETRY_WAIT = "retry_wait"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    NEEDS_ATTENTION = "needs_attention"
+
+
 def database_enum(enum_class: type[StrEnum], name: str) -> SQLAlchemyEnum:
     """Create a portable SQLAlchemy enum backed by a database CHECK constraint."""
 

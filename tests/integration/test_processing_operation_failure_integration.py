@@ -1,0 +1,483 @@
+from collections.abc import AsyncGenerator
+from dataclasses import replace
+from datetime import UTC, datetime, timedelta
+from uuid import UUID, uuid4
+
+import pytest
+import pytest_asyncio
+from backend.app.core.config import Settings
+from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.models.enums import (
+    FileAssetStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+)
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.pdf_extraction import PdfExtraction
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.workspace import Workspace
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.processing_operation_failure import (
+    ProcessingFailureDisposition,
+    ProcessingFailureLeaseLostError,
+    ProcessingFailureResult,
+    ProcessingFailureTransactionError,
+    transition_processing_failure,
+)
+from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+
+@pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
+async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
+    yield
+    await dispose_database_engine()
+
+
+def build_settings(*, max_attempts: int = 8) -> Settings:
+    return Settings(
+        _env_file=None,
+        postgres_password="test-postgres-password",
+        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
+        redis_url="redis://localhost:6379/0",
+        celery_broker_url="redis://localhost:6379/1",
+        celery_result_backend="redis://localhost:6379/2",
+        secret_key="test-secret-key",
+        processing_worker_max_attempts=max_attempts,
+        processing_retry_initial_delay_seconds=5,
+        processing_retry_backoff_multiplier=2.0,
+        processing_retry_max_delay_seconds=900,
+        processing_retry_jitter_ratio=0.0,
+    )
+
+
+async def create_processing_operation(
+    session: AsyncSession,
+    *,
+    status: ProcessingOperationStatus = ProcessingOperationStatus.PROCESSING,
+    lease_owner: str = "worker-current",
+    lease_generation: int = 1,
+    attempt_count: int = 1,
+    lease_expires_at: datetime | None = None,
+) -> ProcessingOperation:
+    workspace = Workspace(name=f"Processing Failure Workspace {uuid4()}")
+    project = Project(workspace=workspace, name=f"Processing Failure Project {uuid4()}")
+    asset = FileAsset(
+        project=project,
+        original_filename="failure-test.pdf",
+        original_extension=".pdf",
+        declared_media_type="application/pdf",
+        size_bytes=128,
+        sha256="a" * 64,
+        storage_key=f"processing-failure/{uuid4()}.pdf",
+        status=FileAssetStatus.AVAILABLE,
+    )
+    if status == ProcessingOperationStatus.PROCESSING and lease_expires_at is None:
+        lease_expires_at = datetime.now(UTC) + timedelta(minutes=2)
+
+    operation = ProcessingOperation(
+        file_asset=asset,
+        operation_type=ProcessingOperationType.PDF_EXTRACTION,
+        status=status,
+        attempt_count=attempt_count,
+        lease_generation=lease_generation,
+        lease_owner=lease_owner if status == ProcessingOperationStatus.PROCESSING else None,
+        lease_expires_at=(
+            lease_expires_at if status == ProcessingOperationStatus.PROCESSING else None
+        ),
+    )
+    session.add(operation)
+    await session.flush()
+    await session.commit()
+    return operation
+
+
+async def create_committed_pending_operation() -> tuple[UUID, UUID, UUID, UUID]:
+    workspace = Workspace(name=f"Processing Failure Recovery Workspace {uuid4()}")
+    project = Project(
+        workspace=workspace,
+        name=f"Processing Failure Recovery Project {uuid4()}",
+    )
+    asset = FileAsset(
+        project=project,
+        original_filename="recovery-test.pdf",
+        original_extension=".pdf",
+        declared_media_type="application/pdf",
+        size_bytes=128,
+        sha256="b" * 64,
+        storage_key=f"processing-failure-recovery/{uuid4()}.pdf",
+        status=FileAssetStatus.AVAILABLE,
+    )
+    operation = ProcessingOperation(
+        file_asset=asset,
+        operation_type=ProcessingOperationType.PDF_EXTRACTION,
+        status=ProcessingOperationStatus.PENDING,
+        attempt_count=0,
+        lease_generation=0,
+    )
+
+    async with AsyncSessionFactory() as session:
+        session.add(operation)
+        await session.flush()
+        ids = workspace.id, project.id, asset.id, operation.id
+        await session.commit()
+    return ids
+
+
+async def cleanup_committed_operation(
+    workspace_id: UUID,
+    project_id: UUID,
+    file_asset_id: UUID,
+    operation_id: UUID,
+) -> None:
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            delete(PdfExtraction).where(PdfExtraction.file_asset_id == file_asset_id)
+        )
+        await session.execute(
+            delete(ProcessingOperation).where(ProcessingOperation.id == operation_id)
+        )
+        await session.execute(delete(FileAsset).where(FileAsset.id == file_asset_id))
+        await session.execute(delete(Project).where(Project.id == project_id))
+        await session.execute(delete(Workspace).where(Workspace.id == workspace_id))
+
+
+async def claim_committed_operation(worker_id: str) -> ProcessingClaim | None:
+    async with AsyncSessionFactory() as session:
+        return await claim_next_processing_operation(
+            session,
+            worker_id=worker_id,
+            lease_seconds=60,
+            settings=build_settings(),
+        )
+
+
+def make_claim(
+    operation: ProcessingOperation,
+    *,
+    operation_id: UUID | None = None,
+    lease_owner: str | None = None,
+    lease_generation: int | None = None,
+) -> ProcessingClaim:
+    claim_owner = operation.lease_owner if lease_owner is None else lease_owner
+    claim_expiry = operation.lease_expires_at
+    assert claim_owner is not None
+    assert claim_expiry is not None
+
+    return ProcessingClaim(
+        operation_id=operation.id if operation_id is None else operation_id,
+        file_asset_id=operation.file_asset_id,
+        operation_type=operation.operation_type.value,
+        attempt_count=operation.attempt_count,
+        lease_generation=(
+            operation.lease_generation if lease_generation is None else lease_generation
+        ),
+        lease_owner=claim_owner,
+        lease_expires_at=claim_expiry,
+    )
+
+
+async def apply_failure(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+    disposition: ProcessingFailureDisposition,
+    *,
+    settings: Settings | None = None,
+) -> ProcessingFailureResult:
+    return await transition_processing_failure(
+        session,
+        claim,
+        disposition=disposition,
+        error_code="TEST_FAILURE",
+        error_message="Controlled processing failure.",
+        settings=build_settings() if settings is None else settings,
+    )
+
+
+async def load_operation_in_fresh_session(
+    session: AsyncSession,
+    operation_id: UUID,
+) -> ProcessingOperation | None:
+    async with AsyncSessionFactory(bind=session.bind) as verification_session:
+        return await verification_session.get(ProcessingOperation, operation_id)
+
+
+@pytest.mark.asyncio
+async def test_retryable_failure_schedules_retry_and_preserves_attempt_count(
+    db_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operation = await create_processing_operation(db_session)
+    original_attempt_count = operation.attempt_count
+    monkeypatch.setattr(
+        "backend.app.services.processing_operation_failure.random.random",
+        lambda: 0.5,
+    )
+
+    result = await apply_failure(
+        db_session,
+        make_claim(operation),
+        ProcessingFailureDisposition.RETRYABLE,
+    )
+
+    await db_session.refresh(operation)
+    assert result.status == ProcessingOperationStatus.RETRY_WAIT
+    assert result.next_attempt_at is not None
+    assert operation.status == ProcessingOperationStatus.RETRY_WAIT
+    assert operation.next_attempt_at == result.next_attempt_at
+    assert operation.lease_owner is None
+    assert operation.lease_expires_at is None
+    assert operation.attempt_count == original_attempt_count
+    assert operation.last_error_code == "TEST_FAILURE"
+    assert operation.last_error == "Controlled processing failure."
+
+
+@pytest.mark.parametrize(
+    ("disposition", "attempt_count", "expected_status"),
+    [
+        (
+            ProcessingFailureDisposition.PERMANENT,
+            1,
+            ProcessingOperationStatus.FAILED,
+        ),
+        (
+            ProcessingFailureDisposition.INTEGRITY,
+            1,
+            ProcessingOperationStatus.NEEDS_ATTENTION,
+        ),
+        (
+            ProcessingFailureDisposition.RETRYABLE,
+            8,
+            ProcessingOperationStatus.NEEDS_ATTENTION,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_non_retry_failure_transitions_clear_lease_and_schedule(
+    db_session: AsyncSession,
+    disposition: ProcessingFailureDisposition,
+    attempt_count: int,
+    expected_status: ProcessingOperationStatus,
+) -> None:
+    operation = await create_processing_operation(db_session, attempt_count=attempt_count)
+
+    result = await apply_failure(db_session, make_claim(operation), disposition)
+
+    await db_session.refresh(operation)
+    assert result.status == expected_status
+    assert result.next_attempt_at is None
+    assert operation.status == expected_status
+    assert operation.next_attempt_at is None
+    assert operation.lease_owner is None
+    assert operation.lease_expires_at is None
+    assert operation.attempt_count == attempt_count
+
+
+@pytest.mark.parametrize(
+    ("lease_owner", "lease_generation", "expired"),
+    [("previous-worker", 1, False), ("worker-current", 0, False), ("worker-current", 1, True)],
+)
+@pytest.mark.asyncio
+async def test_stale_or_expired_lease_cannot_transition_failure(
+    db_session: AsyncSession,
+    lease_owner: str,
+    lease_generation: int,
+    expired: bool,
+) -> None:
+    lease_expiry = datetime.now(UTC) - timedelta(seconds=10) if expired else None
+    operation = await create_processing_operation(db_session, lease_expires_at=lease_expiry)
+    stale_claim = make_claim(
+        operation,
+        lease_owner=lease_owner,
+        lease_generation=lease_generation,
+    )
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await apply_failure(db_session, stale_claim, ProcessingFailureDisposition.RETRYABLE)
+
+    await db_session.refresh(operation)
+    assert operation.status == ProcessingOperationStatus.PROCESSING
+    assert operation.lease_owner == "worker-current"
+    assert operation.lease_generation == 1
+    persisted_operation = await load_operation_in_fresh_session(db_session, operation.id)
+    assert persisted_operation is not None
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_owner == "worker-current"
+    assert persisted_operation.lease_generation == 1
+
+
+@pytest.mark.asyncio
+async def test_wrong_file_asset_id_cannot_transition_failure(
+    db_session: AsyncSession,
+) -> None:
+    operation = await create_processing_operation(db_session)
+    operation_id = operation.id
+    claim = replace(make_claim(operation), file_asset_id=uuid4())
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await apply_failure(db_session, claim, ProcessingFailureDisposition.PERMANENT)
+
+    persisted_operation = await load_operation_in_fresh_session(db_session, operation_id)
+    assert persisted_operation is not None
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_owner == "worker-current"
+    assert persisted_operation.lease_generation == 1
+    assert persisted_operation.last_error_code is None
+    assert persisted_operation.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_wrong_operation_type_cannot_transition_failure(
+    db_session: AsyncSession,
+) -> None:
+    operation = await create_processing_operation(db_session)
+    operation_id = operation.id
+    claim = replace(make_claim(operation), operation_type="unsupported_operation")
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await apply_failure(db_session, claim, ProcessingFailureDisposition.PERMANENT)
+
+    persisted_operation = await load_operation_in_fresh_session(db_session, operation_id)
+    assert persisted_operation is not None
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_owner == "worker-current"
+    assert persisted_operation.lease_generation == 1
+    assert persisted_operation.last_error_code is None
+    assert persisted_operation.last_error is None
+
+
+@pytest.mark.asyncio
+async def test_missing_operation_matches_no_row_and_raises_lease_lost(
+    db_session: AsyncSession,
+) -> None:
+    operation = await create_processing_operation(db_session)
+    missing_claim = make_claim(operation, operation_id=uuid4())
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await apply_failure(db_session, missing_claim, ProcessingFailureDisposition.PERMANENT)
+
+
+@pytest.mark.asyncio
+async def test_non_processing_status_cannot_transition_failure(
+    db_session: AsyncSession,
+) -> None:
+    operation = await create_processing_operation(db_session)
+    claim = make_claim(operation)
+    await db_session.execute(
+        update(ProcessingOperation)
+        .where(ProcessingOperation.id == operation.id)
+        .values(
+            status=ProcessingOperationStatus.FAILED,
+            lease_owner=None,
+            lease_expires_at=None,
+        )
+    )
+    await db_session.commit()
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await apply_failure(db_session, claim, ProcessingFailureDisposition.PERMANENT)
+
+    await db_session.refresh(operation)
+    assert operation.status == ProcessingOperationStatus.FAILED
+
+
+@pytest.mark.asyncio
+async def test_service_rejects_a_caller_owned_transaction(db_session: AsyncSession) -> None:
+    operation = await create_processing_operation(db_session)
+
+    async with db_session.begin():
+        with pytest.raises(ProcessingFailureTransactionError):
+            await apply_failure(
+                db_session,
+                make_claim(operation),
+                ProcessingFailureDisposition.RETRYABLE,
+            )
+
+
+@pytest.mark.asyncio
+async def test_claim_and_failure_share_the_processing_attempt_limit(
+    db_session: AsyncSession,
+) -> None:
+    settings = build_settings(max_attempts=1)
+    operation = await create_processing_operation(
+        db_session,
+        status=ProcessingOperationStatus.PENDING,
+        attempt_count=0,
+    )
+
+    claim = await claim_next_processing_operation(
+        db_session,
+        worker_id="shared-limit-worker",
+        lease_seconds=60,
+        settings=settings,
+    )
+    assert claim is not None
+    assert claim.attempt_count == 1
+
+    result = await apply_failure(
+        db_session,
+        claim,
+        ProcessingFailureDisposition.RETRYABLE,
+        settings=settings,
+    )
+
+    await db_session.refresh(operation)
+    assert result.status == ProcessingOperationStatus.NEEDS_ATTENTION
+    assert result.next_attempt_at is None
+    assert operation.attempt_count == 1
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_reclaimed_lease_rejects_stale_worker_failure_without_side_effects() -> None:
+    ids = await create_committed_pending_operation()
+    _, _, file_asset_id, operation_id = ids
+    try:
+        worker_a_claim = await claim_committed_operation("failure-worker-a")
+        assert worker_a_claim is not None
+        assert worker_a_claim.operation_id == operation_id
+
+        expired_at = datetime.now(UTC) - timedelta(minutes=1)
+        async with AsyncSessionFactory() as session, session.begin():
+            await session.execute(
+                update(ProcessingOperation)
+                .where(ProcessingOperation.id == operation_id)
+                .values(lease_expires_at=expired_at)
+            )
+
+        worker_b_claim = await claim_committed_operation("failure-worker-b")
+        assert worker_b_claim is not None
+        assert worker_b_claim.operation_id == worker_a_claim.operation_id
+        assert worker_b_claim.attempt_count > worker_a_claim.attempt_count
+        assert worker_b_claim.lease_generation > worker_a_claim.lease_generation
+        assert worker_b_claim.lease_owner == "failure-worker-b"
+        assert worker_b_claim.lease_expires_at > datetime.now(UTC)
+
+        with pytest.raises(ProcessingFailureLeaseLostError):
+            async with AsyncSessionFactory() as session:
+                await apply_failure(
+                    session,
+                    worker_a_claim,
+                    ProcessingFailureDisposition.RETRYABLE,
+                )
+
+        async with AsyncSessionFactory() as session:
+            persisted_operation = await session.scalar(
+                select(ProcessingOperation).where(ProcessingOperation.id == operation_id)
+            )
+            extraction = await session.scalar(
+                select(PdfExtraction).where(PdfExtraction.file_asset_id == file_asset_id)
+            )
+
+        assert persisted_operation is not None
+        assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+        assert persisted_operation.lease_owner == worker_b_claim.lease_owner
+        assert persisted_operation.lease_generation == worker_b_claim.lease_generation
+        assert persisted_operation.attempt_count == worker_b_claim.attempt_count
+        assert persisted_operation.lease_expires_at == worker_b_claim.lease_expires_at
+        assert persisted_operation.last_error_code is None
+        assert persisted_operation.last_error is None
+        assert extraction is None
+    finally:
+        await cleanup_committed_operation(*ids)

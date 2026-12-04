@@ -1,0 +1,268 @@
+"""Fenced failure transitions for durable processing operations."""
+
+import math
+import random
+import re
+from dataclasses import dataclass
+from datetime import datetime, timedelta
+from enum import StrEnum
+
+from sqlalchemy import func, update
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.config import Settings, get_settings
+from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.services.processing_claim import ProcessingClaim
+
+
+class ProcessingFailureDisposition(StrEnum):
+    """Explicit classification supplied by the processing worker."""
+
+    RETRYABLE = "retryable"
+    PERMANENT = "permanent"
+    INTEGRITY = "integrity"
+
+
+class ProcessingFailureConfigurationError(ValueError):
+    """Raised when failure classification or diagnostics are invalid."""
+
+
+class ProcessingFailureTransactionError(RuntimeError):
+    """Raised when the failure service does not own the session transaction."""
+
+
+class ProcessingFailureLeaseLostError(RuntimeError):
+    """Raised when a worker no longer owns the processing lease."""
+
+
+@dataclass(frozen=True, slots=True)
+class ProcessingFailureResult:
+    """Outcome of a fenced processing failure transition."""
+
+    status: ProcessingOperationStatus
+    next_attempt_at: datetime | None
+
+
+_ERROR_CODE_PATTERN = re.compile(r"[A-Z][A-Z0-9_]{0,99}\Z")
+_SENSITIVE_DIAGNOSTIC_PATTERNS = (
+    re.compile(
+        r"(?i)\b(?:password|passwd|secret|api[_-]?key|access[_-]?token|"
+        r"refresh[_-]?token|authorization|cookie)\b\s*[:=]\s*\S+"
+    ),
+    re.compile(r"(?i)\bbearer\s+\S+"),
+    re.compile(r"(?i)\b[A-Z0-9._%+-]+@[A-Z0-9.-]+\.[A-Z]{2,}\b"),
+    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
+    re.compile(r"\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b"),
+)
+_MAX_ERROR_MESSAGE_LENGTH = 500
+
+
+def _validate_failure_input(
+    *,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+    error_message: str,
+    max_attempts: int,
+) -> tuple[str, str]:
+    """Validate the worker classification and its safe, bounded diagnostics."""
+
+    if not isinstance(disposition, ProcessingFailureDisposition):
+        raise ProcessingFailureConfigurationError(
+            "Failure disposition must be a ProcessingFailureDisposition."
+        )
+
+    if not isinstance(error_code, str):
+        raise ProcessingFailureConfigurationError("Failure error code must be a string.")
+
+    normalized_code = error_code.strip()
+    if not _ERROR_CODE_PATTERN.fullmatch(normalized_code):
+        raise ProcessingFailureConfigurationError(
+            "Failure error code must use uppercase letters, digits, and underscores."
+        )
+
+    if not isinstance(error_message, str) or not error_message.strip():
+        raise ProcessingFailureConfigurationError(
+            "Failure diagnostic message must be a non-empty string."
+        )
+
+    normalized_message = error_message.strip()
+    if len(normalized_message) > _MAX_ERROR_MESSAGE_LENGTH:
+        raise ProcessingFailureConfigurationError(
+            f"Failure diagnostic message must not exceed {_MAX_ERROR_MESSAGE_LENGTH} characters."
+        )
+
+    if any(ord(character) < 32 or ord(character) == 127 for character in normalized_message):
+        raise ProcessingFailureConfigurationError(
+            "Failure diagnostic message must not contain control characters."
+        )
+
+    if any(pattern.search(normalized_message) for pattern in _SENSITIVE_DIAGNOSTIC_PATTERNS):
+        raise ProcessingFailureConfigurationError(
+            "Failure diagnostic message must not contain secrets or personal data."
+        )
+
+    if not isinstance(max_attempts, int) or isinstance(max_attempts, bool) or max_attempts <= 0:
+        raise ProcessingFailureConfigurationError("Maximum attempts must be a positive integer.")
+
+    return normalized_code, normalized_message
+
+
+def calculate_processing_retry_delay(
+    *,
+    attempt_count: int,
+    initial_delay_seconds: int,
+    backoff_multiplier: float,
+    max_delay_seconds: int,
+    jitter_ratio: float,
+    random_sample: float,
+) -> float:
+    """Calculate capped exponential backoff from an explicit random sample."""
+
+    integer_settings = {
+        "attempt_count": attempt_count,
+        "initial_delay_seconds": initial_delay_seconds,
+        "max_delay_seconds": max_delay_seconds,
+    }
+    for name, value in integer_settings.items():
+        if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
+            raise ProcessingFailureConfigurationError(f"{name} must be a positive integer.")
+
+    if max_delay_seconds < initial_delay_seconds:
+        raise ProcessingFailureConfigurationError(
+            "Maximum retry delay must be greater than or equal to the initial delay."
+        )
+
+    if (
+        not isinstance(backoff_multiplier, (int, float))
+        or isinstance(backoff_multiplier, bool)
+        or not math.isfinite(backoff_multiplier)
+        or backoff_multiplier < 1
+    ):
+        raise ProcessingFailureConfigurationError(
+            "Retry backoff multiplier must be a finite number greater than or equal to one."
+        )
+
+    if (
+        not isinstance(jitter_ratio, (int, float))
+        or isinstance(jitter_ratio, bool)
+        or not math.isfinite(jitter_ratio)
+        or not 0 <= jitter_ratio <= 1
+    ):
+        raise ProcessingFailureConfigurationError(
+            "Retry jitter ratio must be a finite number between zero and one."
+        )
+
+    if (
+        not isinstance(random_sample, (int, float))
+        or isinstance(random_sample, bool)
+        or not math.isfinite(random_sample)
+        or not 0 <= random_sample <= 1
+    ):
+        raise ProcessingFailureConfigurationError("Random sample must be between zero and one.")
+
+    try:
+        base_delay = min(
+            initial_delay_seconds * backoff_multiplier ** (attempt_count - 1),
+            max_delay_seconds,
+        )
+    except OverflowError:
+        base_delay = float(max_delay_seconds)
+
+    jitter_factor = 1 + jitter_ratio * (2 * random_sample - 1)
+    return min(base_delay * jitter_factor, float(max_delay_seconds))
+
+
+async def transition_processing_failure(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+    *,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+    error_message: str,
+    settings: Settings | None = None,
+) -> ProcessingFailureResult:
+    """Persist a classified processing failure using a fenced transaction.
+
+    Callers should provide a concise safe diagnostic, not exception reprs or document text.
+    """
+
+    if session.in_transaction():
+        raise ProcessingFailureTransactionError(
+            "Processing failure service requires ownership of the session transaction."
+        )
+
+    if claim.operation_type != ProcessingOperationType.PDF_EXTRACTION.value:
+        raise ProcessingFailureLeaseLostError(
+            "Processing lease is expired or no longer owned by this worker."
+        )
+
+    effective_settings = settings or get_settings()
+    normalized_code, normalized_message = _validate_failure_input(
+        disposition=disposition,
+        error_code=error_code,
+        error_message=error_message,
+        max_attempts=effective_settings.processing_worker_max_attempts,
+    )
+
+    retry_delay: float | None = None
+    if disposition == ProcessingFailureDisposition.RETRYABLE:
+        if claim.attempt_count >= effective_settings.processing_worker_max_attempts:
+            target_status = ProcessingOperationStatus.NEEDS_ATTENTION
+        else:
+            target_status = ProcessingOperationStatus.RETRY_WAIT
+            retry_delay = calculate_processing_retry_delay(
+                attempt_count=claim.attempt_count,
+                initial_delay_seconds=effective_settings.processing_retry_initial_delay_seconds,
+                backoff_multiplier=effective_settings.processing_retry_backoff_multiplier,
+                max_delay_seconds=effective_settings.processing_retry_max_delay_seconds,
+                jitter_ratio=effective_settings.processing_retry_jitter_ratio,
+                random_sample=random.random(),
+            )
+    elif disposition == ProcessingFailureDisposition.PERMANENT:
+        target_status = ProcessingOperationStatus.FAILED
+    else:
+        target_status = ProcessingOperationStatus.NEEDS_ATTENTION
+
+    values = {
+        "status": target_status,
+        "lease_owner": None,
+        "lease_expires_at": None,
+        "next_attempt_at": (
+            func.clock_timestamp() + timedelta(seconds=retry_delay)
+            if retry_delay is not None
+            else None
+        ),
+        "last_error_code": normalized_code,
+        "last_error": normalized_message,
+    }
+
+    async with session.begin():
+        statement = (
+            update(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.file_asset_id == claim.file_asset_id,
+                ProcessingOperation.operation_type == ProcessingOperationType.PDF_EXTRACTION,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .values(**values)
+            .returning(
+                ProcessingOperation.status,
+                ProcessingOperation.next_attempt_at,
+            )
+        )
+        transitioned = (await session.execute(statement)).one_or_none()
+
+        if transitioned is None:
+            raise ProcessingFailureLeaseLostError(
+                "Processing lease is expired or no longer owned by this worker."
+            )
+
+        return ProcessingFailureResult(
+            status=transitioned.status,
+            next_attempt_at=transitioned.next_attempt_at,
+        )

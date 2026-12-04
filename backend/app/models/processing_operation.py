@@ -1,0 +1,146 @@
+from __future__ import annotations
+
+from datetime import datetime
+from typing import TYPE_CHECKING
+from uuid import UUID
+
+from sqlalchemy import (
+    CheckConstraint,
+    DateTime,
+    ForeignKey,
+    Index,
+    String,
+    Text,
+    UniqueConstraint,
+)
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+
+from backend.app.db.base import Base
+from backend.app.models.enums import (
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+    database_enum,
+)
+from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+
+if TYPE_CHECKING:
+    from backend.app.models.file_asset import FileAsset
+
+
+class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """A durable processing operation associated with a registered file asset."""
+
+    __tablename__ = "processing_operations"
+
+    __table_args__ = (
+        CheckConstraint(
+            "attempt_count >= 0",
+            name="attempt_count_non_negative",
+        ),
+        CheckConstraint(
+            "lease_generation >= 0",
+            name="lease_generation_non_negative",
+        ),
+        CheckConstraint(
+            "("
+            "status = 'processing' "
+            "AND lease_owner IS NOT NULL "
+            "AND length(trim(lease_owner)) > 0 "
+            "AND lease_expires_at IS NOT NULL"
+            ") OR ("
+            "status <> 'processing' "
+            "AND lease_owner IS NULL "
+            "AND lease_expires_at IS NULL"
+            ")",
+            name="lease_fields_consistent",
+        ),
+        CheckConstraint(
+            "("
+            "status = 'retry_wait' AND next_attempt_at IS NOT NULL"
+            ") OR ("
+            "status <> 'retry_wait' AND next_attempt_at IS NULL"
+            ")",
+            name="retry_schedule_consistent",
+        ),
+        UniqueConstraint(
+            "file_asset_id",
+            "operation_type",
+            name="uq_processing_operations_file_asset_type",
+        ),
+        Index(
+            "ix_processing_operations_status_next_attempt",
+            "status",
+            "next_attempt_at",
+        ),
+        Index(
+            "ix_processing_operations_status_lease_expiry",
+            "status",
+            "lease_expires_at",
+        ),
+    )
+
+    file_asset_id: Mapped[UUID] = mapped_column(
+        ForeignKey("file_assets.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
+    )
+
+    operation_type: Mapped[ProcessingOperationType] = mapped_column(
+        database_enum(
+            ProcessingOperationType,
+            "processing_operation_type",
+        ),
+        nullable=False,
+    )
+
+    status: Mapped[ProcessingOperationStatus] = mapped_column(
+        database_enum(
+            ProcessingOperationStatus,
+            "processing_operation_status",
+        ),
+        nullable=False,
+        default=ProcessingOperationStatus.PENDING,
+        server_default=ProcessingOperationStatus.PENDING.value,
+    )
+
+    attempt_count: Mapped[int] = mapped_column(
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    lease_generation: Mapped[int] = mapped_column(
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    lease_owner: Mapped[str | None] = mapped_column(
+        String(255),
+        nullable=True,
+    )
+
+    lease_expires_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    next_attempt_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    last_error_code: Mapped[str | None] = mapped_column(
+        String(100),
+        nullable=True,
+    )
+
+    last_error: Mapped[str | None] = mapped_column(
+        Text,
+        nullable=True,
+    )
+
+    file_asset: Mapped[FileAsset] = relationship(
+        "FileAsset",
+        back_populates="processing_operations",
+    )
