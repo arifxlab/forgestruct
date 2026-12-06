@@ -11,9 +11,12 @@ from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.services.processing_claim import ProcessingClaim
+
+logger = get_logger(__name__)
 
 
 class ProcessingFailureDisposition(StrEnum):
@@ -235,6 +238,7 @@ async def transition_processing_failure(
         ),
         "last_error_code": normalized_code,
         "last_error": normalized_message,
+        "last_attempt_finished_at": func.clock_timestamp(),
     }
 
     async with session.begin():
@@ -262,7 +266,25 @@ async def transition_processing_failure(
                 "Processing lease is expired or no longer owned by this worker."
             )
 
-        return ProcessingFailureResult(
+        result = ProcessingFailureResult(
             status=transitioned.status,
             next_attempt_at=transitioned.next_attempt_at,
         )
+
+    logger.info(
+        "Processing operation failure transition persisted",
+        extra={
+            "event": (
+                "processing_retry_scheduled"
+                if result.status == ProcessingOperationStatus.RETRY_WAIT
+                else "processing_operation_transitioned"
+            ),
+            "operation_id": claim.operation_id,
+            "worker_id": claim.lease_owner,
+            "outcome": result.status.value,
+            "error_code": normalized_code,
+            "next_attempt_at": result.next_attempt_at,
+            "retry_delay_seconds": retry_delay,
+        },
+    )
+    return result

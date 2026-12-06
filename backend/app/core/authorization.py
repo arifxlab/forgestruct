@@ -1,0 +1,192 @@
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import Depends, HTTPException, status
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession
+
+from backend.app.core.auth import get_auth_db_session, get_current_user
+from backend.app.core.request_context import set_log_context
+from backend.app.models.enums import WorkspaceRole
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.user import User
+from backend.app.models.workspace_membership import WorkspaceMembership
+
+
+def _not_found() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_404_NOT_FOUND,
+        detail="Resource not found.",
+    )
+
+
+def _forbidden() -> HTTPException:
+    return HTTPException(
+        status_code=status.HTTP_403_FORBIDDEN,
+        detail="You do not have permission to perform this action.",
+    )
+
+
+def _check_read(role: WorkspaceRole) -> None:
+    if role not in {
+        WorkspaceRole.OWNER,
+        WorkspaceRole.ADMIN,
+        WorkspaceRole.MEMBER,
+        WorkspaceRole.VIEWER,
+    }:
+        raise _forbidden()
+
+
+def _check_write(role: WorkspaceRole) -> None:
+    if role == WorkspaceRole.VIEWER:
+        raise _forbidden()
+
+
+async def _project_role(
+    project_id: UUID,
+    user: User,
+    session: AsyncSession,
+) -> tuple[UUID, WorkspaceRole]:
+    row = (
+        await session.execute(
+            select(Project.workspace_id, WorkspaceMembership.role)
+            .join(
+                WorkspaceMembership,
+                WorkspaceMembership.workspace_id == Project.workspace_id,
+            )
+            .where(Project.id == project_id, WorkspaceMembership.user_id == user.id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise _not_found()
+    workspace_id, role = row
+    set_log_context(workspace_id=str(workspace_id), project_id=str(project_id))
+    return workspace_id, role
+
+
+async def require_project_reader(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, role = await _project_role(project_id, user, session)
+    _check_read(role)
+    return role
+
+
+async def require_project_writer(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, role = await _project_role(project_id, user, session)
+    _check_write(role)
+    return role
+
+
+async def _asset_role(
+    file_asset_id: UUID,
+    user: User,
+    session: AsyncSession,
+) -> tuple[UUID, UUID, WorkspaceRole]:
+    row = (
+        await session.execute(
+            select(FileAsset.project_id, Project.workspace_id, WorkspaceMembership.role)
+            .join(Project, Project.id == FileAsset.project_id)
+            .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Project.workspace_id)
+            .where(FileAsset.id == file_asset_id, WorkspaceMembership.user_id == user.id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise _not_found()
+    project_id, workspace_id, role = row
+    set_log_context(
+        workspace_id=str(workspace_id),
+        project_id=str(project_id),
+        file_asset_id=str(file_asset_id),
+    )
+    return project_id, workspace_id, role
+
+
+async def require_file_asset_reader(
+    file_asset_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, _, role = await _asset_role(file_asset_id, user, session)
+    _check_read(role)
+    return role
+
+
+async def require_file_asset_writer(
+    file_asset_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, _, role = await _asset_role(file_asset_id, user, session)
+    _check_write(role)
+    return role
+
+
+async def require_processing_operation_reader(
+    operation_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    row = (
+        await session.execute(
+            select(
+                ProcessingOperation.file_asset_id,
+                FileAsset.project_id,
+                Project.workspace_id,
+                WorkspaceMembership.role,
+            )
+            .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+            .join(Project, Project.id == FileAsset.project_id)
+            .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Project.workspace_id)
+            .where(
+                ProcessingOperation.id == operation_id,
+                WorkspaceMembership.user_id == user.id,
+            )
+        )
+    ).one_or_none()
+    if row is None:
+        raise _not_found()
+    file_asset_id, project_id, workspace_id, role = row
+    set_log_context(
+        workspace_id=str(workspace_id),
+        project_id=str(project_id),
+        file_asset_id=str(file_asset_id),
+        operation_id=str(operation_id),
+    )
+    _check_read(role)
+    return role
+
+
+async def require_workspace_manager(
+    workspace_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    role = await session.scalar(
+        select(WorkspaceMembership.role).where(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user.id,
+        )
+    )
+    if role is None:
+        raise _not_found()
+    set_log_context(workspace_id=str(workspace_id))
+    if role not in {WorkspaceRole.OWNER, WorkspaceRole.ADMIN}:
+        raise _forbidden()
+    return role
+
+
+async def require_platform_operator(
+    user: Annotated[User, Depends(get_current_user)],
+) -> User:
+    if not user.is_platform_operator:
+        raise _forbidden()
+    return user

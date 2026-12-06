@@ -3,7 +3,7 @@
 
 **Document:** Software Requirements Specification
 **Version:** 0.4
-**Last Updated:** 2026-12-03
+**Last Updated:** 2026-12-05
 
 ## 1. Purpose
 
@@ -41,7 +41,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | FR-002 | The platform shall validate application configuration. | P0 | Implemented |
 | FR-003 | The platform shall provide application health endpoints. | P0 | Implemented |
 | FR-004 | The platform shall support project-scoped file management. | P1 | Partial |
-| FR-005 | The platform shall enforce project-level authorization. | P0 | Planned |
+| FR-005 | The platform shall enforce project-level authorization. | P0 | Implemented through workspace membership roles |
 
 ### 3.2 File Acquisition and Registration
 
@@ -57,7 +57,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | FR-017 | Registration workers shall support claims, leases, and fenced mutations. | P0 | Implemented |
 | FR-018 | Registration shall support retry and recovery foundations. | P1 | Partial |
 | FR-019 | The platform shall automate staging cleanup and storage reconciliation. | P1 | Planned |
-| FR-020 | The platform shall provide a complete authenticated file-management API. | P1 | Planned |
+| FR-020 | The platform shall provide a complete authenticated file-management API. | P1 | Partial; all currently exposed tenant routes are protected |
 
 ### 3.3 File Identification and Classification
 
@@ -75,7 +75,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | FR-030 | The platform shall extract content from explicitly supported formats. | P1 | Partial |
 | FR-031 | Extracted content shall retain relevant structural information. | P1 | Implemented for PDF pages |
 | FR-032 | Extraction failures shall produce structured error information. | P0 | Partial |
-| FR-033 | Extraction shall respect configured resource limits. | P0 | Planned |
+| FR-033 | Extraction shall respect configured resource limits. | P0 | Partial; input bytes, pages, output text, and wall time are bounded; memory is not hard-capped |
 | FR-034 | The platform shall distinguish empty content from failed extraction. | P1 | Implemented for PDF page text |
 | FR-035 | The platform shall support extraction metadata and provenance. | P2 | Partial |
 | FR-036 | The platform shall persist normalized PDF extraction results. | P0 | Implemented |
@@ -155,8 +155,8 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | NFR-005 | File processing shall prevent path traversal and unsafe filesystem access. | Partial |
 | NFR-006 | Archive extraction shall defend against decompression bombs and malicious paths. | Planned |
 | NFR-007 | Arbitrary uploaded executables shall not be executed by default. | Implemented as a design constraint |
-| NFR-008 | Sensitive information shall be excluded from application logs wherever practical. | Partial |
-| NFR-009 | Authentication and authorization shall protect sensitive project operations. | Planned |
+| NFR-008 | Sensitive information shall be excluded from application logs wherever practical. | Implemented for application JSON logs through event/field allowlists |
+| NFR-009 | Authentication and authorization shall protect sensitive project operations. | Implemented for exposed tenant APIs |
 
 ### 4.2 Reliability
 
@@ -184,7 +184,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | ID | Requirement | Status |
 |---|---|---|
 | NFR-030 | Blocking PDF extraction shall not execute directly on the asynchronous event loop. | Implemented |
-| NFR-031 | File processing shall enforce configurable memory and execution limits. | Planned |
+| NFR-031 | File processing shall enforce configurable memory and execution limits. | Partial; timeout triggers bounded child termination attempts, but survivors may continue; memory is not hard-capped |
 | NFR-032 | Large workloads shall support background processing. | Planned |
 | NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in the PDF asset processing workflow |
 
@@ -220,23 +220,21 @@ The current implementation does not yet provide:
 - AI-assisted document interpretation.
 - Full-text or vector search.
 - General-purpose background document processing.
-- Complete production authentication and authorization.
+- General user self-registration, password recovery, and a production identity provider.
+- Hard CPU/memory resource isolation for PDF parsing.
+
+### Sprint 9 delivered scope and boundaries
+
+- Users are provisioned by a one-time owner bootstrap command; login uses Argon2id password verification and signed HS256 access tokens with issuer and expiry validation.
+- Workspace roles are `owner`, `admin`, `member`, and `viewer`. Owners/admins manage memberships; viewers have read-only access. Missing and cross-tenant resource IDs produce the same safe 404 response.
+- All currently exposed tenant-owned project, file, registration, processing-operation, and extraction routes require membership-based authorization. This does not claim that future routes are protected automatically; route reviews and tests remain required.
+- `/health/live` does not query dependencies. `/health/ready` checks PostgreSQL, Redis, and local storage availability with bounded timeouts. `/health/metrics` is authenticated and returns global aggregate counts only.
+- PDF parsing occurs in a spawned child process. Input size, page count, extracted-text output size, and wall-clock duration have configurable limits. Timeouts trigger bounded termination attempts; a surviving child remains owned by a reaper until confirmed exit. There is no OS-enforced memory limit, CPU quota, or container sandbox.
+- Exact environment variables, bootstrap, worker commands, endpoint usage, retry diagnostics, and operational limits are documented in `docs/OPERATIONS.md`.
 
 ## 6. Verification Baseline
 
-The latest recorded full regression run reported:
-
-| Verification | Result |
-|---|---|
-| Ruff | Passed |
-| mypy | Passed |
-| Pytest passed | 339 |
-| Pytest skipped | 16 |
-| Pytest failed | 0 |
-
-The skipped tests relate to symbolic-link operations unavailable in the Windows test environment.
-
-This is a development verification baseline, not a claim of production certification.
+The authoritative current development verification results—including the full test and Windows-specific skip counts, repository-wide and edited-file formatting checks, mypy, and read-only Alembic checks—are maintained in the README's [Current verification](../README.md#current-verification) table. Historical counts are not repeated here as current results. This development verification is not a claim of production certification.
 
 ## 7. Requirement Governance
 

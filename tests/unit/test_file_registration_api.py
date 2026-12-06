@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 from backend.app.api.file_registration import get_staging_backend
+from backend.app.core.authorization import require_project_writer
 from backend.app.core.config import get_settings
 from backend.app.db.session import get_db_session
 from backend.app.main import app
@@ -43,6 +44,7 @@ def registration_client(
         yield AsyncMock(spec=AsyncSession)
 
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[require_project_writer] = lambda: None
     app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
         max_upload_size_bytes=1024,
         storage_backend="local",
@@ -58,6 +60,7 @@ def registration_client(
             yield client, staging, staged_objects, admit_mock
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(require_project_writer, None)
         app.dependency_overrides.pop(get_settings, None)
         app.dependency_overrides.pop(get_staging_backend, None)
 

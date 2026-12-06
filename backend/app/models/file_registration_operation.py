@@ -125,6 +125,7 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "status",
             "lease_expires_at",
         ),
+        Index("ix_file_registration_operations_created_at", "created_at"),
     )
 
     project_id: Mapped[UUID] = mapped_column(
@@ -202,6 +203,16 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=0,
         server_default="0",
+    )
+
+    last_attempt_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    last_attempt_finished_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     lease_generation: Mapped[int] = mapped_column(

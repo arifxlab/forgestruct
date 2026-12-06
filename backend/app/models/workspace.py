@@ -10,6 +10,7 @@ from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.project import Project
+    from backend.app.models.workspace_membership import WorkspaceMembership
 
 
 class Workspace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -32,5 +33,12 @@ class Workspace(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     projects: Mapped[list[Project]] = relationship(
         "Project",
         back_populates="workspace",
+        passive_deletes=True,
+    )
+
+    memberships: Mapped[list[WorkspaceMembership]] = relationship(
+        "WorkspaceMembership",
+        back_populates="workspace",
+        cascade="all, delete-orphan",
         passive_deletes=True,
     )

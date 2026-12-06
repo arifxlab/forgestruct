@@ -5,6 +5,13 @@ from uuid import UUID, uuid4
 
 import pytest
 from backend.app.api.file_registration import get_staging_backend
+from backend.app.core.authorization import (
+    require_file_asset_reader,
+    require_file_asset_writer,
+    require_processing_operation_reader,
+    require_project_reader,
+    require_project_writer,
+)
 from backend.app.core.config import get_settings
 from backend.app.db.session import get_db_session
 from backend.app.main import app
@@ -109,6 +116,11 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
             yield session
 
     app.dependency_overrides[get_db_session] = override_db_session
+    app.dependency_overrides[require_file_asset_reader] = lambda: None
+    app.dependency_overrides[require_file_asset_writer] = lambda: None
+    app.dependency_overrides[require_project_reader] = lambda: None
+    app.dependency_overrides[require_project_writer] = lambda: None
+    app.dependency_overrides[require_processing_operation_reader] = lambda: None
     app.dependency_overrides[get_settings] = lambda: settings
     app.dependency_overrides[get_staging_backend] = lambda: staging
 
@@ -282,5 +294,10 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(require_file_asset_reader, None)
+        app.dependency_overrides.pop(require_file_asset_writer, None)
+        app.dependency_overrides.pop(require_project_reader, None)
+        app.dependency_overrides.pop(require_project_writer, None)
+        app.dependency_overrides.pop(require_processing_operation_reader, None)
         app.dependency_overrides.pop(get_settings, None)
         app.dependency_overrides.pop(get_staging_backend, None)

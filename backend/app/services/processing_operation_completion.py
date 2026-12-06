@@ -90,6 +90,7 @@ async def complete_processing_operation(
                 next_attempt_at=None,
                 last_error_code=None,
                 last_error=None,
+                last_attempt_finished_at=func.clock_timestamp(),
             )
             .returning(ProcessingOperation.id)
         )

@@ -6,9 +6,12 @@ from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import ProcessingOperationStatus
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.services.processing_claim import ProcessingClaim
+
+logger = get_logger(__name__)
 
 
 class ProcessingClaimConfigurationError(ValueError):
@@ -103,6 +106,16 @@ async def claim_next_processing_operation(
                 operation.lease_owner = None
                 operation.lease_expires_at = None
                 operation.next_attempt_at = None
+                logger.warning(
+                    "Processing operation exhausted its attempts",
+                    extra={
+                        "event": "processing_attempts_exhausted",
+                        "operation_id": operation.id,
+                        "worker_id": worker_id,
+                        "outcome": ProcessingOperationStatus.NEEDS_ATTENTION.value,
+                        "error_code": "PROCESSING_ATTEMPTS_EXHAUSTED",
+                    },
+                )
                 await session.flush()
                 continue
 
@@ -119,6 +132,8 @@ async def claim_next_processing_operation(
             operation.lease_owner = normalized_worker_id
             operation.lease_expires_at = lease_expires_at
             operation.next_attempt_at = None
+            operation.last_attempt_started_at = database_now
+            operation.last_attempt_finished_at = None
             await session.flush()
 
             return ProcessingClaim(

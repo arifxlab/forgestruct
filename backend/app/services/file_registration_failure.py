@@ -6,9 +6,12 @@ from enum import StrEnum
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
+
+logger = get_logger(__name__)
 
 
 class RegistrationFailureDisposition(StrEnum):
@@ -197,6 +200,7 @@ async def transition_registration_failure(
         ),
         "last_error_code": normalized_code,
         "last_error": normalized_message,
+        "last_attempt_finished_at": func.clock_timestamp(),
     }
 
     async with session.begin():
@@ -223,7 +227,24 @@ async def transition_registration_failure(
                 "Registration lease is expired or no longer owned by this worker."
             )
 
-        return RegistrationFailureResult(
+        result = RegistrationFailureResult(
             status=transitioned.status,
             next_attempt_at=transitioned.next_attempt_at,
         )
+
+    logger.info(
+        "Registration operation failure transition persisted",
+        extra={
+            "event": (
+                "registration_retry_scheduled"
+                if result.status == FileRegistrationStatus.RETRY_WAIT
+                else "registration_operation_transitioned"
+            ),
+            "operation_id": claim.operation_id,
+            "worker_id": claim.lease_owner,
+            "outcome": result.status.value,
+            "error_code": normalized_code,
+            "next_attempt_at": result.next_attempt_at,
+        },
+    )
+    return result

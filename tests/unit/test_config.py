@@ -43,6 +43,20 @@ def test_processing_worker_poll_interval_is_configurable() -> None:
     assert settings.processing_worker_poll_interval_seconds == 5
 
 
+def test_pdf_shutdown_drain_timeout_is_configurable() -> None:
+    settings = build_settings(processing_pdf_shutdown_drain_seconds=0)
+
+    assert settings.processing_pdf_shutdown_drain_seconds == 0
+
+
+def test_pdf_shutdown_drain_timeout_environment_variable(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS", "1.25")
+
+    settings = build_settings()
+
+    assert settings.processing_pdf_shutdown_drain_seconds == 1.25
+
+
 @pytest.mark.parametrize("value", [1.0, 1.5, 2.0])
 def test_accepts_finite_processing_retry_backoff_multiplier(value: float) -> None:
     settings = build_settings(processing_retry_backoff_multiplier=value)
@@ -61,6 +75,38 @@ def test_rejects_processing_retry_backoff_multiplier_below_one() -> None:
         build_settings(processing_retry_backoff_multiplier=0.99)
 
 
+@pytest.mark.parametrize("value", [float("inf"), float("-inf"), float("nan")])
+def test_rejects_non_finite_registration_retry_backoff_multiplier(value: float) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(registration_retry_backoff_multiplier=value)
+
+
+def test_empty_optional_jwt_signing_key_uses_secret_key_fallback() -> None:
+    settings = build_settings(jwt_signing_key="")
+
+    assert settings.jwt_signing_key is None
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("processing_pdf_max_input_bytes", 0),
+        ("processing_pdf_max_pages", 0),
+        ("processing_pdf_max_output_bytes", -1),
+        ("processing_pdf_timeout_seconds", float("inf")),
+        ("processing_pdf_timeout_seconds", float("nan")),
+        ("processing_pdf_shutdown_drain_seconds", -1),
+        ("processing_pdf_shutdown_drain_seconds", float("inf")),
+        ("health_check_timeout_seconds", 0),
+        ("health_check_timeout_seconds", float("inf")),
+        ("access_token_expire_minutes", 0),
+    ],
+)
+def test_rejects_invalid_sprint_nine_configuration(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(**{field: value})
+
+
 @pytest.mark.parametrize("value", [0, -1])
 def test_rejects_non_positive_processing_worker_poll_interval(value: int) -> None:
     with pytest.raises(ValidationError):
@@ -71,6 +117,22 @@ def test_rejects_non_positive_processing_worker_poll_interval(value: int) -> Non
 def test_rejects_non_positive_processing_attempt_limit(value: int) -> None:
     with pytest.raises(ValidationError):
         build_settings(processing_worker_max_attempts=value)
+
+
+@pytest.mark.parametrize(
+    ("field", "value"),
+    [
+        ("auth_login_ip_limit_per_minute", 0),
+        ("auth_login_account_limit_per_minute", 0),
+        ("auth_login_max_concurrent_verifications", 0),
+        ("auth_login_verification_wait_seconds", 0),
+        ("auth_login_verification_wait_seconds", float("inf")),
+        ("auth_login_verification_wait_seconds", float("nan")),
+    ],
+)
+def test_rejects_invalid_login_protection_configuration(field: str, value: object) -> None:
+    with pytest.raises(ValidationError):
+        build_settings(**{field: value})
 
 
 def test_rejects_processing_retry_cap_below_initial_delay() -> None:

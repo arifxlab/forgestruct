@@ -150,6 +150,7 @@ class LocalStorageBackend:
                     logger.warning(
                         "Unable to clean up temporary storage file",
                         extra={
+                            "event": "storage_temporary_file_cleanup_failed",
                             "storage_key": storage_key,
                             "temporary_path": str(temporary_path),
                         },
@@ -244,7 +245,10 @@ class LocalStorageBackend:
                     except OSError:
                         logger.warning(
                             "Unable to close a file descriptor for copied storage object",
-                            extra={"storage_key": storage_key},
+                            extra={
+                                "event": "storage_descriptor_close_failed",
+                                "storage_key": storage_key,
+                            },
                             exc_info=True,
                         )
 

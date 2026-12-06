@@ -179,6 +179,8 @@ async def _compensate_storage_write(
         logger.exception(
             "Failed to compensate for file registration failure",
             extra={
+                "event": "registration_storage_compensation_failed",
+                "error_code": "registration_storage_compensation_failed",
                 "storage_key": storage_key,
                 "project_id": str(project_id),
             },

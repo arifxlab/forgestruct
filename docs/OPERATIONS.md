@@ -1,0 +1,164 @@
+# ForgeStruct Operations Guide
+
+This guide documents the currently implemented development and operational procedures. It does not claim production certification or OS-level sandboxing.
+
+## Configuration and secrets
+
+Copy `.env.example` to `.env` for local work and replace placeholders. Required infrastructure settings include `DATABASE_URL`, `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND`. Permanent and staging storage use local paths by default.
+
+Security and runtime settings:
+
+| Variable | Default | Behavior |
+|---|---:|---|
+| `SECRET_KEY` | required | JWT signing fallback; production requires at least 32 characters and `APP_DEBUG=false` |
+| `JWT_SIGNING_KEY` | unset | Optional separate HS256 signing secret; when set, must be at least 32 characters and not a placeholder |
+| `ACCESS_TOKEN_EXPIRE_MINUTES` | `30` | Access-token lifetime, limited to 1–1440 minutes |
+| `AUTH_LOGIN_IP_LIMIT_PER_MINUTE` | `30` | Maximum login requests from one direct client IP per minute |
+| `AUTH_LOGIN_ACCOUNT_LIMIT_PER_MINUTE` | `10` | Maximum login requests for one HMAC-pseudonymized account key per minute |
+| `AUTH_LOGIN_MAX_CONCURRENT_VERIFICATIONS` | `4` | Per-process upper bound for concurrent Argon2 verifications |
+| `AUTH_LOGIN_VERIFICATION_WAIT_SECONDS` | `1.0` | Maximum time a login waits for a verification slot |
+| `PROCESSING_PDF_MAX_INPUT_BYTES` | `104857600` | Maximum parser input (100 MiB) |
+| `PROCESSING_PDF_MAX_PAGES` | `1000` | Maximum accepted page count |
+| `PROCESSING_PDF_MAX_OUTPUT_BYTES` | `20971520` | Maximum total extracted UTF-8 text (20 MiB) |
+| `PROCESSING_PDF_TIMEOUT_SECONDS` | `120` | Wall-clock parser timeout; termination and kill are attempted with bounded waits, but a surviving child remains owned by the reaper |
+| `PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS` | `5.0` | Per-process shutdown drain deadline; finite values `>= 0` are accepted, and expiry leaves unresolved work tracked |
+| `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
+
+Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
+
+PDF parser execution ownership is process-wide. Admission is bounded to four worker threads and eight total executions (running plus queued); excess work is rejected immediately as a retryable infrastructure failure. The registry retains accepted work independently of its asyncio caller, including input temporary directories. One reaper thread owns surviving child handles and result directories, checking child exit at a fixed 0.1-second interval; it does not create a thread per child. Reaper startup makes at most two attempts per trigger; a later drain retries when unresolved children remain. Startup failure is logged and leaves the child, result directory, and admission slot tracked. A persistent survivor remains tracked and retains its resources and admission capacity until exit and cleanup are confirmed.
+
+## Database setup
+
+Apply the current schema before starting the API or workers:
+
+```powershell
+uv run alembic upgrade head
+```
+
+Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations.
+
+## Initial owner and user provisioning
+
+Create the first owner and workspace once. Set the following values in the process environment (or a protected one-time environment file) and run the command; the password is never a command-line argument:
+
+```powershell
+$env:BOOTSTRAP_EMAIL = 'owner@example.test'
+$env:BOOTSTRAP_PASSWORD = 'replace-with-a-long-random-password'
+$env:BOOTSTRAP_WORKSPACE_NAME = 'Example Workspace'
+uv run python -m scripts.bootstrap_owner
+```
+
+The bootstrap command creates one user, one workspace, and an `owner` membership in one database transaction. It is not an idempotent reset tool; a duplicate email fails on the unique index. Remove the bootstrap variables from the environment after use.
+
+For an installation that already contains workspaces/projects, do not create or select a replacement workspace. Apply the migration, provision or identify the intended user, then assign ownership to the explicit existing workspace UUID:
+
+```powershell
+$env:OWNER_WORKSPACE_ID = '00000000-0000-0000-0000-000000000000'
+$env:OWNER_EMAIL = 'owner@example.test'
+# Set only if this email does not already identify a provisioned user.
+$env:OWNER_PASSWORD = 'replace-with-a-long-random-password'
+uv run python -m scripts.assign_workspace_owner
+```
+
+The command verifies the supplied workspace and user, creates or updates that user's owner membership transactionally, and is safe to rerun. It never chooses a workspace or changes project data. Keep the command and database credentials restricted to trusted operators; ownership cannot be bootstrapped through an authenticated user-facing endpoint.
+
+Provision additional unassigned users through a trusted operator command, then grant membership from an owner/admin account:
+
+```powershell
+$env:CREATE_USER_EMAIL = 'member@example.test'
+$env:CREATE_USER_PASSWORD = 'replace-with-a-long-random-password'
+uv run python -m scripts.create_user
+```
+
+Passwords must be 12–1024 characters and are hashed with Argon2id (`pwdlib`). There is no public self-registration, password-reset, MFA, or external identity-provider flow yet.
+
+Provision the initial platform operator separately from workspace roles, using a trusted host/process environment:
+
+```powershell
+$env:PLATFORM_OPERATOR_EMAIL = 'operator@example.test'
+$env:PLATFORM_OPERATOR_PASSWORD = 'replace-with-a-long-random-password'
+uv run python -m scripts.provision_platform_operator
+```
+
+For an existing user, omit `PLATFORM_OPERATOR_PASSWORD`; the command grants the dedicated platform capability without changing workspace memberships. Workspace `owner`/`admin` roles do not confer operator access. The command may create the first operator account when given a password; protect its execution and database credentials as a privileged administrative action.
+
+## Authentication and workspace access
+
+Authenticate with `POST /auth/login`:
+
+```json
+{"email":"owner@example.test","password":"your-password"}
+```
+
+The response contains a signed HS256 bearer token and `expires_in`. Send it as `Authorization: Bearer <access_token>`; `GET /auth/me` verifies token signature, expiry, issuer, access-token type, and that the user is active. Invalid and expired tokens, unknown users, and wrong passwords return a generic authentication error.
+
+Login attempts are limited independently by direct client IP and HMAC-pseudonymized normalized account identifier using Redis. Redis/rate-limit failures fail closed with a safe `503` response. Argon2 verification is also bounded by a per-process semaphore; saturation returns a safe `503` rather than accumulating unbounded verification work. Configure trusted-proxy handling at the ingress and do not treat untrusted forwarded headers as client identity.
+
+Roles and capabilities:
+
+| Role | Tenant reads | File/PDF writes | Manage membership |
+|---|---:|---:|---:|
+| `owner` | Yes | Yes | Yes; may grant any role |
+| `admin` | Yes | Yes | Yes; cannot grant `owner` or `admin` |
+| `member` | Yes | Yes | No |
+| `viewer` | Yes | No | No |
+
+Owners/admins use `GET` and `POST /workspaces/{workspace_id}/members`, `PATCH /workspaces/{workspace_id}/members/{membership_id}`, and `DELETE` on the same membership path. A workspace must retain at least one owner. Only provisioned users can be added; membership operations do not create credentials.
+
+All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF extraction admission/results, and membership administration. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
+
+## API, worker lifecycle, and shutdown
+
+Run the API and both durable workers in separate processes:
+
+```powershell
+uv run uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
+uv run python -m backend.app.workers.registration
+uv run python -m backend.app.workers.processing
+```
+
+Workers handle `SIGINT`/`SIGTERM`, stop polling, close parser admission, drain parser executions and child-reaper ownership, then dispose their database resources. The API lifespan uses the same process-wide owner and ordering before closing Redis/database resources. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
+
+## Health and metrics
+
+- `GET /health/live` is liveness only and does not query external dependencies.
+- `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, plus expired processing leases. Restrict this operational endpoint at the network ingress as well as requiring an operator token.
+
+Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. There is no Prometheus exporter, external metrics service, or high-cardinality time-series retention. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
+
+## Logs and request diagnostics
+
+HTTP responses include an `X-Request-ID`. A valid incoming UUID request ID is preserved; malformed IDs are replaced with a generated UUID. Application JSON logs use allowlisted fields and safe event codes. Operational identifiers can include `request_id`, `workspace_id`, `project_id`, `file_asset_id`, `operation_id`, and `worker_id`; failure events may include a fixed `error_code` and retry outcome/time.
+
+The formatter does not emit raw log messages, interpolation arguments, exception text/tracebacks, arbitrary `extra` values, passwords, bearer tokens, document text, or file metadata. This safety applies to the configured application JSON handler; deployments must not attach an alternate handler that serializes raw `LogRecord` objects.
+
+## Retry and stuck-operation investigation
+
+Use the authenticated `/health/metrics` snapshot to see retry totals, status counts, oldest pending/retry age, and currently expired processing leases. Inspect individual durable operation rows using a restricted database account when a specific ID needs investigation. `NEEDS_ATTENTION` indicates attempts were exhausted; the workers emit `registration_attempts_exhausted` or `processing_attempts_exhausted` events. Reconcile only through a reviewed operational procedure—do not manually clear leases or increment fencing generations while workers may still be running.
+
+Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. There is no automatic administrative retry/reset API. A lease is recovered by the corresponding worker using database time and existing fencing.
+
+## PDF processing safety and limits
+
+PDF parsing is performed in a spawned child process. The parent enforces configured input bytes, page count, extracted-text bytes, and wall-clock execution time. On cleanup, termination and kill escalation each use bounded joins; pipe endpoints are closed, and the process handle is closed only after the child is confirmed stopped. A child still alive after those attempts is transferred, with its process handle and result directory, to the single PDF reaper. The reaper checks children at a fixed 0.1-second interval; persistent survivors remain explicitly tracked rather than being reported as terminated. A sentinel-based wait was not adopted because a single cross-platform waiter must also be woken when the registry adopts new children; the bounded polling loop remains the simpler one-thread handoff while preserving ownership. The parser execution registry retains its input temporary directory and admission slot until worker use and any child ownership are resolved. Invalid/encrypted/unsupported documents and configured limit violations are permanent failures; process startup, IPC, parser overload, and unexpected infrastructure failures use safe retryable classifications. Cleanup errors do not replace a primary processing exception.
+
+Both API lifespan and processing-worker shutdown close parser admission before starting the bounded drain. `PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS` defaults to `5.0`; settings validation accepts finite values greater than or equal to zero. If the deadline expires, shutdown logs safe counts of active executions and unresolved child survivors and leaves their records, process handles, and directories owned; expiry does not terminate a running thread or a persistent child. The single reaper continues checking unresolved children at its fixed interval while the process remains alive. `asyncio.run()` shuts down its loop's default executor, not this separate process-wide parser executor. Python's executor/interpreter shutdown hooks may still wait for running executor threads, and multiprocessing may perform additional child cleanup at interpreter exit; neither the application drain nor Python provides a hard process-exit deadline here. A child that never exits remains tracked and retains its resources until process termination or external intervention.
+
+The child-process boundary makes bounded termination attempts practical, but it does **not** impose an OS memory cap, CPU quota, syscall sandbox, or filesystem sandbox. A parser can consume substantial memory before a per-page text limit is observed, and a surviving child may continue running. Do not claim hard memory/CPU isolation; use OS/container-level limits at deployment if those guarantees are required. Originals remain immutable; processing uses a temporary copy.
+
+## Known limitations
+
+- No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.
+- Membership management is workspace-wide; there is no invitation lifecycle or audit-history table.
+- Metrics are synchronous aggregate database queries over a 30-day indexed rolling window and should also be protected from public high-rate traffic by ingress controls.
+- Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
+- PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
+- Authorization covers the API routes currently present; future tenant routes must add an appropriate reusable dependency and regression test.
+
+## Migration rollback warning
+
+Downgrading revision `9b20f81d3a6c` drops the `users` and `workspace_memberships` tables, including all password hashes and workspace roles. This removes application access to every workspace, including existing workspace/project data, which remains in the earlier schema but has no application owner assignment. Before rollback, take and verify a database backup and separately export any identity data needed for later restoration. The downgrade is intentionally destructive and is not guarded by a nonstandard Alembic refusal mechanism.
+
+Downgrading revision `c3f1978a4d21` also removes the `is_platform_operator` capability and both metrics indexes. Export the platform-operator grants before that rollback and re-provision them after re-upgrade; no user or workspace rows are removed by this later revision.

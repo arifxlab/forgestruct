@@ -186,6 +186,7 @@ class LocalDurableStaging:
             logger.warning(
                 "Unable to remove incoming staging file after publication",
                 extra={
+                    "event": "staging_file_publication_cleanup_failed",
                     "staging_key": staging_key,
                     "incoming_path": str(incoming_path),
                 },
@@ -214,7 +215,7 @@ class LocalDurableStaging:
         except OSError as exc:
             logger.warning(
                 "Unable to inspect incomplete staging file during cleanup",
-                extra={"staging_key": staging_key},
+                extra={"event": "staging_file_inspection_failed", "staging_key": staging_key},
                 exc_info=(
                     type(exc),
                     exc,
@@ -226,7 +227,7 @@ class LocalDurableStaging:
         if not stat.S_ISREG(file_stat.st_mode):
             logger.error(
                 "Refusing to remove a non-regular incoming staging path",
-                extra={"staging_key": staging_key},
+                extra={"event": "staging_file_removal_failed", "staging_key": staging_key},
             )
             return
 
@@ -235,7 +236,7 @@ class LocalDurableStaging:
         except OSError as exc:
             logger.warning(
                 "Unable to remove incomplete staging file",
-                extra={"staging_key": staging_key},
+                extra={"event": "staging_file_removal_failed", "staging_key": staging_key},
                 exc_info=(
                     type(exc),
                     exc,

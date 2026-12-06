@@ -27,6 +27,8 @@ The following capabilities are implemented in the current codebase.
 - Local filesystem storage backend.
 - Storage abstraction designed for additional backends.
 - File registration status and asset retrieval endpoints.
+- Password-based authentication with Argon2id hashes and signed bearer tokens.
+- Workspace membership roles enforced on project, file, registration, processing, and extraction APIs.
 
 ### File Intelligence
 
@@ -45,6 +47,13 @@ The following capabilities are implemented in the current codebase.
 - Persistent per-page extraction content.
 - API endpoints for processing and retrieving registered PDF assets.
 - Integration coverage for the complete upload-to-extraction lifecycle.
+- Child-process PDF parsing with configurable input, page, output-text, and wall-time limits.
+
+### Operations and Security
+
+- Separate liveness and dependency-aware readiness endpoints.
+- Platform-operator-only aggregate operation metrics for retries, pending age, execution duration, and expired leases.
+- Request/correlation IDs and allowlisted structured lifecycle logs.
 
 PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
 
@@ -60,6 +69,7 @@ PDF processing currently targets text-based extraction. OCR, scanned-document re
 | Database migrations | Alembic |
 | Cache and infrastructure | Redis |
 | PDF extraction | pypdf |
+| Password hashing and access tokens | pwdlib (Argon2id) and PyJWT |
 | Storage | Local filesystem with storage abstraction |
 | Dependency management | uv |
 | Containerization | Docker and Docker Compose |
@@ -201,6 +211,14 @@ uv run python -m backend.app.workers.registration
 
 The API and registration worker run as separate processes.
 
+Run the processing worker in a separate process as well:
+
+```powershell
+uv run python -m backend.app.workers.processing
+```
+
+For initial setup, authentication, workspace roles, health, metrics, and PDF resource-limit details, see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+
 API documentation is available at:
 
 ```text
@@ -235,7 +253,7 @@ uv run alembic check
 
 ## Project Status
 
-**Current implementation:** Sprint 7 — Complete PDF upload, registration, and extraction lifecycle.
+**Current implementation:** Sprint 9 — Authentication, workspace authorization, observability, and bounded PDF processing are implemented. Hard PDF memory/CPU isolation and self-service identity features remain deferred.
 
 ### Completed engineering work
 
@@ -254,23 +272,24 @@ uv run alembic check
 
 ### Current verification
 
-Latest full regression run:
+**Last verified:** 2026-12-06, Windows x64, Python 3.12.14.
 
-- 350 passed.
-- 16 skipped.
-- 0 failed.
+| Check | Result |
+|---|---|
+| Focused PDF extraction, parser lifecycle, API/lifecycle integration tests | 37 passed (12.78s, exit 0) |
+| API lifespan and processing-worker shutdown tests | 14 passed (0.64s, exit 0) |
+| Full pytest suite | 567 passed, 16 skipped, 0 failed (252.98s, exit 0) |
+| `ruff check backend tests` | Passed (exit 0) |
+| `ruff format --check` on the four edited Python files | Passed (exit 0) |
+| `ruff format --check backend tests` | Not clean (exit 1): four other files require formatting; see below |
+| `mypy backend` | Passed (77 source files, exit 0) |
+| `alembic current` | `c3f1978a4d21 (head)` (exit 0) |
+| `alembic check` | No new upgrade operations detected (exit 0) |
+| `git diff --check` | Passed (exit 0; Git emitted only the `uv.lock` LF-to-CRLF warning) |
 
-The skipped tests are associated with symbolic-link operations unavailable in the Windows test environment.
+All 16 skips were Windows-specific symbolic-link creation checks: 11 in `tests/unit/staging/test_local.py`, one in `tests/unit/storage/test_copy_to.py`, and four in `tests/unit/storage/test_local.py`. No other skips were reported. The repository-wide format check identified `backend/app/models/pdf_extraction.py`, `backend/app/services/pdf_extraction_persistence.py`, `backend/app/services/pdf_processing.py`, and `tests/integration/test_pdf_processing_integration.py`; these unrelated files were not reformatted. Formatting on the four Python files edited for this remediation passed.
 
-Additional verification:
-
-- Ruff checks passed.
-- mypy checks passed.
-- Alembic current revision: `49972ecf9ff8 (head)`.
-- Alembic schema consistency check passed.
-- Focused registration and PDF integration tests: 5 passed.
-
-These results describe the latest observed verification run; rerun checks after subsequent changes.
+The focused checks overlap with the full-suite result. Alembic checks were read-only; no migration or migration downgrade/re-upgrade was performed. No OS-level PDF memory/CPU isolation or sandbox is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## Roadmap
 

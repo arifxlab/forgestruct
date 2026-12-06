@@ -6,6 +6,11 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from backend.app.core.authorization import (
+    require_file_asset_reader,
+    require_file_asset_writer,
+    require_processing_operation_reader,
+)
 from backend.app.db.session import get_db_session
 from backend.app.main import app
 from backend.app.models.enums import (
@@ -31,12 +36,18 @@ def client() -> AsyncGenerator[tuple[TestClient, AsyncMock], None]:
         yield session
 
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[require_file_asset_reader] = lambda: None
+    app.dependency_overrides[require_file_asset_writer] = lambda: None
+    app.dependency_overrides[require_processing_operation_reader] = lambda: None
 
     try:
         with TestClient(app) as test_client:
             yield test_client, session
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(require_file_asset_reader, None)
+        app.dependency_overrides.pop(require_file_asset_writer, None)
+        app.dependency_overrides.pop(require_processing_operation_reader, None)
 
 
 def make_operation(operation_id, file_asset_id) -> SimpleNamespace:

@@ -8,7 +8,9 @@ import backend.app.models.ingestion_batch  # noqa: F401
 import backend.app.models.pdf_extraction  # noqa: F401
 import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.project  # noqa: F401
+import backend.app.models.user  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
+import backend.app.models.workspace_membership  # noqa: F401
 from alembic import context
 from backend.app.core.config import get_settings
 from backend.app.db.base import Base

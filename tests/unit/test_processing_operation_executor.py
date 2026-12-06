@@ -19,6 +19,8 @@ from backend.app.services.pdf_extraction import (
     PdfExtractionResult,
     PdfMetadata,
     PdfPageText,
+    PdfProcessingInfrastructureError,
+    PdfResourceLimitError,
     UnsupportedDocumentFormatError,
 )
 from backend.app.services.processing_claim import ProcessingClaim
@@ -117,7 +119,7 @@ def build_executor_with_blocking_parser(
     parser_file_checks: list[bool] = []
     loop = asyncio.get_running_loop()
 
-    def blocking_parser(path: Path) -> PdfExtractionResult:
+    def blocking_parser(path: Path, **_limits: object) -> PdfExtractionResult:
         parser_paths.append(path)
         parser_file_checks.append(path.is_file())
         loop.call_soon_threadsafe(parser_started.set)
@@ -146,7 +148,7 @@ def build_executor_with_blocking_parser(
         "create_storage_backend_for",
         Mock(return_value=TestStorage()),
     )
-    monkeypatch.setattr(pdf_extraction, "_extract_pdf_sync", blocking_parser)
+    monkeypatch.setattr(pdf_extraction, "_run_pdf_process", blocking_parser)
 
     return (
         ProcessingOperationExecutor(session_factory, build_settings()),
@@ -198,9 +200,19 @@ async def test_successful_execution_extracts_then_completes(
             "PDF_UNSUPPORTED_FORMAT",
         ),
         (
+            InvalidPdfError("malformed PDF data"),
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_INVALID",
+        ),
+        (
             EncryptedPdfError("password=private-value"),
             ProcessingFailureDisposition.PERMANENT,
             "PDF_ENCRYPTED",
+        ),
+        (
+            PdfResourceLimitError("PDF_PROCESSING_TIMEOUT", "untrusted input details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "PDF_PROCESSING_TIMEOUT",
         ),
         (
             FileAssetNotFoundError("asset details must not be stored"),
@@ -211,6 +223,11 @@ async def test_successful_execution_extracts_then_completes(
             RuntimeError("token=private-value; document contents"),
             ProcessingFailureDisposition.RETRYABLE,
             "PDF_EXTRACTION_FAILED",
+        ),
+        (
+            PdfProcessingInfrastructureError("private process startup detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "PDF_PROCESSING_INFRASTRUCTURE_ERROR",
         ),
     ],
 )
@@ -438,6 +455,52 @@ async def test_executor_cancellation_waits_for_parser_before_temporary_file_clea
             execution.cancel()
         with suppress(asyncio.CancelledError, Exception):
             await asyncio.wait_for(execution, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_cancelled_processing_caller_retains_real_input_directory_until_worker_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_claim()
+    (
+        executor,
+        parser_started,
+        parser_release,
+        parser_finished,
+        parser_paths,
+        parser_file_checks,
+    ) = build_executor_with_blocking_parser(monkeypatch)
+    monkeypatch.setattr(pdf_extraction, "_PARSER_CANCELLATION_WAIT_SECONDS", 0.05)
+
+    execution = asyncio.create_task(executor.process_claim(claim))
+    try:
+        await asyncio.wait_for(parser_started.wait(), timeout=1)
+        actual_input = parser_paths[0]
+        assert actual_input.is_file()
+        assert actual_input.parent.is_dir()
+
+        execution.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await asyncio.wait_for(execution, timeout=1)
+
+        assert not parser_finished.is_set()
+        assert parser_file_checks == [True]
+        assert actual_input.is_file()
+        assert actual_input.parent.is_dir()
+
+        parser_release.set()
+        assert await pdf_extraction.drain_pdf_parser_executions(1.0) == 0
+        assert parser_finished.is_set()
+        assert parser_file_checks == [True, True]
+        assert not actual_input.exists()
+        assert not actual_input.parent.exists()
+    finally:
+        parser_release.set()
+        if not execution.done():
+            execution.cancel()
+        with suppress(asyncio.CancelledError, Exception):
+            await asyncio.wait_for(execution, timeout=1)
+        await pdf_extraction.drain_pdf_parser_executions(1.0)
 
 
 @pytest.mark.asyncio

@@ -46,6 +46,7 @@ async def create_operation(
     lease_expires_at: datetime | None = None,
     next_attempt_at: datetime | None = None,
     created_at: datetime | None = None,
+    last_attempt_started_at: datetime | None = None,
 ) -> FileRegistrationOperation:
     operation = FileRegistrationOperation(
         project_id=project.id,
@@ -66,6 +67,7 @@ async def create_operation(
         lease_expires_at=lease_expires_at,
         next_attempt_at=next_attempt_at,
         created_at=created_at,
+        last_attempt_started_at=last_attempt_started_at,
     )
     session.add(operation)
     await session.flush()
@@ -237,6 +239,17 @@ async def test_exhausted_operation_moves_to_attention_without_blocking_work(
         status=FileRegistrationStatus.PENDING,
         created_at=datetime.now(UTC) - timedelta(minutes=1),
     )
+    expired_at_max_attempts = await create_operation(
+        db_session,
+        project,
+        status=FileRegistrationStatus.PROCESSING,
+        attempt_count=8,
+        lease_generation=3,
+        lease_owner="dead-registration-worker",
+        lease_expires_at=datetime.now(UTC) - timedelta(minutes=1),
+        created_at=datetime.now(UTC) - timedelta(minutes=3),
+        last_attempt_started_at=datetime.now(UTC) - timedelta(minutes=2),
+    )
 
     claim = await claim_next_registration(
         db_session,
@@ -258,6 +271,15 @@ async def test_exhausted_operation_moves_to_attention_without_blocking_work(
     assert exhausted_persisted.lease_owner is None
     assert exhausted_persisted.lease_expires_at is None
     assert exhausted_persisted.next_attempt_at is None
+
+    recovered_persisted = await db_session.get(
+        FileRegistrationOperation,
+        expired_at_max_attempts.id,
+    )
+    assert recovered_persisted is not None
+    assert recovered_persisted.status == FileRegistrationStatus.NEEDS_ATTENTION
+    assert recovered_persisted.last_attempt_started_at is not None
+    assert recovered_persisted.last_attempt_finished_at is None
 
 
 async def create_committed_operations(

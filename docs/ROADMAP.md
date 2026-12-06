@@ -2,7 +2,7 @@
 
 **Document Version:** 0.5
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-03
+**Last Updated:** 2026-12-05
 
 ## 1. Product Vision
 
@@ -355,7 +355,7 @@ Make extracted file content searchable and retrievable.
 
 ## 15. M10 — Security, Reliability and Scale
 
-**Status: Planned**
+**Status: In Progress**
 
 ### Objectives
 
@@ -363,13 +363,13 @@ Strengthen operational safety and reliability as supported workloads expand.
 
 ### Planned capabilities
 
-- Authentication and authorization.
-- Project-level access enforcement.
-- Upload and processing limits.
-- Resource isolation.
+- Authentication and workspace role authorization (implemented in Sprint 9 for current API routes).
+- Project-level access enforcement (implemented at the API boundary for current tenant routes).
+- Upload and processing limits (partial; PDF input/pages/output/wall-time are bounded).
+- Resource isolation (partial; bounded terminate/kill attempts report a surviving child, but do not guarantee its termination; no hard memory/CPU sandbox).
 - Rate limiting.
 - Security auditing.
-- Observability and metrics.
+- Liveness/readiness, allowlisted structured logs, and aggregate database metrics (implemented in Sprint 9).
 - Reliability and load testing.
 - Recovery procedures.
 
@@ -397,31 +397,19 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**Sprint 7 — PDF upload, registration, and extraction lifecycle.**
+**Sprint 9 — workspace authorization, operational diagnostics, and bounded PDF processing.**
 
-Sprint 7 completes the implementation of the upload-to-registration-to-PDF-extraction workflow, including durable registration operations, a separate registration worker, file asset retrieval, and persisted PDF extraction retrieval.
+Sprint 9 adds authenticated workspace roles to existing tenant routes, structured request/worker events, readiness and metrics, operation timing, and process-isolated PDF parsing limits while preserving Sprint 8 durable processing and registration invariants.
 
-**Implementation is complete; Sprint 7 closeout remains pending documentation review, final repository verification, and commit/push.**
+**Sprint 9 implementation and regression verification are complete. Disposable-database migration rollback verification remains deferred. Hard PDF memory/CPU isolation, self-service identity, and an external identity provider also remain deferred. No commit or push was performed.**
 
-### Latest full regression verification
+### Current verification record
 
-| Check | Result |
-|---|---|
-| Ruff | Passed |
-| mypy | Passed |
-| Pytest | 350 passed |
-| Skipped tests | 16 |
-| Failed tests | 0 |
+The authoritative, current test, skip, Ruff, mypy, and Alembic results are maintained in the README's [Current verification](../README.md#current-verification) table. This avoids presenting results from different historical runs as if they were the latest verification.
 
-The skipped tests are related to symbolic-link operations unavailable in the Windows test environment.
+The current full-suite result includes Windows-specific skips for symbolic-link creation. The current formatting result distinguishes the edited files from the repository-wide check, which still identifies unrelated formatting debt. Alembic current/check were read-only; a disposable-database downgrade/re-upgrade was not performed.
 
-### Additional verification
-
-- Focused registration and PDF lifecycle integration tests: 5 passed.
-- Alembic current revision: `49972ecf9ff8` (head).
-- Alembic schema consistency check: Passed.
-
-These results describe the latest observed verification run. Checks should be rerun after subsequent code changes.
+The full suite also covers health/readiness and sensitive-data logging. The unavailability of OS-level PDF resource isolation is a known limitation; see [`OPERATIONS.md`](OPERATIONS.md).
 
 ## 18. Delivery Strategy
 

@@ -46,7 +46,11 @@ class Settings(BaseSettings):
     registration_worker_max_attempts: int = Field(default=8, gt=0)
 
     registration_retry_initial_delay_seconds: int = Field(default=5, gt=0)
-    registration_retry_backoff_multiplier: float = Field(default=2.0, ge=1.0)
+    registration_retry_backoff_multiplier: float = Field(
+        default=2.0,
+        ge=1.0,
+        allow_inf_nan=False,
+    )
     registration_retry_max_delay_seconds: int = Field(default=900, gt=0)
     registration_retry_jitter_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
 
@@ -63,6 +67,29 @@ class Settings(BaseSettings):
     processing_retry_max_delay_seconds: int = Field(default=900, gt=0)
     processing_retry_jitter_ratio: float = Field(default=0.2, ge=0.0, le=1.0)
 
+    # PDF processing safety
+    processing_pdf_max_input_bytes: int = Field(default=104857600, gt=0)
+    processing_pdf_max_pages: int = Field(default=1000, gt=0)
+    processing_pdf_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_pdf_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        allow_inf_nan=False,
+    )
+    processing_pdf_shutdown_drain_seconds: float = Field(
+        default=5.0,
+        ge=0.0,
+        allow_inf_nan=False,
+    )
+
+    # Health probes
+    health_check_timeout_seconds: float = Field(
+        default=5.0,
+        gt=0.0,
+        le=10.0,
+        allow_inf_nan=False,
+    )
+
     # Storage
     storage_backend: Literal["local", "s3"] = "local"
     storage_local_path: str = "./data/storage"
@@ -76,6 +103,23 @@ class Settings(BaseSettings):
 
     # Security
     secret_key: SecretStr
+    jwt_signing_key: SecretStr | None = None
+    access_token_expire_minutes: int = Field(default=30, gt=0, le=1440)
+    auth_token_issuer: str = "forgestruct"
+    auth_login_ip_limit_per_minute: int = Field(default=30, gt=0, le=1000)
+    auth_login_account_limit_per_minute: int = Field(default=10, gt=0, le=1000)
+    auth_login_max_concurrent_verifications: int = Field(default=4, gt=0, le=64)
+    auth_login_verification_wait_seconds: float = Field(
+        default=1.0,
+        gt=0.0,
+        le=10.0,
+        allow_inf_nan=False,
+    )
+
+    @field_validator("jwt_signing_key", mode="before")
+    @classmethod
+    def empty_jwt_signing_key_is_unset(cls, value: object) -> object:
+        return None if value == "" else value
 
     @field_validator("app_name")
     @classmethod
@@ -120,6 +164,13 @@ class Settings(BaseSettings):
 
             if len(self.secret_key.get_secret_value()) < 32:
                 raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
+
+        if self.jwt_signing_key is not None:
+            signing_key = self.jwt_signing_key.get_secret_value()
+            if len(signing_key) < 32 or signing_key.startswith("CHANGE_ME"):
+                raise ValueError(
+                    "JWT_SIGNING_KEY must contain at least 32 non-placeholder characters."
+                )
 
         if self.ai_provider == "openai":
             if self.openai_api_key is None:

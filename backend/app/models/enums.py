@@ -8,6 +8,13 @@ class ProjectStatus(StrEnum):
     ARCHIVED = "archived"
 
 
+class WorkspaceRole(StrEnum):
+    OWNER = "owner"
+    ADMIN = "admin"
+    MEMBER = "member"
+    VIEWER = "viewer"
+
+
 class IngestionSourceType(StrEnum):
     SINGLE_FILE = "single_file"
     MULTIPLE_FILES = "multiple_files"

@@ -3,9 +3,12 @@ from datetime import timedelta
 from sqlalchemy import func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
+
+logger = get_logger(__name__)
 
 
 class RegistrationClaimConfigurationError(ValueError):
@@ -73,6 +76,16 @@ async def claim_next_registration(
                 operation.lease_owner = None
                 operation.lease_expires_at = None
                 operation.next_attempt_at = None
+                logger.warning(
+                    "Registration operation exhausted its attempts",
+                    extra={
+                        "event": "registration_attempts_exhausted",
+                        "operation_id": operation.id,
+                        "worker_id": worker_id,
+                        "outcome": FileRegistrationStatus.NEEDS_ATTENTION.value,
+                        "error_code": "REGISTRATION_ATTEMPTS_EXHAUSTED",
+                    },
+                )
                 await session.flush()
                 continue
 
@@ -87,6 +100,8 @@ async def claim_next_registration(
             operation.lease_owner = worker_id
             operation.lease_expires_at = database_now + timedelta(seconds=lease_seconds)
             operation.next_attempt_at = None
+            operation.last_attempt_started_at = database_now
+            operation.last_attempt_finished_at = None
 
             await session.flush()
 

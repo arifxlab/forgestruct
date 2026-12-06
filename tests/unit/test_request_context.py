@@ -3,10 +3,11 @@ import logging
 from uuid import UUID
 
 import pytest
-from backend.app.core.logging import JsonFormatter
+from backend.app.core.logging import JsonFormatter, RequestContextFilter
 from backend.app.core.request_context import (
     RequestContextMiddleware,
     get_request_id,
+    set_log_context,
 )
 from fastapi import FastAPI, Request
 from fastapi.testclient import TestClient
@@ -101,11 +102,12 @@ def test_json_formatter_includes_request_metadata() -> None:
         level=logging.INFO,
         pathname=__file__,
         lineno=1,
-        msg="HTTP request completed",
+        msg="sensitive request content must not be logged",
         args=(),
         exc_info=None,
     )
     record.request_id = "12345678-1234-5678-1234-567812345678"
+    record.event = "http_request_completed"
     record.method = "GET"
     record.path = "/health/live"
     record.status_code = 200
@@ -115,13 +117,76 @@ def test_json_formatter_includes_request_metadata() -> None:
     payload = json.loads(formatted)
 
     assert payload["level"] == "INFO"
-    assert payload["message"] == "HTTP request completed"
+    assert payload["event"] == "http_request_completed"
     assert payload["request_id"] == record.request_id
     assert payload["method"] == "GET"
     assert payload["path"] == "/health/live"
     assert payload["status_code"] == 200
     assert payload["duration_ms"] == 4.25
     assert "timestamp" in payload
+
+
+def test_json_formatter_excludes_message_arguments_exceptions_and_unapproved_fields() -> None:
+    record = logging.LogRecord(
+        name="forgestruct.test",
+        level=logging.ERROR,
+        pathname=__file__,
+        lineno=1,
+        msg="document=%s password=%s",
+        args=("private document text", "private password"),
+        exc_info=None,
+    )
+    record.event = "processing_operation_execution_failed"
+    record.access_token = "secret-token-value"
+    record.document_text = "private document text"
+    record.error_code = "safe_error_code"
+    record.exc_info = (
+        RuntimeError,
+        RuntimeError("private exception data"),
+        None,
+    )
+
+    formatted = JsonFormatter().format(record)
+
+    assert "private document text" not in formatted
+    assert "private password" not in formatted
+    assert "secret-token-value" not in formatted
+    assert "private exception data" not in formatted
+    assert "processing_operation_execution_failed" in formatted
+    assert "safe_error_code" in formatted
+
+
+def test_request_context_filter_propagates_safe_identifiers() -> None:
+    application = FastAPI()
+    application.add_middleware(RequestContextMiddleware)
+
+    @application.get("/context/logging")
+    async def read_context() -> dict[str, str | None]:
+        set_log_context(workspace_id="workspace-123", project_id="project-456")
+        record = logging.LogRecord(
+            name="forgestruct.test",
+            level=logging.INFO,
+            pathname=__file__,
+            lineno=1,
+            msg="untrusted text is not emitted",
+            args=(),
+            exc_info=None,
+        )
+        RequestContextFilter().filter(record)
+        payload = json.loads(JsonFormatter().format(record))
+        return {
+            "request_id": payload["request_id"],
+            "workspace_id": payload["workspace_id"],
+            "project_id": payload["project_id"],
+        }
+
+    with TestClient(application) as test_client:
+        response = test_client.get("/context/logging")
+
+    assert response.status_code == 200
+    assert response.json()["request_id"] == response.headers["x-request-id"]
+    assert response.json()["workspace_id"] == "workspace-123"
+    assert response.json()["project_id"] == "project-456"
 
 
 def test_request_id_context_is_reset_after_request(

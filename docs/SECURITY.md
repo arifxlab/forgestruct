@@ -2,8 +2,8 @@
 
 **Document:** Security Architecture and Threat Model
 **Version:** 0.1
-**Status:** Proposed
-**Last Updated:** 2026-11-28
+**Status:** Implemented controls with documented deferred risks
+**Last Updated:** 2026-12-05
 
 ---
 
@@ -405,9 +405,11 @@ atomic consistency between PostgreSQL and persistent storage. Ambiguous
 database commit outcomes and failed compensation can leave missing objects
 or orphaned storage objects. Durable reconciliation remains future work.
 
-The staging and registration services are internal service-layer components.
-An HTTP upload endpoint and its request-level security controls have not yet
-been implemented.
+The upload API authenticates bearer tokens and checks project/workspace write
+membership before accepting an upload. Registration polling and file-asset
+retrieval apply workspace reader authorization. The upload endpoint streams
+into staging and admits a durable registration operation; authorization is
+enforced at the API boundary through reusable dependencies.
 
 ## 7. Authentication and Authorization
 
@@ -426,13 +428,11 @@ An API route must never assume that possession of a file or job identifier prove
 
 ### Access Control Status
 
-File staging and registration service-layer components are implemented.
-However, file registration and upload APIs are not implemented yet, and
-authentication and authorization are not available.
-
-The backend must remain internal or development-only until access control
-and resource-level authorization are implemented. UUID storage keys are not
-authorization credentials and must not be treated as proof of ownership.
+Authentication, upload, and workspace authorization are implemented for the
+currently exposed tenant APIs. This does not constitute a complete production
+security certification: future tenant routes must apply reusable authorization
+dependencies, and UUIDs are never authorization credentials or proof of
+ownership.
 
 Registration validates project state and optional ingestion-batch ownership
 within the service layer. These checks do not replace user authentication,
@@ -620,12 +620,25 @@ Before the first production release:
 
 ## 16. Document Status
 
-**Status:** Proposed security baseline.
+**Status:** Active security baseline; Sprint 9 controls implemented with deferred risks.
 
-**Implementation status:** Partially implemented. The local storage controls
-described in Section 9 are implemented. Upload-time enforcement, file
-registration, authentication, and authorization remain unimplemented.
+**Implementation status:** Partial. Local storage controls, bounded uploads,
+password authentication, signed access tokens, workspace membership roles,
+tenant route authorization, safe 404 behavior, structured logging, and
+process-isolated PDF wall-time enforcement are implemented and covered by
+tests. Password recovery, MFA, external identity providers, hard memory/CPU
+quotas, OS sandboxing, archive limits, and production audit/retention controls
+remain unimplemented.
 
 This threat model will evolve as the authentication model, additional storage providers, adapter runtime, and deployment architecture become concrete.
 
 Security requirements must be translated into implementation tasks and automated tests rather than remaining documentation-only promises.
+
+## 17. Sprint 9 Implemented Security Boundary
+
+- `pwdlib` Argon2id hashes passwords; plaintext is never persisted. The operator bootstrap and user-provisioning scripts accept secrets through environment variables and never echo passwords.
+- PyJWT signs HS256 access tokens. Verification restricts the allowed algorithm and validates signature, issuer, `exp`, `iat`, `sub`, and access-token type; each request checks that the user remains active.
+- Users receive access only through a workspace membership. `owner` and `admin` manage membership; `member` and `viewer` are not managers, and `viewer` cannot write. Admins cannot grant owner/admin; the final owner cannot be removed or demoted.
+- Project upload and status, file metadata, processing-operation polling, extraction admission/result, and workspace membership endpoints are protected. Cross-tenant/unknown resource IDs share a generic 404 response.
+- Structured logs emit an event and an allowlist of operational identifiers only. They do not serialize raw messages, arguments, exceptions, traceback, or arbitrary `extra` fields. Deployments must not attach an alternate raw-record handler.
+- PDF parsing has a spawned-process wall-time boundary plus configured input/page/output limits. No OS-level memory cap, CPU quota, or syscall/filesystem sandbox is claimed. See `docs/OPERATIONS.md` for exact behavior and remaining risks.

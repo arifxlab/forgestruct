@@ -6,6 +6,7 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from pydantic import BaseModel, ConfigDict
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.authorization import require_processing_operation_reader
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
 from backend.app.models.processing_operation import ProcessingOperation
@@ -32,6 +33,7 @@ class ProcessingOperationResponse(BaseModel):
     "/{operation_id}",
     response_model=ProcessingOperationResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_processing_operation_reader)],
 )
 async def get_processing_operation_endpoint(
     operation_id: UUID,

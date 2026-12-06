@@ -48,6 +48,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             code=code_by_status.get(exc.status_code, "http_error"),
             message=_safe_http_error_message(exc.status_code),
             request_id=get_request_id(),
+            additional_headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)
@@ -86,6 +87,7 @@ def register_exception_handlers(app: FastAPI) -> None:
         logger.error(
             "Unhandled application exception",
             extra={
+                "event": "unhandled_http_exception",
                 "request_id": request_id,
                 "method": request.method,
                 "path": request.url.path,

@@ -76,28 +76,28 @@ The upload request stages the incoming content and admits a durable registration
 AVAILABLE FileAsset
        |
        v
-Explicit PDF Extraction Request
+POST /files/{file_asset_id}/pdf-extraction
        |
        v
-Asset Lookup and Validation
+API admission writes a durable ProcessingOperation to PostgreSQL
        |
        v
-Storage Resolution
+202 Accepted with operation status
        |
        v
-Temporary Local Copy
+Processing worker claims the operation
        |
        v
-PDF Extraction
+Asset lookup, temporary copy, and PDF parsing
        |
        v
-Extraction Persistence
+Persist extraction and complete operation
        |
        v
-API Response
+GET operation status or persisted PDF extraction
 ```
 
-PDF extraction currently executes synchronously within the API request. It is not submitted to the file-registration worker.
+The API request admits a durable processing operation and returns `202 Accepted`; it does not execute PDF extraction synchronously. A separate processing worker claims and executes the operation. This is distinct from the file-registration worker.
 
 ## 3. File Upload and Registration
 
@@ -344,7 +344,7 @@ POST /files/{file_asset_id}/pdf-extraction
 
 The request contains the file asset UUID in the URL.
 
-The API obtains an asynchronous database session and invokes the PDF processing orchestrator.
+The API authorizes the caller and records a durable processing operation in PostgreSQL. It returns `202 Accepted` with the operation identifier and status; the separate processing worker later runs the extraction and persistence workflow.
 
 ### Request Flow
 
@@ -352,26 +352,37 @@ The API obtains an asynchronous database session and invokes the PDF processing 
 HTTP Client
     |
     v
-FastAPI Router
+FastAPI Router and workspace authorization
+    |
+    v
+admit_pdf_extraction()
+    |
+    v
+ProcessingOperation in PostgreSQL
+    |
+    +---> HTTP 202 operation response
+    |
+    v
+Processing worker claims operation
     |
     v
 process_file_asset_pdf()
     |
-    +----------------------+
-    |                      |
-    v                      v
-extract_file_asset_pdf()   persist_pdf_extraction()
-    |                      ^
-    v                      |
-PDF Extraction Result -----+
-    |
-    v
-API Response
+    +--> extract_file_asset_pdf() --> PDF extraction result
+    |                                  |
+    +----------------------------------v
+                         persist_pdf_extraction()
+                                  |
+                                  v
+                         completed operation/result
+                                  |
+                                  v
+                 GET operation status or PDF result
 ```
 
-The persistence operation is executed only after extraction succeeds.
+Extraction persistence occurs only after parsing succeeds. The PDF result is retrieved separately through the GET endpoint; the API admission request does not wait for parsing.
 
-The PDF workflow is synchronous from the API client's perspective.
+The API request and processing workflow are asynchronous: the client receives an accepted operation and retrieves its status or result later.
 
 ## 8. Asset Extraction Flow
 
@@ -421,9 +432,9 @@ The temporary copy provides a local path that can be passed to the PDF extractio
 
 ### 8.6 Extraction and Cleanup
 
-The extraction engine processes the temporary PDF.
+The extraction engine processes the temporary PDF after the processing worker has admitted the parser execution.
 
-The temporary directory is cleaned up when the operation exits, including when extraction raises an exception.
+Before parser admission, the caller owns the temporary directory and cleans it if copying or admission fails. Cancellation during an asynchronous storage copy waits for that copy operation to finish before cleanup. Successful parser admission transfers ownership to the process-wide parser execution registry; caller cancellation, lease loss, and operation failure do not delete the directory while parser work may still use it. The registry releases it after the worker finishes, or after a surviving child is confirmed exited and reaped by the single PDF reaper.
 
 ## 9. PDF Extraction Engine
 
@@ -781,3 +792,53 @@ Every new data flow should make the following explicit:
 8. What prevents duplicate or inconsistent results?
 
 A data flow is complete only when its success and failure paths are both understood and tested.
+
+## 19. Sprint 9 Authentication and Operational Flows
+
+### Authentication and workspace authorization
+
+```text
+POST /auth/login
+       |
+       v
+Email normalization + Argon2id password verification
+       |
+       v
+Signed HS256 access JWT (issuer + expiry)
+       |
+       v
+Bearer token on tenant API request
+       |
+       v
+Active user lookup + workspace membership/role check
+       |
+       +---- no membership/resource ----> generic 404
+       +---- insufficient role ----------> 403
+       |
+       v
+Authorized API handler and existing service transaction
+```
+
+The authorization dependency resolves project/file/operation ownership through the existing relational links and does not take over service transaction ownership. It protects all tenant routes currently registered in `backend.app.main`; new routes must add an appropriate reader/writer/manager dependency.
+
+### Bounded PDF parser
+
+```text
+Stored immutable original
+       |
+       v
+Temporary processing copy
+       |
+       v
+Spawned parser process -- limits: input bytes, pages, text output, wall time
+       |                                         |
+       +---------------- bounded result ---------+
+       |
+       +---- limit/timeout ----> safe permanent failure classification
+```
+
+Timeout triggers bounded terminate/kill attempts, not a guarantee of termination. A surviving child and its result directory remain explicitly owned by the PDF reaper; its process handle is closed and directory removed only after exit and join are confirmed. Parser admission is process-wide and bounded to four workers and eight total running-plus-queued executions; overflow is rejected immediately as a retryable infrastructure failure. Shutdown closes admission before a bounded drain, and expiry leaves unresolved execution and child records owned. The configured drain is not a hard process-exit bound: `asyncio.run()` only shuts down its default executor, while Python may wait for custom executor threads during interpreter shutdown. There is no OS-level hard memory/CPU cap or sandbox.
+
+### Request and operation telemetry
+
+HTTP requests receive or generate a UUID correlation ID. Contextual workspace/project/file/operation IDs are attached only from trusted authorization and worker state. Retry/failure transition events are emitted after the fenced state update commits; `/health/metrics` reads aggregate PostgreSQL status, retry, age, duration, and expired-lease values.

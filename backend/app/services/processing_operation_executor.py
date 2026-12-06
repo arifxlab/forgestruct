@@ -19,8 +19,9 @@ from backend.app.services.pdf_asset_extraction import (
 from backend.app.services.pdf_extraction import (
     EncryptedPdfError,
     InvalidPdfError,
-    PdfExtractionError,
     PdfExtractionResult,
+    PdfProcessingInfrastructureError,
+    PdfResourceLimitError,
     UnsupportedDocumentFormatError,
 )
 from backend.app.services.processing_claim import ProcessingClaim
@@ -57,6 +58,18 @@ class ProcessingExecutionResult:
 def _classify_failure(
     error: Exception,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if isinstance(error, PdfProcessingInfrastructureError):
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "PDF_PROCESSING_INFRASTRUCTURE_ERROR",
+            "PDF processing infrastructure failed temporarily.",
+        )
+    if isinstance(error, PdfResourceLimitError):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            error.error_code,
+            "PDF exceeded a configured processing resource limit.",
+        )
     if isinstance(error, EncryptedPdfError):
         return (
             ProcessingFailureDisposition.PERMANENT,
@@ -71,7 +84,7 @@ def _classify_failure(
             "The file is not a supported PDF document.",
         )
 
-    if isinstance(error, (InvalidPdfError, PdfExtractionError)):
+    if isinstance(error, InvalidPdfError):
         return (
             ProcessingFailureDisposition.PERMANENT,
             "PDF_INVALID",

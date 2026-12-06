@@ -11,6 +11,9 @@ _request_id_context: ContextVar[str | None] = ContextVar(
     "forgestruct_request_id",
     default=None,
 )
+_log_context: ContextVar[dict[str, str] | None] = ContextVar(
+    "forgestruct_log_context", default=None
+)
 
 logger = logging.getLogger("forgestruct.requests")
 
@@ -19,6 +22,20 @@ def get_request_id() -> str | None:
     """Return the correlation ID associated with the current request."""
 
     return _request_id_context.get()
+
+
+def get_log_context() -> dict[str, str]:
+    """Return the safe operational identifiers associated with this request."""
+
+    return dict(_log_context.get() or {})
+
+
+def set_log_context(**fields: str) -> None:
+    """Add trusted operational identifiers to the current request context."""
+
+    current = get_log_context()
+    current.update(fields)
+    _log_context.set(current)
 
 
 def resolve_request_id(headers: list[tuple[bytes, bytes]]) -> str:
@@ -53,6 +70,7 @@ class RequestContextMiddleware:
 
         request_id = resolve_request_id(scope.get("headers", []))
         token = _request_id_context.set(request_id)
+        log_context_token = _log_context.set({})
 
         method = scope.get("method", "UNKNOWN")
         path = scope.get("path", "/")
@@ -111,6 +129,7 @@ class RequestContextMiddleware:
                 log_level,
                 "HTTP request completed",
                 extra={
+                    "event": "http_request_completed",
                     "request_id": request_id,
                     "method": method,
                     "path": path,
@@ -121,3 +140,4 @@ class RequestContextMiddleware:
             )
 
             _request_id_context.reset(token)
+            _log_context.reset(log_context_token)

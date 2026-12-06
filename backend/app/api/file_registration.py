@@ -8,6 +8,11 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.authorization import (
+    require_file_asset_reader,
+    require_project_reader,
+    require_project_writer,
+)
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
 from backend.app.db.session import get_db_session
@@ -114,7 +119,10 @@ async def _cleanup_staged_object(
     except Exception:
         logger.exception(
             "Unable to clean up unused staged object",
-            extra={"staging_key": staging_key},
+            extra={
+                "event": "staging_cleanup_failed",
+                "error_code": "staging_cleanup_failed",
+            },
         )
 
 
@@ -122,6 +130,7 @@ async def _cleanup_staged_object(
     "/projects/{project_id}/files",
     response_model=FileRegistrationResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_project_writer)],
 )
 async def register_project_file_endpoint(
     project_id: UUID,
@@ -204,6 +213,7 @@ async def register_project_file_endpoint(
     "/projects/{project_id}/file-registrations/{operation_id}",
     response_model=FileRegistrationStatusResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_project_reader)],
 )
 async def get_file_registration_status_endpoint(
     project_id: UUID,
@@ -231,6 +241,7 @@ async def get_file_registration_status_endpoint(
     "/files/{file_asset_id}",
     response_model=FileAssetResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_file_asset_reader)],
 )
 async def get_file_asset_endpoint(
     file_asset_id: UUID,

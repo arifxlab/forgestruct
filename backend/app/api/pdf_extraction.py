@@ -8,6 +8,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.app.core.authorization import require_file_asset_reader, require_file_asset_writer
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
 from backend.app.models.pdf_extraction import PdfExtraction
@@ -60,6 +61,7 @@ class PdfExtractionOperationResponse(BaseModel):
     "/{file_asset_id}/pdf-extraction",
     response_model=PdfExtractionOperationResponse,
     status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_file_asset_writer)],
 )
 async def extract_file_asset_pdf_endpoint(
     file_asset_id: UUID,
@@ -91,6 +93,7 @@ async def extract_file_asset_pdf_endpoint(
     "/{file_asset_id}/pdf-extraction",
     response_model=PdfExtractionResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(require_file_asset_reader)],
 )
 async def get_file_asset_pdf_extraction_endpoint(
     file_asset_id: UUID,

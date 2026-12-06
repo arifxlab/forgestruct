@@ -388,7 +388,7 @@ Each file asset records the storage information needed to resolve its original c
 
 Document extraction does not operate by modifying the permanent original.
 
-The extraction service obtains a temporary local copy of the stored object, processes it, and cleans up the temporary resources.
+The extraction service obtains a temporary local copy of the stored object. The caller owns cleanup until parser admission; after admission, the process-wide execution registry retains the directory through worker completion and any child reaping.
 
 This separates document processing from permanent storage implementation details.
 
@@ -409,7 +409,7 @@ Responsibilities include:
 
 The current implementation uses `pypdf`.
 
-Synchronous PDF parsing is executed through `asyncio.to_thread` so that the event loop is not blocked by the parsing operation.
+PDF parser executions run in a bounded process-wide `ThreadPoolExecutor`, independently of caller event loops. A bounded admission registry tracks running and queued executions and transfers temporary-input ownership when work is admitted.
 
 ### 8.2 PDF Asset Extraction Service
 
@@ -422,11 +422,11 @@ Its responsibilities include:
 3. Resolving the asset's recorded storage backend.
 4. Creating a temporary processing copy.
 5. Invoking the PDF extraction engine.
-6. Cleaning up temporary resources.
+6. Transferring temporary-directory ownership at parser admission and cleaning it after execution/reaping.
 
 The service does not persist extraction results.
 
-The asset database read is performed in a short transaction. Storage I/O and PDF parsing happen after that transaction has ended.
+The asset database read is performed in a short transaction. Storage I/O and PDF parsing happen after that transaction has ended. If the caller is cancelled after parser admission, the execution registry retains the temporary directory until the worker and any surviving child no longer need it.
 
 ### 8.3 PDF Processing Orchestrator
 
@@ -529,7 +529,7 @@ The response does not expose internal storage keys or storage backend details.
 
 Starts PDF extraction for an available registered file asset.
 
-The current workflow invokes the PDF processing orchestrator synchronously within the API request.
+The endpoint admits a durable PDF-processing operation in PostgreSQL and returns `202 Accepted`; a separate processing worker claims and executes the operation.
 
 ### 11.5 PDF Extraction Retrieval
 
@@ -587,11 +587,7 @@ The application does not currently provide deployment-level worker supervision o
 
 ### 12.2 PDF Processing Execution
 
-PDF extraction currently executes synchronously through the API workflow.
-
-It does not enqueue a PDF extraction job into the registration worker.
-
-The existing durable worker foundation provides reusable architectural concepts for future asynchronous document processing, but PDF background execution remains a separate future capability.
+PDF extraction is admitted through the API as a durable processing operation and executed by the separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects result persistence. The parser runs in a spawned child process with configured input/page/output/time limits and guaranteed normal cleanup paths. Startup/IPC/infrastructure failures are retryable, while invalid document and resource-limit outcomes are terminal. The process boundary does not impose hard OS memory/CPU or syscall isolation.
 
 ## 13. Error Handling
 
@@ -625,7 +621,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Authentication, authorization, quotas, retention policies, malware scanning, and additional operational controls remain areas for future development.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. Quotas, retention policies, malware scanning, and production-grade operational controls remain future work.
 
 ## 15. Current Architectural Limitations
 
@@ -641,7 +637,8 @@ The current implementation does not yet provide:
 - Storage/database reconciliation tooling
 - Deployment-managed worker supervision and restart policies
 - Operational repair tooling for abandoned or inconsistent operations
-- Authentication and authorization
+- Public self-registration and external identity-provider integration
+- Hard memory/CPU caps and OS-level parser sandboxing
 - AI embeddings and semantic search
 - Full document intelligence workflows
 
@@ -659,7 +656,7 @@ Future development may introduce:
 - Storage/database reconciliation
 - Automated staging cleanup
 - Worker supervision and operational recovery
-- Authentication and authorization
+- General user self-registration and external identity-provider integration
 - AI enrichment and embedding pipelines
 - Search and retrieval capabilities
 
@@ -678,3 +675,13 @@ Before introducing a new module or abstraction, determine whether it:
 5. Solves a real requirement in the current roadmap.
 
 ForgeStruct should evolve through explicit architectural boundaries rather than unnecessary abstraction or premature distribution into microservices.
+
+## 18. Sprint 9 Identity and Operational Boundaries
+
+Users are stored separately from workspace membership. A membership has one of four roles (`owner`, `admin`, `member`, or `viewer`); the reusable API authorization dependencies resolve the requested resource through its project/workspace before the route handler runs. An absent resource and a resource outside the caller's memberships return the same generic 404, while an in-workspace role denial returns 403. Auth/session reads use separate sessions from service-owned write transactions.
+
+Passwords are hashed with Argon2id through `pwdlib`. Access tokens are HS256 JWTs issued with subject, issuer, issued-at, expiry, and access-token type claims; every authenticated request validates the token and re-reads the active user. Initial owners and additional users are provisioned by operator scripts rather than public registration endpoints.
+
+HTTP request IDs and trusted tenant/resource IDs flow through context variables into a JSON formatter. The formatter only emits a fixed event name and approved operational fields; it omits raw message arguments, exception text, traceback, and arbitrary extras. The metrics endpoint requires authentication and exposes aggregate system counts; restrict it at ingress as well.
+
+Readiness performs bounded PostgreSQL, Redis, and local-storage checks; liveness is process-only. PDF parsing is isolated to a spawned child process with input-byte, page-count, extracted-text-byte, and wall-time limits. Wall-time expiry triggers bounded termination attempts; a child that survives is retained by the process-wide PDF reaper with its process handle and result directory until confirmed exit. Parser execution admission and shutdown draining are process-wide and bounded, while caller cancellation does not release worker/input ownership. No hard memory/CPU quota or OS sandbox is implemented.

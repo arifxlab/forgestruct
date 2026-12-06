@@ -263,6 +263,8 @@ async def test_expired_max_attempt_lease_needs_attention() -> None:
         assert target is not None
         assert target.status == ProcessingOperationStatus.NEEDS_ATTENTION
         assert target.attempt_count == max_attempts
+        assert target.last_attempt_started_at is not None
+        assert target.last_attempt_finished_at is None
         assert target.lease_generation == target_claim.lease_generation
         assert target.lease_owner is None
         assert target.lease_expires_at is None

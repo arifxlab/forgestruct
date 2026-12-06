@@ -43,6 +43,7 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
         return previous
 
     result = ProcessingExecutionResult(uuid4(), ProcessingExecutionOutcome.COMPLETED)
+    cleanup_order: list[str] = []
 
     class FakeWorker:
         def __init__(self, **_kwargs: object) -> None:
@@ -56,19 +57,31 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
             await asyncio.sleep(0)
             return result
 
-    disposal = AsyncMock()
+    async def shutdown_parser_executions(timeout_seconds: float) -> int:
+        cleanup_order.append("drain")
+        assert timeout_seconds == settings.processing_pdf_shutdown_drain_seconds
+        return 0
+
+    async def dispose_database() -> None:
+        cleanup_order.append("dispose")
+
     monkeypatch.setattr(processing_module, "get_settings", Mock(return_value=settings))
     monkeypatch.setattr(processing_module, "configure_logging", Mock())
     monkeypatch.setattr("backend.app.workers.processing.signal.signal", set_signal_handler)
     monkeypatch.setattr(processing_module, "ProcessingOperationWorker", FakeWorker)
-    monkeypatch.setattr(processing_module, "dispose_database_engine", disposal)
+    monkeypatch.setattr(
+        processing_module,
+        "shutdown_pdf_parser_executions",
+        shutdown_parser_executions,
+    )
+    monkeypatch.setattr(processing_module, "dispose_database_engine", dispose_database)
 
     with caplog.at_level(logging.INFO, logger="forgestruct.processing_worker"):
         await processing_module.run_worker()
 
     assert len(worker_calls) == 1
     assert len(signal_changes) == 4
-    disposal.assert_awaited_once()
+    assert cleanup_order == ["drain", "dispose"]
     processed_record = next(
         record for record in caplog.records if record.message == "Processing operation processed"
     )

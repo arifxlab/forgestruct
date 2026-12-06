@@ -2,7 +2,7 @@
 # ForgeStruct Testing Strategy
 
 **Version:** 0.5
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-05
 **Status:** Active Development
 
 ## 1. Purpose
@@ -88,6 +88,9 @@ Examples:
 - Asset availability checks.
 - Persistence error handling.
 - API exception mapping.
+- Password hashing and token validation.
+- Request-ID/log-context propagation and sensitive-field exclusion.
+- Liveness/readiness dependency checks and PDF resource-limit behavior.
 
 External dependencies should be replaced with controlled fixtures or mocks when isolation is appropriate.
 
@@ -105,6 +108,9 @@ Examples:
 - PDF extraction and database persistence.
 - Upload-to-registration-to-extraction lifecycle.
 - Database relationship behavior.
+- Cross-tenant authorization for project, file, registration, operation, and extraction routes.
+- Workspace membership role administration.
+- Aggregate operation metrics and migration consistency.
 
 Integration tests should exercise meaningful workflows rather than merely repeat unit-test assertions.
 
@@ -614,7 +620,9 @@ uv run pytest -v
 
 Focused tests are useful during development. The full suite remains the regression gate before a sprint is considered complete.
 
-## 18. Current Verification Baseline
+## 18. Historical Verification Baseline (Sprint 7)
+
+This section preserves the Sprint 7 verification record and is not the current project-wide result. See the README's [Current verification](../README.md#current-verification) table for the latest measured tests, skips, and static/database checks.
 
 **Sprint 7 verification baseline:**
 
@@ -700,7 +708,7 @@ Future milestones should add tests for:
 - Embedding generation.
 - Retrieval correctness.
 - Authentication and authorization.
-- Resource limits and security boundaries.
+- Additional resource limits and security boundaries (hard memory/CPU limits remain open).
 - Production storage providers.
 
 New testing requirements should evolve alongside implemented capabilities rather than being treated as proof that planned features already exist.

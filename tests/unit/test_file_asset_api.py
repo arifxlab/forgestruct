@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from backend.app.core.authorization import require_file_asset_reader
 from backend.app.db.session import get_db_session
 from backend.app.main import app
 from backend.app.models.enums import FileAssetStatus
@@ -21,12 +22,14 @@ def client() -> AsyncGenerator[tuple[TestClient, AsyncMock], None]:
         yield session
 
     app.dependency_overrides[get_db_session] = override_get_db_session
+    app.dependency_overrides[require_file_asset_reader] = lambda: None
 
     try:
         with TestClient(app) as test_client:
             yield test_client, session
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(require_file_asset_reader, None)
 
 
 def test_get_file_asset_returns_public_metadata(
