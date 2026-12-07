@@ -7,7 +7,7 @@
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF/DOCX extraction workflows.
+This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF/DOCX/XLSX extraction workflows.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -20,7 +20,7 @@ ForgeStruct separates:
 - Explicit document processing requests.
 - Extraction result persistence.
 
-File registration and PDF/DOCX extraction are separate workflows. Registering a file does not automatically trigger extraction.
+File registration and PDF/DOCX/XLSX extraction are separate workflows. Registering a file does not automatically trigger extraction.
 
 ## 2. Main Data Flows
 
@@ -70,7 +70,7 @@ AVAILABLE FileAsset
 
 The upload request stages the incoming content and admits a durable registration operation. A separate worker performs the permanent registration workflow.
 
-### 2.2 PDF and DOCX Extraction
+### 2.2 PDF, DOCX, and XLSX Extraction
 
 ```text
 AVAILABLE FileAsset
@@ -78,6 +78,7 @@ AVAILABLE FileAsset
        v
 POST /files/{file_asset_id}/pdf-extraction
 or /files/{file_asset_id}/docx-extraction
+or /files/{file_asset_id}/xlsx-extraction
        |
        v
 API admission writes a durable ProcessingOperation to PostgreSQL
@@ -95,10 +96,10 @@ Asset lookup, recorded-backend temporary copy, and format-specific parsing
 Persist extraction and complete operation
        |
        v
-GET operation status or persisted PDF/DOCX extraction
+GET operation status or persisted PDF/DOCX/XLSX extraction
 ```
 
-The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes both PDF and DOCX operations. This is distinct from the file-registration worker.
+The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes PDF, DOCX, and XLSX operations. This is distinct from the file-registration worker.
 
 ## 3. File Upload and Registration
 
@@ -324,6 +325,7 @@ Current recognized formats include:
 
 - PDF
 - DOCX (verified OOXML package parts)
+- XLSX (verified workbook content types and relationships)
 - ZIP
 - PNG
 - JPEG
@@ -334,11 +336,11 @@ This distinction matters because filenames and client-provided media types are n
 
 Format detection identifies the content type that a processing workflow may accept.
 
-Registration and format detection should not be interpreted as an automatic extraction pipeline. PDF and DOCX extraction require explicit API requests.
+Registration and format detection should not be interpreted as an automatic extraction pipeline. PDF, DOCX, and XLSX extraction require explicit API requests.
 
 ## 7. Extraction Requests
 
-PDF and DOCX extraction are explicit requests; registration alone does not start either processor.
+PDF, DOCX, and XLSX extraction are explicit requests; registration alone does not start a processor.
 
 ### 7.1 PDF Extraction Request
 
@@ -386,7 +388,7 @@ process_file_asset_pdf()
                  GET operation status or PDF result
 ```
 
-Extraction persistence occurs only after parsing succeeds. Results are retrieved separately through the PDF or DOCX GET endpoint; the API admission request does not wait for parsing.
+Extraction persistence occurs only after parsing succeeds. Results are retrieved separately through the PDF, DOCX, or XLSX GET endpoints; the API admission request does not wait for parsing.
 
 The API request and processing workflow are asynchronous: the client receives an accepted operation and retrieves its status or result later.
 
@@ -394,9 +396,15 @@ The API request and processing workflow are asynchronous: the client receives an
 
 The authorized endpoint `POST /files/{file_asset_id}/docx-extraction` admits a `docx_extraction` operation and returns `202 Accepted`. The shared worker resolves the asset's recorded storage backend, copies the original into a private temporary directory, parses the DOCX on a bounded thread pool, and atomically persists core properties and ordered paragraphs, headings, and table cells while completing the fenced operation. Clients poll `GET /processing-operations/{operation_id}` and retrieve results from `GET /files/{file_asset_id}/docx-extraction`.
 
+### 7.3 XLSX Extraction Request
+
+`POST /files/{file_asset_id}/xlsx-extraction` admits `xlsx_extraction` through the same PostgreSQL operation table and shared worker, returning `202 Accepted`. The worker resolves the asset's recorded storage backend and parses a temporary copy. `GET /files/{file_asset_id}/xlsx-extraction` returns workbook metadata and ordered worksheet metadata; `GET /files/{file_asset_id}/xlsx-extraction/worksheets/{worksheet_id}/cells` returns keyset-paginated cells ordered by row and column. The worksheet query is scoped through the supplied file asset and authorized workspace. Clients poll the unchanged `GET /processing-operations/{operation_id}` endpoint.
+
+The package is validated independently during processing: required content types and relationships, internal relationship targets, worksheet parts, duplicate ZIP entries, safe paths, encryption flags, external relationships, entry count, compressed input size, declared and observed expanded size, XML nesting, and shared-string resources are checked. Worksheet XML is streamed; declared dimensions are ignored. Formula text and optional workbook-stored cached results are returned without evaluating formulas.
+
 ## 8. Asset Extraction Flow
 
-The asset extraction services retrieve the original file safely and prepare it for PDF or DOCX parsing.
+The asset extraction services retrieve the original file safely and prepare it for PDF, DOCX, or XLSX parsing.
 
 ### 8.1 Asset Lookup
 
@@ -438,7 +446,7 @@ The service asks the storage backend to copy the stored object into a temporary 
 
 The original stored file remains unchanged.
 
-The temporary copy provides a local path that can be passed to the PDF extraction engine.
+The temporary copy provides a local path for the format-specific extraction engine.
 
 ### 8.6 Extraction and Cleanup
 
@@ -447,6 +455,8 @@ The extraction engine processes the temporary PDF after the processing worker ha
 Before parser admission, the caller owns the temporary directory and cleans it if copying or admission fails. Cancellation during an asynchronous storage copy waits for that copy operation to finish before cleanup. Successful parser admission transfers ownership to the process-wide parser execution registry; caller cancellation, lease loss, and operation failure do not delete the directory while parser work may still use it. The registry releases it after the worker finishes, or after a surviving child is confirmed exited and reaped by the single PDF reaper.
 
 For DOCX, parser admission transfers temporary-directory cleanup to the parser thread's completion callback. A cancellation or timeout can return control to the worker while the thread finishes; the copy remains available until parsing stops. The thread pool is bounded, parsing stays off the async worker event loop, and lease renewal continues on that loop. A timed-out thread cannot be forcibly terminated and DOCX parsing has no hard OS memory/CPU cap.
+
+For XLSX, the process-wide bounded parser pool also transfers temporary-directory ownership and its admission slot to the actual parser future. Cancellation or timeout does not terminate the running thread or release either resource early. `openpyxl` is opened with `read_only=True` and closed in all paths; package parts and worksheet cells are independently validated/streamed. Shared strings and workbook structures still consume memory, and per-process limits multiply across replicas; there is no hard CPU/memory isolation.
 
 ## 9. PDF Extraction Engine
 
@@ -718,6 +728,16 @@ The current workflows apply several safeguards.
 - Ordered paragraph, heading, and table-cell persistence with core properties.
 - Lease-fenced atomic persistence and operation completion; cancellation does not delete parser-owned temporary input.
 
+### XLSX Extraction
+
+- Content detection checks XLSX-specific content types and workbook/worksheet relationships; DOCX, XLSM, XLTX, XLSB, arbitrary ZIP, and other OOXML packages remain distinct or unsupported.
+- Explicit, authorized admission to the shared durable processing-operation worker.
+- A recorded-backend temporary copy preserves the permanent original; extraction does not modify the uploaded asset.
+- Read-only `openpyxl` workbook metadata access plus independently validated streaming of worksheet XML; formulas are not calculated and cached values are explicitly workbook-stored.
+- Normalized workbook, ordered worksheet, and typed cell persistence with bounded cell batches in the fenced completion transaction.
+- Separate authorized result and keyset-paginated cell routes; worksheet IDs are scoped through the requested asset.
+- Application limits include 100 MiB input, 4,096 ZIP entries, 128 MiB expanded archive, 256 worksheets, 100,000 physical cells, 20 MiB output, and a 120-second wait. These are not hard process memory/CPU limits.
+
 ## 16. Current Processing Boundaries
 
 The current implementation does not yet perform:
@@ -735,7 +755,7 @@ The current implementation does not yet perform:
 - Automated staging cleanup and abandoned upload cleanup.
 - Automated storage/database reconciliation.
 
-The registration worker and the shared PDF/DOCX processing worker have separate responsibilities.
+The registration worker and the shared PDF/DOCX/XLSX processing worker have separate responsibilities.
 
 Future format processors should reuse the established durable processing worker and storage boundaries without coupling extraction to file registration.
 
@@ -750,8 +770,6 @@ FileAsset
     |
     v
 Format Detection
-    |
-    +------> XLSX Extraction
     |
     +------> Other Extractors
 ```

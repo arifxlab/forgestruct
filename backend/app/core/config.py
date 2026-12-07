@@ -95,6 +95,28 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
 
+    # XLSX processing safety
+    processing_xlsx_max_input_bytes: int = Field(default=104857600, gt=0)
+    processing_xlsx_max_archive_entries: int = Field(default=4096, gt=0)
+    processing_xlsx_max_archive_uncompressed_bytes: int = Field(default=134217728, gt=0)
+    processing_xlsx_max_archive_member_bytes: int = Field(default=67108864, gt=0, le=134217728)
+    processing_xlsx_max_worksheets: int = Field(default=256, gt=0, le=256)
+    processing_xlsx_max_cells: int = Field(default=100000, gt=0, le=100000)
+    processing_xlsx_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_xlsx_max_shared_strings_bytes: int = Field(default=20971520, gt=0)
+    processing_xlsx_max_shared_strings: int = Field(default=100000, gt=0, le=100000)
+    processing_xlsx_max_styles: int = Field(default=10000, gt=0, le=10000)
+    processing_xlsx_max_defined_names: int = Field(default=10000, gt=0, le=10000)
+    processing_xlsx_max_cell_content_bytes: int = Field(default=1048576, gt=0)
+    processing_xlsx_max_xml_depth: int = Field(default=128, gt=0, le=512)
+    processing_xlsx_max_row: int = Field(default=100000, gt=0, le=1048576)
+    processing_xlsx_max_column: int = Field(default=16384, gt=0, le=16384)
+    processing_xlsx_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        allow_inf_nan=False,
+    )
+
     # Health probes
     health_check_timeout_seconds: float = Field(
         default=5.0,

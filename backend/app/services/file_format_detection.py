@@ -1,13 +1,25 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from posixpath import dirname, normpath
+from urllib.parse import unquote
 from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
+
+from backend.app.core.config import Settings, get_settings
+from backend.app.services.zip_archive_safety import (
+    ZipArchivePreflight,
+    preflight_zip_archive,
+)
 
 
 class DetectedFileFormat(StrEnum):
     PDF = "pdf"
     DOCX = "docx"
+    XLSX = "xlsx"
+    XLSM = "xlsm"
+    XLTX = "xltx"
+    XLSB = "xlsb"
     ZIP = "zip"
     PNG = "png"
     JPEG = "jpeg"
@@ -36,32 +48,231 @@ _DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessing
 _DOCX_MAIN_PART_TYPE = (
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
 )
+_XLSX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+_XLSX_MAIN_PART_TYPE = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
+_UNSUPPORTED_SPREADSHEET_TYPES = {
+    "application/vnd.ms-excel.sheet.macroEnabled.main+xml": (
+        DetectedFileFormat.XLSM,
+        "application/vnd.ms-excel.sheet.macroEnabled.12",
+    ),
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.template.main+xml": (
+        DetectedFileFormat.XLTX,
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.template",
+    ),
+    "application/vnd.ms-excel.sheet.binary.macroEnabled.main": (
+        DetectedFileFormat.XLSB,
+        "application/vnd.ms-excel.sheet.binary.macroEnabled.12",
+    ),
+}
+_PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
+_OFFICE_DOCUMENT_REL_TYPE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+)
+_WORKSHEET_REL_TYPE = (
+    "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
+)
 
 
-def _is_docx_package(path: Path) -> bool:
-    """Recognize a DOCX package by its required OOXML parts and content type."""
-
+def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:
     try:
-        with ZipFile(path) as archive:
-            names = set(archive.namelist())
-            if "[Content_Types].xml" not in names or "word/document.xml" not in names:
-                return False
+        member = archive.getinfo(name)
+        if member.file_size > max_bytes:
+            return None
+        with archive.open(member) as source:
+            contents = source.read(max_bytes + 1)
+    except (BadZipFile, KeyError, OSError, RuntimeError):
+        return None
+    return contents if len(contents) <= max_bytes else None
 
-            content_types = archive.getinfo("[Content_Types].xml")
-            if content_types.file_size > 1024 * 1024:
-                return False
-            root = ElementTree.fromstring(archive.read(content_types))
-    except (BadZipFile, OSError, KeyError, ElementTree.ParseError):
+
+def _content_types_root(
+    archive: ZipFile,
+    names: frozenset[str],
+) -> ElementTree.Element | None:
+    if "[Content_Types].xml" not in names:
+        return None
+    data = _read_bounded_member(archive, "[Content_Types].xml", max_bytes=1024 * 1024)
+    if data is None:
+        return None
+    return _safe_parse_xml(data)
+
+
+def _safe_parse_xml(data: bytes) -> ElementTree.Element | None:
+    normalized = data.upper().replace(b"\x00", b"")
+    if b"<!DOCTYPE" in normalized or b"<!ENTITY" in normalized:
+        return None
+    try:
+        return ElementTree.fromstring(data)
+    except (ElementTree.ParseError, RecursionError):
+        return None
+
+
+def _is_docx_package(
+    names: frozenset[str],
+    content_types: ElementTree.Element | None,
+) -> bool:
+    if content_types is None or "word/document.xml" not in names:
         return False
-
     return any(
         element.attrib.get("PartName") == "/word/document.xml"
         and element.attrib.get("ContentType") == _DOCX_MAIN_PART_TYPE
-        for element in root
+        for element in content_types
     )
 
 
-def detect_file_format(path: Path) -> FileFormatDetection:
+def _has_xlsx_main_content_type(content_types: ElementTree.Element | None) -> bool:
+    return content_types is not None and any(
+        element.attrib.get("ContentType") == _XLSX_MAIN_PART_TYPE for element in content_types
+    )
+
+
+def _within_archive_limits(
+    preflight: ZipArchivePreflight,
+    *,
+    max_input_bytes: int,
+    max_entries: int,
+    max_expanded_bytes: int,
+    max_member_bytes: int,
+) -> bool:
+    return (
+        preflight.input_bytes <= max_input_bytes
+        and preflight.entry_count <= max_entries
+        and preflight.expanded_bytes <= max_expanded_bytes
+        and preflight.largest_member_bytes <= max_member_bytes
+    )
+
+
+def _resolve_package_target(target: str, *, base_part: str | None = None) -> str | None:
+    target = unquote(target)
+    if not target or "\\" in target or "\x00" in target or "?" in target or "#" in target:
+        return None
+    target_path = target.lstrip("/") if target.startswith("/") else target
+    resolved = normpath(
+        f"{dirname(base_part)}/{target_path}"
+        if base_part and not target.startswith("/")
+        else target_path
+    )
+    if resolved in {"", ".", ".."} or resolved.startswith("../"):
+        return None
+    return resolved
+
+
+def _is_xlsx_package(
+    archive: ZipFile,
+    names: frozenset[str],
+    content_types: ElementTree.Element | None,
+) -> bool:
+    """Recognize XLSX using already bounded package names and metadata reads."""
+
+    if content_types is None or "_rels/.rels" not in names:
+        return False
+    workbook_parts = [
+        element.attrib.get("PartName", "")
+        for element in content_types
+        if element.attrib.get("ContentType") == _XLSX_MAIN_PART_TYPE
+    ]
+    if len(workbook_parts) != 1:
+        return False
+    workbook_part = _resolve_package_target(workbook_parts[0])
+    if workbook_part is None:
+        return False
+    if workbook_part not in names:
+        return False
+
+    root_rels_data = _read_bounded_member(archive, "_rels/.rels", max_bytes=1024 * 1024)
+    workbook_data = _read_bounded_member(archive, workbook_part, max_bytes=5 * 1024 * 1024)
+    if root_rels_data is None or workbook_data is None:
+        return False
+    try:
+        root_rels = _safe_parse_xml(root_rels_data)
+        workbook = _safe_parse_xml(workbook_data)
+    except (ElementTree.ParseError, RecursionError):
+        return False
+    if root_rels is None or workbook is None:
+        return False
+
+    office_document_targets = [
+        _resolve_package_target(element.attrib.get("Target", ""))
+        for element in root_rels
+        if element.tag == f"{{{_PACKAGE_REL_NS}}}Relationship"
+        and element.attrib.get("Type") == _OFFICE_DOCUMENT_REL_TYPE
+        and element.attrib.get("TargetMode") != "External"
+    ]
+    if office_document_targets != [workbook_part]:
+        return False
+
+    workbook_rels_path = f"{workbook_part.rsplit('/', maxsplit=1)[0]}/_rels/"
+    workbook_rels_path += f"{workbook_part.rsplit('/', maxsplit=1)[-1]}.rels"
+    if workbook_rels_path not in names:
+        return False
+    workbook_rels_data = _read_bounded_member(
+        archive,
+        workbook_rels_path,
+        max_bytes=1024 * 1024,
+    )
+    if workbook_rels_data is None:
+        return False
+    try:
+        workbook_rels = _safe_parse_xml(workbook_rels_data)
+    except (ElementTree.ParseError, RecursionError):
+        return False
+    if workbook_rels is None:
+        return False
+
+    worksheet_ids: set[str | None] = set()
+    for relationship in workbook_rels:
+        if (
+            relationship.tag != f"{{{_PACKAGE_REL_NS}}}Relationship"
+            or relationship.attrib.get("Type") != _WORKSHEET_REL_TYPE
+            or relationship.attrib.get("TargetMode") == "External"
+        ):
+            continue
+        target = _resolve_package_target(
+            relationship.attrib.get("Target", ""),
+            base_part=workbook_part,
+        )
+        if target is not None and target in names:
+            worksheet_ids.add(relationship.attrib.get("Id"))
+
+    spreadsheet_ns = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
+    sheets = workbook.find(f"{{{spreadsheet_ns}}}sheets")
+    if sheets is None:
+        return False
+    return any(
+        element.tag == f"{{{spreadsheet_ns}}}sheet"
+        and element.attrib.get(
+            "{http://schemas.openxmlformats.org/officeDocument/2006/relationships}id"
+        )
+        in worksheet_ids
+        for element in sheets
+    )
+
+
+def _unsupported_spreadsheet_format(
+    names: frozenset[str],
+    content_types: ElementTree.Element | None,
+) -> FileFormatDetection | None:
+    if content_types is None:
+        return None
+    for element in content_types:
+        part_name = element.attrib.get("PartName", "")
+        if not part_name.startswith("/"):
+            continue
+        resolved_part = _resolve_package_target(part_name)
+        content_type = element.attrib.get("ContentType", "")
+        unsupported = _UNSUPPORTED_SPREADSHEET_TYPES.get(content_type)
+        if resolved_part in names and unsupported is not None:
+            file_format, media_type = unsupported
+            return FileFormatDetection(file_format=file_format, media_type=media_type)
+    return None
+
+
+def detect_file_format(
+    path: Path,
+    *,
+    settings: Settings | None = None,
+    max_input_bytes: int | None = None,
+) -> FileFormatDetection:
     """Detect a file's format using its content rather than its filename."""
 
     try:
@@ -76,12 +287,81 @@ def detect_file_format(path: Path) -> FileFormatDetection:
             media_type="application/pdf",
         )
 
-    if header.startswith(b"PK\x03\x04"):
-        if _is_docx_package(path):
-            return FileFormatDetection(
-                file_format=DetectedFileFormat.DOCX,
-                media_type=_DOCX_MEDIA_TYPE,
+    if header.startswith((b"PK\x03\x04", b"PK\x05\x06", b"PK\x07\x08", b"PK\x01\x02")):
+        effective_settings = settings or get_settings()
+        try:
+            preflight = preflight_zip_archive(
+                path,
+                max_input_bytes=(
+                    max_input_bytes
+                    if max_input_bytes is not None
+                    else max(
+                        effective_settings.processing_docx_max_input_bytes,
+                        effective_settings.processing_xlsx_max_input_bytes,
+                    )
+                ),
+                max_entries=max(
+                    effective_settings.processing_docx_max_archive_entries,
+                    effective_settings.processing_xlsx_max_archive_entries,
+                ),
+                max_expanded_bytes=max(
+                    effective_settings.processing_docx_max_archive_uncompressed_bytes,
+                    effective_settings.processing_xlsx_max_archive_uncompressed_bytes,
+                ),
+                max_member_bytes=max(
+                    effective_settings.processing_docx_max_archive_uncompressed_bytes,
+                    effective_settings.processing_xlsx_max_archive_member_bytes,
+                ),
             )
+            with ZipFile(path) as archive:
+                content_types = _content_types_root(archive, preflight.names)
+                if _is_docx_package(preflight.names, content_types):
+                    if not _within_archive_limits(
+                        preflight,
+                        max_input_bytes=effective_settings.processing_docx_max_input_bytes,
+                        max_entries=effective_settings.processing_docx_max_archive_entries,
+                        max_expanded_bytes=(
+                            effective_settings.processing_docx_max_archive_uncompressed_bytes
+                        ),
+                        max_member_bytes=(
+                            effective_settings.processing_docx_max_archive_uncompressed_bytes
+                        ),
+                    ):
+                        return FileFormatDetection(
+                            file_format=DetectedFileFormat.ZIP,
+                            media_type="application/zip",
+                        )
+                    return FileFormatDetection(
+                        file_format=DetectedFileFormat.DOCX,
+                        media_type=_DOCX_MEDIA_TYPE,
+                    )
+                unsupported = _unsupported_spreadsheet_format(preflight.names, content_types)
+                if unsupported is not None:
+                    return unsupported
+                if _has_xlsx_main_content_type(content_types) and not _within_archive_limits(
+                    preflight,
+                    max_input_bytes=(
+                        max_input_bytes
+                        if max_input_bytes is not None
+                        else effective_settings.processing_xlsx_max_input_bytes
+                    ),
+                    max_entries=effective_settings.processing_xlsx_max_archive_entries,
+                    max_expanded_bytes=(
+                        effective_settings.processing_xlsx_max_archive_uncompressed_bytes
+                    ),
+                    max_member_bytes=effective_settings.processing_xlsx_max_archive_member_bytes,
+                ):
+                    return FileFormatDetection(
+                        file_format=DetectedFileFormat.ZIP,
+                        media_type="application/zip",
+                    )
+                if _is_xlsx_package(archive, preflight.names, content_types):
+                    return FileFormatDetection(
+                        file_format=DetectedFileFormat.XLSX,
+                        media_type=_XLSX_MEDIA_TYPE,
+                    )
+        except (BadZipFile, OSError, KeyError, ValueError, RuntimeError, ElementTree.ParseError):
+            pass
         return FileFormatDetection(
             file_format=DetectedFileFormat.ZIP,
             media_type="application/zip",

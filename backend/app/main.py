@@ -11,6 +11,7 @@ from backend.app.api.health import router as health_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.api.processing_operations import router as processing_operations_router
 from backend.app.api.workspace_memberships import router as workspace_memberships_router
+from backend.app.api.xlsx_extraction import router as xlsx_extraction_router
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.lifespan import lifespan
 from backend.app.core.request_context import RequestContextMiddleware
@@ -43,6 +44,11 @@ app.include_router(
 
 app.include_router(
     docx_extraction_router,
+    prefix="/files",
+)
+
+app.include_router(
+    xlsx_extraction_router,
     prefix="/files",
 )
 

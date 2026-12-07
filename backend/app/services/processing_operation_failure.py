@@ -195,10 +195,12 @@ async def transition_processing_failure(
             "Processing failure service requires ownership of the session transaction."
         )
 
-    if claim.operation_type != ProcessingOperationType.PDF_EXTRACTION.value:
+    try:
+        operation_type = ProcessingOperationType(claim.operation_type)
+    except (TypeError, ValueError):
         raise ProcessingFailureLeaseLostError(
             "Processing lease is expired or no longer owned by this worker."
-        )
+        ) from None
 
     effective_settings = settings or get_settings()
     normalized_code, normalized_message = _validate_failure_input(
@@ -247,7 +249,7 @@ async def transition_processing_failure(
             .where(
                 ProcessingOperation.id == claim.operation_id,
                 ProcessingOperation.file_asset_id == claim.file_asset_id,
-                ProcessingOperation.operation_type == ProcessingOperationType.PDF_EXTRACTION,
+                ProcessingOperation.operation_type == operation_type,
                 ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
                 ProcessingOperation.lease_owner == claim.lease_owner,
                 ProcessingOperation.lease_generation == claim.lease_generation,

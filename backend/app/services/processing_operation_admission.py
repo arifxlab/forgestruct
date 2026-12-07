@@ -1,8 +1,12 @@
+import asyncio
+from contextlib import suppress
+from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import Settings, get_settings
 from backend.app.models.docx_extraction import DocxExtraction
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -12,6 +16,11 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.xlsx_extraction import XlsxExtraction
+from backend.app.services.file_format_detection import DetectedFileFormat, detect_file_format
+from backend.app.services.xlsx_extraction import XlsxInputDirectory
+from backend.app.storage.factory import create_storage_backend_for
+from backend.app.storage.protocols import StorageBackend
 
 
 class ProcessingOperationAdmissionError(Exception):
@@ -34,8 +43,41 @@ class DocxExtractionAlreadyExistsError(ProcessingOperationAdmissionError):
     """Raised when a DOCX extraction result already exists."""
 
 
+class XlsxExtractionAlreadyExistsError(ProcessingOperationAdmissionError):
+    """Raised when an XLSX extraction result already exists."""
+
+
 class ProcessingOperationAlreadyExistsError(ProcessingOperationAdmissionError):
     """Raised when an operation of the requested type already exists."""
+
+
+class UnsupportedXlsxAssetFormatError(ProcessingOperationAdmissionError):
+    """Raised when an available asset is not a supported XLSX package."""
+
+
+class XlsxAssetInputLimitError(ProcessingOperationAdmissionError):
+    """Raised when an XLSX admission candidate exceeds the configured input size."""
+
+
+async def _copy_stored_asset(
+    storage_backend: StorageBackend,
+    storage_key: str,
+    destination: Path,
+) -> None:
+    copy_task = asyncio.create_task(storage_backend.copy_to(storage_key, destination))
+    try:
+        await asyncio.shield(copy_task)
+    except asyncio.CancelledError:
+        while not copy_task.done():
+            try:
+                await asyncio.shield(copy_task)
+            except asyncio.CancelledError:
+                continue
+            except BaseException:
+                break
+        with suppress(BaseException):
+            copy_task.result()
+        raise
 
 
 async def admit_pdf_extraction(
@@ -146,6 +188,132 @@ async def admit_docx_extraction(
         operation = ProcessingOperation(
             file_asset_id=file_asset_id,
             operation_type=ProcessingOperationType.DOCX_EXTRACTION,
+            status=ProcessingOperationStatus.PENDING,
+        )
+        session.add(operation)
+        await session.flush()
+
+    return operation
+
+
+async def admit_xlsx_extraction(
+    session: AsyncSession,
+    file_asset_id: UUID,
+    settings: Settings | None = None,
+) -> ProcessingOperation:
+    """Validate stored bytes, then persist an XLSX operation for an available asset."""
+
+    if session.in_transaction():
+        raise RuntimeError(
+            "Processing operation admission requires a session without an active transaction."
+        )
+
+    effective_settings = settings or get_settings()
+    async with session.begin():
+        asset = await session.scalar(select(FileAsset).where(FileAsset.id == file_asset_id))
+
+        if asset is None:
+            raise ProcessingAssetNotFoundError(f"File asset '{file_asset_id}' does not exist.")
+
+        if asset.status != FileAssetStatus.AVAILABLE:
+            raise ProcessingAssetNotAvailableError(
+                f"File asset '{file_asset_id}' is not available for processing."
+            )
+
+        existing_extraction = await session.scalar(
+            select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == file_asset_id)
+        )
+        if existing_extraction is not None:
+            raise XlsxExtractionAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has an XLSX extraction."
+            )
+
+        existing_operation = await session.scalar(
+            select(ProcessingOperation.id).where(
+                ProcessingOperation.file_asset_id == file_asset_id,
+                ProcessingOperation.operation_type == ProcessingOperationType.XLSX_EXTRACTION,
+            )
+        )
+        if existing_operation is not None:
+            raise ProcessingOperationAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has an XLSX extraction operation."
+            )
+
+        storage_backend_name = asset.storage_backend
+        storage_key = asset.storage_key
+        asset_size_bytes = asset.size_bytes
+
+    if asset_size_bytes > effective_settings.processing_xlsx_max_input_bytes:
+        raise XlsxAssetInputLimitError("XLSX input exceeds the configured size limit.")
+
+    storage = create_storage_backend_for(storage_backend_name, effective_settings)
+    input_directory = XlsxInputDirectory()
+    try:
+        temporary_asset = input_directory.path / "asset.xlsx"
+        await _copy_stored_asset(storage, storage_key, temporary_asset)
+        detection_task = asyncio.create_task(
+            asyncio.to_thread(
+                detect_file_format,
+                temporary_asset,
+                settings=effective_settings,
+                max_input_bytes=effective_settings.processing_xlsx_max_input_bytes,
+            )
+        )
+        try:
+            detection = await asyncio.shield(detection_task)
+        except asyncio.CancelledError:
+            while not detection_task.done():
+                try:
+                    await asyncio.shield(detection_task)
+                except asyncio.CancelledError:
+                    continue
+                except BaseException:
+                    break
+            with suppress(BaseException):
+                detection_task.result()
+            raise
+        if detection.file_format != DetectedFileFormat.XLSX:
+            raise UnsupportedXlsxAssetFormatError(
+                "The file asset is not a supported XLSX workbook."
+            )
+    finally:
+        input_directory.cleanup_if_caller_owned()
+
+    async with session.begin():
+        asset = await session.scalar(
+            select(FileAsset).where(FileAsset.id == file_asset_id).with_for_update()
+        )
+
+        if asset is None:
+            raise ProcessingAssetNotFoundError(f"File asset '{file_asset_id}' does not exist.")
+
+        if asset.status != FileAssetStatus.AVAILABLE:
+            raise ProcessingAssetNotAvailableError(
+                f"File asset '{file_asset_id}' is not available for processing."
+            )
+
+        existing_extraction = await session.scalar(
+            select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == file_asset_id)
+        )
+        if existing_extraction is not None:
+            raise XlsxExtractionAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has an XLSX extraction."
+            )
+
+        existing_operation = await session.scalar(
+            select(ProcessingOperation.id).where(
+                ProcessingOperation.file_asset_id == file_asset_id,
+                ProcessingOperation.operation_type == ProcessingOperationType.XLSX_EXTRACTION,
+            )
+        )
+        if existing_operation is not None:
+            raise ProcessingOperationAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has an XLSX extraction operation."
+            )
+
+        operation = ProcessingOperation(
+            file_asset_id=file_asset_id,
+            operation_type=ProcessingOperationType.XLSX_EXTRACTION,
             status=ProcessingOperationStatus.PENDING,
         )
         session.add(operation)

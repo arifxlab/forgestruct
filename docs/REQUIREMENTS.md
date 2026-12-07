@@ -63,27 +63,29 @@ It records the intended system behavior and distinguishes implemented capabiliti
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
-| FR-021 | The platform shall identify supported formats from file content. | P0 | Implemented for PDF, DOCX, ZIP, PNG, JPEG, and GIF |
+| FR-021 | The platform shall identify supported formats from file content. | P0 | Implemented for PDF, DOCX, XLSX, ZIP, PNG, JPEG, and GIF |
 | FR-022 | Format detection shall not rely exclusively on filenames or declared MIME types. | P0 | Implemented |
 | FR-023 | Unsupported or unknown formats shall be represented explicitly. | P1 | Implemented |
-| FR-024 | The platform shall support format-specific classification beyond initial signature detection. | P2 | Partial; DOCX is distinguished from arbitrary ZIP by OOXML package contents |
+| FR-024 | The platform shall support format-specific classification beyond initial signature detection. | P2 | Implemented for DOCX and XLSX package content types and relationships; other OOXML spreadsheet types remain unsupported |
 
 ### 3.4 Content Extraction
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
 | FR-030 | The platform shall extract content from explicitly supported formats. | P1 | Partial |
-| FR-031 | Extracted content shall retain relevant structural information. | P1 | Implemented for PDF pages and ordered DOCX body blocks |
-| FR-032 | Extraction failures shall produce structured error information. | P0 | Implemented for PDF and DOCX worker failures |
-| FR-033 | Extraction shall respect configured resource limits. | P0 | Partial; PDF and DOCX input/output/time and format-specific limits apply; memory/CPU are not hard-capped and timed-out DOCX threads cannot be forcibly stopped |
-| FR-034 | The platform shall distinguish empty content from failed extraction. | P1 | Implemented for PDF pages and empty DOCX bodies |
-| FR-035 | The platform shall support extraction metadata and provenance. | P2 | Partial; PDF and DOCX core properties are retained, versioning remains planned |
+| FR-031 | Extracted content shall retain relevant structural information. | P1 | Implemented for PDF pages, ordered DOCX body blocks, and XLSX worksheets/cells |
+| FR-032 | Extraction failures shall produce structured error information. | P0 | Implemented for PDF, DOCX, and XLSX worker failures with stable format-specific codes |
+| FR-033 | Extraction shall respect configured resource limits. | P0 | Partial; PDF/DOCX/XLSX application limits apply; no hard memory/CPU cap, and timed-out parser threads cannot be forcibly stopped |
+| FR-034 | The platform shall distinguish empty content from failed extraction. | P1 | Implemented for PDF pages, empty DOCX bodies, and empty XLSX worksheets |
+| FR-035 | The platform shall support extraction metadata and provenance. | P2 | Partial; PDF/DOCX/XLSX properties are retained, versioning remains planned |
 | FR-036 | The platform shall persist normalized PDF extraction results. | P0 | Implemented |
 | FR-037 | The platform shall persist per-page PDF text. | P1 | Implemented |
 | FR-038 | The platform shall expose PDF extraction through an API. | P1 | Implemented |
 | FR-039 | The platform shall support OCR for scanned documents. | P2 | Planned |
 | FR-043 | DOCX extraction shall preserve core properties and the order of paragraphs, headings, and table content. | P1 | Implemented |
 | FR-044 | DOCX extraction shall use the durable processing-operation lifecycle and expose authorized admission and retrieval APIs. | P1 | Implemented |
+| FR-045 | XLSX extraction shall preserve workbook date system, ordered worksheet metadata, typed non-empty cells, formulas, and available workbook-stored cached values. | P1 | Implemented; formulas are not executed, and cell retrieval is paginated |
+| FR-046 | XLSX extraction shall use the shared fenced processing lifecycle, normalized persistence, bounded parsing, and authorized APIs. | P0 | Implemented |
 
 ### 3.5 Structural Analysis
 
@@ -155,7 +157,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | NFR-003 | Original stored files shall not be overwritten during processing. | Implemented |
 | NFR-004 | Database operations shall use parameterized ORM queries. | Implemented |
 | NFR-005 | File processing shall prevent path traversal and unsafe filesystem access. | Partial |
-| NFR-006 | Archive extraction shall defend against decompression bombs and malicious paths. | Partial; DOCX package expansion is bounded and members are parsed without filesystem extraction |
+| NFR-006 | Archive extraction shall defend against decompression bombs and malicious paths. | Partial; DOCX/XLSX ZIP central-directory, entry-count, per-member, and expanded-size bounds are checked before package construction or member parsing; package paths are validated and members are not filesystem-extracted |
 | NFR-007 | Arbitrary uploaded executables shall not be executed by default. | Implemented as a design constraint |
 | NFR-008 | Sensitive information shall be excluded from application logs wherever practical. | Implemented for application JSON logs through event/field allowlists |
 | NFR-009 | Authentication and authorization shall protect sensitive project operations. | Implemented for exposed tenant APIs |
@@ -186,9 +188,9 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | ID | Requirement | Status |
 |---|---|---|
 | NFR-030 | Blocking PDF extraction shall not execute directly on the asynchronous event loop. | Implemented |
-| NFR-031 | File processing shall enforce configurable memory and execution limits. | Partial; timeout triggers bounded child termination attempts, but survivors may continue; memory is not hard-capped |
+| NFR-031 | File processing shall enforce configurable resource and execution limits. | Partial; PDF uses a child process with bounded termination attempts. DOCX/XLSX parser threads may continue after caller timeout or cancellation and retain their temporary input and parser capacity until exit. No hard CPU or memory isolation is provided. |
 | NFR-032 | Large workloads shall support background processing. | Planned |
-| NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in the PDF asset processing workflow |
+| NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in PDF, DOCX, and XLSX asset processing workflows |
 
 ### 4.5 Testability
 
@@ -212,18 +214,20 @@ The current implementation provides:
 - PDF metadata and text extraction.
 - Persistent PDF extraction results and page content.
 - PDF processing API.
+- DOCX text extraction with persistent results and processing APIs.
+- XLSX workbook, worksheet, cell, formula, and stored-cache extraction with persistent results and processing APIs.
 
 The current implementation does not yet provide:
 
 - OCR or scanned-document recognition.
-- Additional document extraction adapters.
+- Additional document extraction adapters beyond PDF, DOCX, and XLSX.
 - Generic document analysis.
 - Transformation execution.
 - AI-assisted document interpretation.
 - Full-text or vector search.
 - General-purpose background document processing.
 - General user self-registration, password recovery, and a production identity provider.
-- Hard CPU/memory resource isolation for PDF parsing.
+- Hard CPU/memory resource isolation for PDF, DOCX, or XLSX parsing.
 
 ### Sprint 9 delivered scope and boundaries
 
@@ -232,6 +236,7 @@ The current implementation does not yet provide:
 - All currently exposed tenant-owned project, file, registration, processing-operation, and extraction routes require membership-based authorization. This does not claim that future routes are protected automatically; route reviews and tests remain required.
 - `/health/live` does not query dependencies. `/health/ready` checks PostgreSQL, Redis, and local storage availability with bounded timeouts. `/health/metrics` is authenticated and returns global aggregate counts only.
 - PDF parsing occurs in a spawned child process. Input size, page count, extracted-text output size, and wall-clock duration have configurable limits. Timeouts trigger bounded termination attempts; a surviving child remains owned by a reaper until confirmed exit. There is no OS-enforced memory limit, CPU quota, or container sandbox.
+- DOCX and XLSX parsing runs in bounded worker threads with input, package/XML, output, and duration limits. Caller timeout or cancellation does not stop a running parser thread; its temporary input and parser slot remain owned until the thread exits. Threads are not hard-isolated for CPU or memory.
 - Exact environment variables, bootstrap, worker commands, endpoint usage, retry diagnostics, and operational limits are documented in `docs/OPERATIONS.md`.
 
 ## 6. Verification Baseline

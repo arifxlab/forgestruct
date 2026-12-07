@@ -103,6 +103,15 @@ async def docx_operation_ids() -> AsyncGenerator[tuple[UUID, UUID, UUID, UUID], 
         await cleanup_processing_operation(*ids)
 
 
+@pytest_asyncio.fixture(loop_scope="module")
+async def xlsx_operation_ids() -> AsyncGenerator[tuple[UUID, UUID, UUID, UUID], None]:
+    ids = await create_processing_operation(ProcessingOperationType.XLSX_EXTRACTION)
+    try:
+        yield ids
+    finally:
+        await cleanup_processing_operation(*ids)
+
+
 async def load_processing_operation(operation_id: UUID) -> ProcessingOperation:
     async with AsyncSessionFactory() as session:
         operation = await session.scalar(
@@ -172,6 +181,23 @@ async def test_docx_worker_can_renew_its_lease(
     docx_operation_ids: tuple[UUID, UUID, UUID, UUID],
 ) -> None:
     operation = await load_processing_operation(docx_operation_ids[3])
+    claim = make_claim(operation)
+
+    renewed_until = await renew_with_independent_session(claim, lease_seconds=600)
+    persisted_operation = await load_processing_operation(operation.id)
+
+    assert renewed_until > claim.lease_expires_at
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_generation == claim.lease_generation
+    assert persisted_operation.lease_owner == claim.lease_owner
+    assert persisted_operation.lease_expires_at == renewed_until
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_xlsx_worker_can_renew_its_lease(
+    xlsx_operation_ids: tuple[UUID, UUID, UUID, UUID],
+) -> None:
+    operation = await load_processing_operation(xlsx_operation_ids[3])
     claim = make_claim(operation)
 
     renewed_until = await renew_with_independent_session(claim, lease_seconds=600)

@@ -567,7 +567,7 @@ def _extract_pdf_sync(
         )
 
     try:
-        detection = detect_file_format(path)
+        detection = detect_file_format(path, max_input_bytes=max_input_bytes)
     except FileDetectionError as exc:
         raise InvalidPdfError("The PDF source cannot be read.") from exc
 

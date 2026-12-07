@@ -1,11 +1,12 @@
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
-from backend.app.core.config import Settings
+from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -19,6 +20,10 @@ from backend.app.models.project import Project
 from backend.app.models.workspace import Workspace
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.processing_operation_executor import (
+    ProcessingExecutionOutcome,
+    ProcessingOperationExecutor,
+)
 from backend.app.services.processing_operation_failure import (
     ProcessingFailureDisposition,
     ProcessingFailureLeaseLostError,
@@ -26,8 +31,9 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureTransactionError,
     transition_processing_failure,
 )
+from backend.app.storage.local import LocalStorageBackend
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
@@ -56,6 +62,7 @@ def build_settings(*, max_attempts: int = 8) -> Settings:
 async def create_processing_operation(
     session: AsyncSession,
     *,
+    operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
     status: ProcessingOperationStatus = ProcessingOperationStatus.PROCESSING,
     lease_owner: str = "worker-current",
     lease_generation: int = 1,
@@ -79,7 +86,7 @@ async def create_processing_operation(
 
     operation = ProcessingOperation(
         file_asset=asset,
-        operation_type=ProcessingOperationType.PDF_EXTRACTION,
+        operation_type=operation_type,
         status=status,
         attempt_count=attempt_count,
         lease_generation=lease_generation,
@@ -204,12 +211,14 @@ async def load_operation_in_fresh_session(
         return await verification_session.get(ProcessingOperation, operation_id)
 
 
+@pytest.mark.parametrize("operation_type", list(ProcessingOperationType))
 @pytest.mark.asyncio
 async def test_retryable_failure_schedules_retry_and_preserves_attempt_count(
     db_session: AsyncSession,
     monkeypatch: pytest.MonkeyPatch,
+    operation_type: ProcessingOperationType,
 ) -> None:
-    operation = await create_processing_operation(db_session)
+    operation = await create_processing_operation(db_session, operation_type=operation_type)
     original_attempt_count = operation.attempt_count
     monkeypatch.setattr(
         "backend.app.services.processing_operation_failure.random.random",
@@ -235,33 +244,42 @@ async def test_retryable_failure_schedules_retry_and_preserves_attempt_count(
 
 
 @pytest.mark.parametrize(
-    ("disposition", "attempt_count", "expected_status"),
+    ("operation_type", "disposition", "attempt_count", "expected_status"),
     [
-        (
-            ProcessingFailureDisposition.PERMANENT,
-            1,
-            ProcessingOperationStatus.FAILED,
-        ),
-        (
-            ProcessingFailureDisposition.INTEGRITY,
-            1,
-            ProcessingOperationStatus.NEEDS_ATTENTION,
-        ),
-        (
-            ProcessingFailureDisposition.RETRYABLE,
-            8,
-            ProcessingOperationStatus.NEEDS_ATTENTION,
-        ),
+        (operation_type, disposition, attempt_count, expected_status)
+        for operation_type in ProcessingOperationType
+        for disposition, attempt_count, expected_status in (
+            (
+                ProcessingFailureDisposition.PERMANENT,
+                1,
+                ProcessingOperationStatus.FAILED,
+            ),
+            (
+                ProcessingFailureDisposition.INTEGRITY,
+                1,
+                ProcessingOperationStatus.NEEDS_ATTENTION,
+            ),
+            (
+                ProcessingFailureDisposition.RETRYABLE,
+                8,
+                ProcessingOperationStatus.NEEDS_ATTENTION,
+            ),
+        )
     ],
 )
 @pytest.mark.asyncio
 async def test_non_retry_failure_transitions_clear_lease_and_schedule(
     db_session: AsyncSession,
+    operation_type: ProcessingOperationType,
     disposition: ProcessingFailureDisposition,
     attempt_count: int,
     expected_status: ProcessingOperationStatus,
 ) -> None:
-    operation = await create_processing_operation(db_session, attempt_count=attempt_count)
+    operation = await create_processing_operation(
+        db_session,
+        operation_type=operation_type,
+        attempt_count=attempt_count,
+    )
 
     result = await apply_failure(db_session, make_claim(operation), disposition)
 
@@ -273,21 +291,36 @@ async def test_non_retry_failure_transitions_clear_lease_and_schedule(
     assert operation.lease_owner is None
     assert operation.lease_expires_at is None
     assert operation.attempt_count == attempt_count
+    assert operation.last_error_code == "TEST_FAILURE"
+    assert operation.last_error == "Controlled processing failure."
 
 
 @pytest.mark.parametrize(
-    ("lease_owner", "lease_generation", "expired"),
-    [("previous-worker", 1, False), ("worker-current", 0, False), ("worker-current", 1, True)],
+    ("operation_type", "lease_owner", "lease_generation", "expired"),
+    [
+        (operation_type, lease_owner, lease_generation, expired)
+        for operation_type in ProcessingOperationType
+        for lease_owner, lease_generation, expired in (
+            ("previous-worker", 1, False),
+            ("worker-current", 0, False),
+            ("worker-current", 1, True),
+        )
+    ],
 )
 @pytest.mark.asyncio
 async def test_stale_or_expired_lease_cannot_transition_failure(
     db_session: AsyncSession,
+    operation_type: ProcessingOperationType,
     lease_owner: str,
     lease_generation: int,
     expired: bool,
 ) -> None:
     lease_expiry = datetime.now(UTC) - timedelta(seconds=10) if expired else None
-    operation = await create_processing_operation(db_session, lease_expires_at=lease_expiry)
+    operation = await create_processing_operation(
+        db_session,
+        operation_type=operation_type,
+        lease_expires_at=lease_expiry,
+    )
     stale_claim = make_claim(
         operation,
         lease_owner=lease_owner,
@@ -306,6 +339,63 @@ async def test_stale_or_expired_lease_cannot_transition_failure(
     assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
     assert persisted_operation.lease_owner == "worker-current"
     assert persisted_operation.lease_generation == 1
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "error_code"),
+    [
+        (ProcessingOperationType.DOCX_EXTRACTION, "DOCX_INVALID"),
+        (ProcessingOperationType.XLSX_EXTRACTION, "XLSX_UNSUPPORTED_FORMAT"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_executor_persists_invalid_non_matching_asset_failure(
+    db_session: AsyncSession,
+    tmp_path: Path,
+    operation_type: ProcessingOperationType,
+    error_code: str,
+) -> None:
+    settings = get_settings().model_copy(
+        update={
+            "storage_local_path": str(tmp_path / "storage"),
+            "processing_worker_lease_renewal_seconds": 3600,
+        }
+    )
+    storage = LocalStorageBackend(Path(settings.storage_local_path))
+    invalid_document = b"%PDF-1.7\nnot a DOCX or XLSX package"
+    operation = await create_processing_operation(db_session, operation_type=operation_type)
+    operation.file_asset.storage_key = str(uuid4())
+    operation.file_asset.size_bytes = len(invalid_document)
+    await db_session.flush()
+    source = tmp_path / "source.pdf"
+    source.write_bytes(invalid_document)
+    await storage.store(source, operation.file_asset.storage_key)
+
+    claim = make_claim(operation)
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+        join_transaction_mode="create_savepoint",
+    )
+    executor = ProcessingOperationExecutor(session_factory, settings)
+
+    result = await executor.process_claim(claim)
+
+    await db_session.refresh(operation)
+    assert result.outcome == ProcessingExecutionOutcome.FAILED
+    assert operation.status == ProcessingOperationStatus.FAILED
+    assert operation.last_error_code == error_code
+    assert operation.attempt_count == 1
+    assert operation.lease_generation == claim.lease_generation
+    assert operation.lease_owner is None
+    assert operation.lease_expires_at is None
+    assert operation.next_attempt_at is None
+    assert operation.last_attempt_finished_at is not None
+    assert (Path(settings.storage_local_path) / operation.file_asset.storage_key).read_bytes() == (
+        invalid_document
+    )
 
 
 @pytest.mark.asyncio

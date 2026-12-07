@@ -1,4 +1,4 @@
-"""Execution of a claimed PDF processing operation."""
+"""Execution of a claimed document extraction operation."""
 
 import asyncio
 from contextlib import suppress
@@ -47,6 +47,14 @@ from backend.app.services.processing_operation_failure import (
     transition_processing_failure,
 )
 from backend.app.services.processing_operation_lease import renew_processing_lease
+from backend.app.services.xlsx_asset_extraction import extract_file_asset_xlsx
+from backend.app.services.xlsx_extraction import (
+    InvalidXlsxError,
+    UnsupportedXlsxError,
+    XlsxExtractionResult,
+    XlsxParserOverloadedError,
+    XlsxResourceLimitError,
+)
 
 
 class ProcessingExecutionOutcome(StrEnum):
@@ -67,6 +75,58 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.XLSX_EXTRACTION:
+        if isinstance(error, XlsxParserOverloadedError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "XLSX_PARSER_OVERLOADED",
+                "XLSX parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, XlsxResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "XLSX exceeded a configured processing resource limit.",
+            )
+        if isinstance(error, UnsupportedXlsxError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "XLSX_UNSUPPORTED_FORMAT",
+                "The file is not a supported XLSX workbook.",
+            )
+        if isinstance(error, InvalidXlsxError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "XLSX_INVALID",
+                "The XLSX could not be parsed as a valid workbook.",
+            )
+        if isinstance(
+            error,
+            (
+                FileAssetNotFoundError,
+                FileAssetNotAvailableError,
+                ProcessingCompletionAlreadyExistsError,
+                ProcessingCompletionAssetNotAvailableError,
+                ProcessingCompletionAssetNotFoundError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "XLSX_ASSET_INTEGRITY_ERROR",
+                "XLSX extraction could not complete because the file asset is inconsistent.",
+            )
+        if isinstance(error, IntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "XLSX_EXTRACTION_INTEGRITY_ERROR",
+                "XLSX extraction could not be persisted because of an integrity conflict.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_EXTRACTION_FAILED",
+            "XLSX extraction processing failed.",
+        )
+
     if operation_type == ProcessingOperationType.DOCX_EXTRACTION:
         if isinstance(error, DocxParserOverloadedError):
             return (
@@ -202,6 +262,7 @@ class ProcessingOperationExecutor:
         if claim.operation_type not in {
             ProcessingOperationType.PDF_EXTRACTION.value,
             ProcessingOperationType.DOCX_EXTRACTION.value,
+            ProcessingOperationType.XLSX_EXTRACTION.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
 
@@ -258,7 +319,7 @@ class ProcessingOperationExecutor:
     async def _extract(
         self,
         claim: ProcessingClaim,
-    ) -> PdfExtractionResult | DocxExtractionResult:
+    ) -> PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult:
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
                 return await extract_file_asset_pdf(
@@ -268,6 +329,12 @@ class ProcessingOperationExecutor:
                 )
             if claim.operation_type == ProcessingOperationType.DOCX_EXTRACTION.value:
                 return await extract_file_asset_docx(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.XLSX_EXTRACTION.value:
+                return await extract_file_asset_xlsx(
                     session,
                     claim.file_asset_id,
                     self._settings,

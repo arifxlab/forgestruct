@@ -29,9 +29,25 @@ Security and runtime settings:
 | `PROCESSING_DOCX_MAX_BLOCKS` | `100000` | Maximum ordered paragraphs, headings, and tables |
 | `PROCESSING_DOCX_MAX_TABLE_CELLS` | `100000` | Maximum total table cells traversed |
 | `PROCESSING_DOCX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; a timeout cannot forcibly terminate its running thread |
+| `PROCESSING_XLSX_MAX_INPUT_BYTES` | `104857600` | Maximum XLSX input size (100 MiB) |
+| `PROCESSING_XLSX_MAX_ARCHIVE_ENTRIES` | `4096` | Maximum ZIP package entries |
+| `PROCESSING_XLSX_MAX_ARCHIVE_UNCOMPRESSED_BYTES` | `134217728` | Maximum declared and observed expanded archive size (128 MiB) |
+| `PROCESSING_XLSX_MAX_ARCHIVE_MEMBER_BYTES` | `67108864` | Maximum declared and observed expanded size of one ZIP member (64 MiB) |
+| `PROCESSING_XLSX_MAX_WORKSHEETS` | `256` | Maximum worksheets in one workbook |
+| `PROCESSING_XLSX_MAX_CELLS` | `100000` | Maximum observed physical worksheet cell entries, including empty cells |
+| `PROCESSING_XLSX_MAX_OUTPUT_BYTES` | `20971520` | Maximum serialized extracted metadata/cell output estimate (20 MiB) |
+| `PROCESSING_XLSX_MAX_SHARED_STRINGS_BYTES` | `20971520` | Maximum shared-string XML size and decoded string bytes (20 MiB) |
+| `PROCESSING_XLSX_MAX_SHARED_STRINGS` | `100000` | Maximum shared-string entries loaded |
+| `PROCESSING_XLSX_MAX_STYLES` | `10000` | Maximum entries in each materialized style collection (fonts, fills, borders, formats, colors, and related tables) |
+| `PROCESSING_XLSX_MAX_DEFINED_NAMES` | `10000` | Maximum workbook-level defined names |
+| `PROCESSING_XLSX_MAX_CELL_CONTENT_BYTES` | `1048576` | Maximum formula text or decoded individual cell value (1 MiB) |
+| `PROCESSING_XLSX_MAX_XML_DEPTH` | `128` | Maximum OOXML nesting depth (validated setting range: 1–512) |
+| `PROCESSING_XLSX_MAX_ROW` | `100000` | Maximum accepted physical cell row coordinate |
+| `PROCESSING_XLSX_MAX_COLUMN` | `16384` | Maximum accepted physical cell column coordinate (XFD) |
+| `PROCESSING_XLSX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; running threads are not forcibly terminated |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
 
-Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
+XLSX uses a process-wide two-slot thread executor with non-blocking admission; this concurrency is currently fixed in code, not an environment setting. Parser slots and temporary directories remain owned until the underlying thread exits, even after timeout or cancellation. These application-level limits do not provide hard memory/CPU isolation, and total parser capacity multiplies across processing-worker replicas. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
 
 PDF parser execution ownership is process-wide. Admission is bounded to four worker threads and eight total executions (running plus queued); excess work is rejected immediately as a retryable infrastructure failure. The registry retains accepted work independently of its asyncio caller, including input temporary directories. One reaper thread owns surviving child handles and result directories, checking child exit at a fixed 0.1-second interval; it does not create a thread per child. Reaper startup makes at most two attempts per trigger; a later drain retries when unresolved children remain. Startup failure is logged and leaves the child, result directory, and admission slot tracked. A persistent survivor remains tracked and retains its resources and admission capacity until exit and cleanup are confirmed.
 
@@ -43,7 +59,7 @@ Apply the current schema before starting the API or workers:
 uv run alembic upgrade head
 ```
 
-Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and the DOCX processing-operation type constraint.
+Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint.
 
 ## Initial owner and user provisioning
 
@@ -113,7 +129,7 @@ Roles and capabilities:
 
 Owners/admins use `GET` and `POST /workspaces/{workspace_id}/members`, `PATCH /workspaces/{workspace_id}/members/{membership_id}`, and `DELETE` on the same membership path. A workspace must retain at least one owner. Only provisioned users can be added; membership operations do not create credentials.
 
-All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF and DOCX extraction admission/results, and membership administration. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
+All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF, DOCX, and XLSX extraction admission/results, and membership administration. XLSX worksheet-cell queries are scoped through the supplied file asset and its extraction; a guessed worksheet ID from another asset returns 404. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
 
 ## API, worker lifecycle, and shutdown
 
@@ -125,7 +141,7 @@ uv run python -m backend.app.workers.registration
 uv run python -m backend.app.workers.processing
 ```
 
-Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX threads are not forcibly cancelled or drained at the per-operation timeout; they retain their temporary input and parser slot until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
+Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX and XLSX threads are not forcibly cancelled at the per-operation timeout; they retain temporary inputs and parser slots until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
 
 ## Health and metrics
 
@@ -159,6 +175,14 @@ The child-process boundary makes bounded termination attempts practical, but it 
 
 DOCX parsing uses a process-wide `ThreadPoolExecutor` with two parser slots and non-blocking admission; saturated work fails retryably instead of growing an unbounded queue. `python-docx` opens the package without extracting its members to the filesystem. The parser bounds input bytes, member count, declared expanded bytes, extracted UTF-8 bytes, block count, table-cell count, and async wall-time wait. The async timeout does not terminate a running thread: its admission slot and temporary input remain owned until parsing returns, and repeated slow parses can temporarily reduce DOCX capacity. A Python thread provides no hard memory/CPU cap or OS sandbox; deploy container/OS limits where those guarantees are required. Original files remain immutable.
 
+## XLSX processing safety and limits
+
+XLSX is independently validated as an OOXML spreadsheet package during extraction; detection is not a substitute for worker validation. The parser rejects arbitrary ZIPs, other OOXML content types (including XLSM, XLTX, and XLSB), duplicate or unsafe entries, encrypted parts, external relationships, missing relationship targets, malformed XML, and configured resource-limit violations. No archive member is extracted to a filesystem path. Worksheet XML is streamed and actual cell coordinates/counts are enforced rather than trusting declared dimensions. Values and formulas are capped; formulas are never executed. Cached values, when present, are returned only as workbook-stored values and can be stale.
+
+The process-wide XLSX thread pool has two slots and rejects excess admission immediately (`XLSX_PARSER_OVERLOADED`, retryable). Stable permanent error codes include `XLSX_UNSUPPORTED_FORMAT`, `XLSX_INVALID`, `XLSX_INPUT_LIMIT_EXCEEDED`, `XLSX_ARCHIVE_ENTRY_LIMIT_EXCEEDED`, `XLSX_ARCHIVE_SIZE_LIMIT_EXCEEDED`, `XLSX_XML_PART_LIMIT_EXCEEDED`, `XLSX_WORKSHEET_LIMIT_EXCEEDED`, `XLSX_DEFINED_NAME_LIMIT_EXCEEDED`, `XLSX_STYLE_LIMIT_EXCEEDED`, `XLSX_CELL_LIMIT_EXCEEDED`, `XLSX_COORDINATE_LIMIT_EXCEEDED`, `XLSX_SHARED_STRINGS_LIMIT_EXCEEDED`, `XLSX_CELL_CONTENT_LIMIT_EXCEEDED`, `XLSX_OUTPUT_LIMIT_EXCEEDED`, `XLSX_XML_DEPTH_LIMIT_EXCEEDED`, and `XLSX_PROCESSING_TIMEOUT`. Unexpected `XLSX_EXTRACTION_FAILED` infrastructure errors are retryable; `XLSX_ASSET_INTEGRITY_ERROR` and `XLSX_EXTRACTION_INTEGRITY_ERROR` are integrity dispositions, and fencing failures never persist stale results. Public operation errors expose safe codes/messages only.
+
+`openpyxl` is opened with `read_only=True` and closed in a `finally` path. Read-only mode still loads shared strings and workbook-level metadata into memory; the parser also validates and decodes shared strings within configured byte limits. The worksheet pass is streamed, but the normalized result and database output consume memory. The timeout cannot forcibly stop a Python thread, and configured bytes/cell/output bounds do not guarantee hard CPU/RSS limits or an OS sandbox. Apply container/OS restrictions if hard isolation is required. The original workbook is never modified.
+
 ## Known limitations
 
 - No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.
@@ -167,6 +191,7 @@ DOCX parsing uses a process-wide `ThreadPoolExecutor` with two parser slots and 
 - Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
 - PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
 - DOCX parsing runs in bounded threads, but timeout cannot forcibly stop a running parser and does not provide hard memory/CPU isolation.
+- XLSX parsing runs in a separate bounded thread pool, but read-only mode and application limits do not provide hard memory/CPU isolation; shared strings and workbook metadata remain in memory.
 - Authorization covers the API routes currently present; future tenant routes must add an appropriate reusable dependency and regression test.
 
 ## Migration rollback warning
@@ -176,3 +201,5 @@ Downgrading revision `9b20f81d3a6c` drops the `users` and `workspace_memberships
 Downgrading revision `c3f1978a4d21` also removes the `is_platform_operator` capability and both metrics indexes. Export the platform-operator grants before that rollback and re-provision them after re-upgrade; no user or workspace rows are removed by this later revision.
 
 Downgrading revision `3e7268d45f91` removes DOCX result tables. It also restores a PDF-only processing-operation constraint and therefore cannot be applied while DOCX processing-operation rows remain. Export any DOCX results needed before rollback and do not delete durable operation history without an approved recovery plan.
+
+Downgrading revision `a11c5c7e902d` removes XLSX result tables and restores the PDF/DOCX-only operation constraint. Its preflight refuses downgrade while any XLSX operation history or extraction result exists; it does not delete durable rows. Before rollback, export required XLSX results/history and follow an approved retention procedure. An offline SQL-only downgrade is refused because it cannot perform the data-loss preflight.

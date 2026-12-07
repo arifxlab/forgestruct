@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration and PDF/DOCX extraction pipelines backed by the existing processing-operation worker.
+The current implementation includes durable file registration and PDF, DOCX, and XLSX extraction pipelines backed by the existing processing-operation worker.
 
 ## 2. Architectural Principles
 
@@ -89,6 +89,7 @@ Services that own transactions define their transaction boundaries explicitly.
 | Coordination infrastructure | Redis |
 | PDF extraction | pypdf |
 | DOCX extraction | python-docx |
+| XLSX extraction | openpyxl (read-only metadata access plus bounded OOXML streaming) |
 | Permanent storage | Local filesystem |
 | Staging storage | Durable local staging |
 | Dependency management | uv |
@@ -108,7 +109,7 @@ ForgeStruct currently has three primary execution paths: API request handling, b
                        FastAPI API
                /            |             \
               v             v              v
-        Health API    File Registration  PDF/DOCX Extraction
+        Health API    File Registration  PDF/DOCX/XLSX Extraction
                            API               APIs
                             |                 |
                             v                 v
@@ -151,6 +152,7 @@ backend/app/
 ├── api/
 │   ├── file_registration.py
 │   ├── docx_extraction.py
+│   ├── xlsx_extraction.py
 │   ├── health.py
 │   └── pdf_extraction.py
 │
@@ -186,6 +188,8 @@ backend/app/
 │   ├── file_format_detection.py
 │   ├── docx_asset_extraction.py
 │   ├── docx_extraction.py
+│   ├── xlsx_asset_extraction.py
+│   ├── xlsx_extraction.py
 │   ├── file_registration.py
 │   ├── file_registration_admission.py
 │   ├── file_registration_claim.py
@@ -465,7 +469,7 @@ The asset row is locked during the persistence workflow. Database constraints pr
 
 ## 9. Extraction Persistence Models
 
-PDF and DOCX extraction persistence are represented through format-specific relational models.
+PDF, DOCX, and XLSX extraction persistence are represented through format-specific relational models.
 
 The current model supports:
 
@@ -474,6 +478,7 @@ The current model supports:
 - Structured extraction metadata
 - Page-level extracted text
 - Ordered DOCX paragraphs, headings, and table-cell data
+- XLSX workbook properties, ordered worksheet metadata, and typed non-empty/formula cells
 - Referential integrity between assets, extractions, and pages
 
 Database constraints and cascading relationships maintain consistency between related records.
@@ -481,6 +486,10 @@ Database constraints and cascading relationships maintain consistency between re
 ### 9.1 DOCX Persistence Model
 
 DOCX results are stored in one `docx_extractions` row per file asset, with core properties and child `docx_extraction_blocks` ordered by sequence number. Blocks preserve paragraph/heading style and table rows/cells as structured JSON. Unique, check, and foreign-key constraints protect the result shape and cascading relationships.
+
+### 9.2 XLSX Persistence Model
+
+XLSX results use one `xlsx_extractions` row per asset, ordered `xlsx_extraction_worksheets` rows, and normalized `xlsx_extraction_cells` rows. Worksheet order, visibility, and observed physical-cell bounds are explicit; cell coordinates are unique per worksheet. Values use a type discriminator and JSON scalar representation; numeric values retain their decimal XML representation as strings tagged `number`, dates/times use ISO representations, and formulas retain text plus optional workbook-stored cached values. Formula text is never evaluated. Cell rows are inserted in bounded batches as part of the same fenced completion transaction.
 
 ## 10. Database Transaction Boundaries
 
@@ -512,13 +521,17 @@ The persistence service owns the transaction used to lock the asset and persist 
 
 The shared processing completion service verifies operation type and lease generation, locks and revalidates the asset, and persists the DOCX result and completed operation in one transaction. A lost lease or persistence conflict rolls back both result rows and the operation status update.
 
+### 10.6 XLSX Processing Completion
+
+The same completion service applies operation identity/type, processing status, lease owner, lease generation, and unexpired-lease fencing before persisting XLSX metadata, worksheets, cell batches, and the completed operation transactionally. A failed or stale completion rolls back every XLSX result row.
+
 Services that own their transaction boundaries expect callers to provide an `AsyncSession` without an already-active transaction.
 
 This avoids accidental nested transaction ownership and makes commit and rollback behavior explicit.
 
 ## 11. API Architecture
 
-The API exposes file registration, registration status, file asset retrieval, health checks, and PDF/DOCX extraction.
+The API exposes file registration, registration status, file asset retrieval, health checks, and PDF/DOCX/XLSX extraction.
 
 ### 11.1 File Registration
 
@@ -558,13 +571,17 @@ The endpoint admits a durable PDF-processing operation in PostgreSQL and returns
 
 `POST /files/{file_asset_id}/docx-extraction` admits a durable `docx_extraction` operation and returns `202 Accepted`. `GET /files/{file_asset_id}/docx-extraction` returns persisted core properties and ordered structural blocks. Both endpoints use the existing file-asset writer/reader authorization dependencies; clients can poll the shared processing-operation status endpoint.
 
-### 11.6 PDF Extraction Retrieval
+### 11.6 XLSX Extraction Creation and Retrieval
+
+`POST /files/{file_asset_id}/xlsx-extraction` admits a durable `xlsx_extraction` operation and returns `202 Accepted`. `GET /files/{file_asset_id}/xlsx-extraction` returns workbook properties and worksheet metadata, not cell arrays. `GET /files/{file_asset_id}/xlsx-extraction/worksheets/{worksheet_id}/cells` returns a bounded keyset page ordered by row and column. The route scopes worksheet lookup through the requested asset's extraction and uses existing writer/reader authorization; cross-asset worksheet IDs return 404. Clients poll the shared processing-operation endpoint.
+
+### 11.7 PDF Extraction Retrieval
 
 The PDF extraction retrieval endpoint exposes persisted extraction metadata and page-level results.
 
 This allows clients to retrieve previously generated extraction results without repeating the extraction process.
 
-### 11.7 HTTP Error Mapping
+### 11.8 HTTP Error Mapping
 
 The API maps application outcomes to appropriate HTTP responses.
 
@@ -576,7 +593,7 @@ The file-registration API includes mappings for:
 - `422 Unprocessable Content` — invalid registration metadata or request values.
 - `202 Accepted` — registration operation successfully admitted.
 
-The PDF and DOCX APIs additionally distinguish missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests.
+The PDF, DOCX, and XLSX APIs additionally distinguish missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests. XLSX parser failures use stable `XLSX_*` operation error codes without exposing parser diagnostics or workbook data.
 
 ## 12. Redis and Asynchronous Work
 
@@ -612,9 +629,9 @@ The worker runner catches iteration-level exceptions and continues its polling l
 
 The application does not currently provide deployment-level worker supervision or automatic process restart guarantees. Those responsibilities belong to the deployment and operational environment.
 
-### 12.2 PDF and DOCX Processing Execution
+### 12.2 PDF, DOCX, and XLSX Processing Execution
 
-PDF and DOCX extraction are admitted through their authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. PDF parsing runs in a spawned child process with configured input/page/output/time limits. DOCX parsing runs in a bounded thread executor with archive, output, structural, and timeout limits; lease renewal remains on the async worker loop. A DOCX timeout does not forcibly stop its parser thread, and neither format provides hard OS memory/CPU isolation or a syscall sandbox.
+PDF, DOCX, and XLSX extraction are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
 
 ## 13. Error Handling
 
@@ -643,6 +660,7 @@ The current architecture includes several reliability and security-oriented boun
 - File asset availability checks before extraction
 - Temporary processing copies
 - Bounded DOCX parser admission and package/output limits
+- Bounded XLSX parser admission, OOXML package validation, and cell/output limits
 - Database foreign-key and uniqueness constraints
 - Row locking during extraction persistence
 - Cleanup of temporary processing resources

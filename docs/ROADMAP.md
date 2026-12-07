@@ -38,6 +38,7 @@ The initial development strategy is to deliver complete, working vertical slices
 | Cache and infrastructure | Redis |
 | PDF extraction | pypdf |
 | DOCX extraction | python-docx |
+| XLSX extraction | openpyxl with bounded OOXML validation/streaming |
 | Storage | Local filesystem abstraction |
 | Dependency management | uv |
 | Containerization | Docker |
@@ -254,7 +255,7 @@ Build complete, testable format-specific vertical slices before expanding into g
 
 ## 10. M5 — Document Processing and Extraction
 
-**Status: In Progress; Sprint 10 DOCX vertical slice delivered**
+**Status: In Progress; Sprints 10–11 DOCX and XLSX vertical slices delivered**
 
 ### Objectives
 
@@ -269,6 +270,16 @@ Expand file intelligence beyond the initial PDF implementation.
 - Configured input, archive-entry, expanded-archive, output, block, table-cell, and wall-time bounds.
 - Unit, API, worker-lifecycle, persistence, and stale-lease coverage.
 
+### Delivered in Sprint 11
+
+- Content-based XLSX recognition distinct from arbitrary ZIP, DOCX, XLSM, XLTX, XLSB, and other unsupported OOXML packages.
+- Independent package validation for required content types and relationships, unsafe/duplicate/encrypted entries, external targets, archive limits, and XML/shared-string resource bounds.
+- Workbook properties, 1900/1904 date system, ordered worksheet names/visibility/observed bounds, and typed non-empty/formula cell extraction.
+- Formula text and optional workbook-stored cached results are preserved; formulas are not executed or calculated.
+- Durable admission, worker execution, operation-generic lease renewal, fenced batched persistence, authorized result retrieval, and keyset-paginated cell retrieval reuse the existing processing lifecycle.
+- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and wall-time bounds; parser threads retain capacity and temporary-input ownership until exit.
+- Unit, package-security, API, tenant-isolation, cancellation, stale-lease, persistence, and PDF/DOCX regression coverage.
+
 ### Planned capabilities
 
 - Additional document formats.
@@ -279,7 +290,7 @@ Expand file intelligence beyond the initial PDF implementation.
 - Format-specific adapters.
 - Consistent validation behavior.
 
-DOCX is the first delivered M5 format slice. XLSX and other structured document types remain candidates for future vertical slices.
+DOCX and XLSX are delivered M5 format slices. XLS/XLSB/CSV, spreadsheet editing, formatting and charts, formula calculation, frontend work, and further structured formats remain deferred.
 
 Implementation should be driven by concrete use cases and complete vertical slices.
 
@@ -313,7 +324,7 @@ Expand the existing durable worker foundation into a reusable processing executi
 
 ### Planned capabilities
 
-- Further processing scheduling and operational monitoring beyond the current PDF/DOCX worker path.
+- Further processing scheduling and operational monitoring beyond the current PDF/DOCX/XLSX worker path.
 - Processing job lifecycle.
 - Reusable worker scheduling and execution.
 - Retry policies.
@@ -321,7 +332,7 @@ Expand the existing durable worker foundation into a reusable processing executi
 - Processing status and diagnostics.
 - Operational monitoring.
 
-The durable processing worker currently executes PDF and DOCX extraction operations. Broader scheduling, reusable orchestration, and operational monitoring remain future work.
+The durable processing worker currently executes PDF, DOCX, and XLSX extraction operations. Broader scheduling, reusable orchestration, and operational monitoring remain future work.
 
 ## 13. M8 — AI Intelligence Integration
 
@@ -406,11 +417,11 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**Sprint 9 — workspace authorization, operational diagnostics, and bounded PDF processing.**
+**Sprint 11 — durable XLSX extraction on the shared processing worker.**
 
-Sprint 9 adds authenticated workspace roles to existing tenant routes, structured request/worker events, readiness and metrics, operation timing, and process-isolated PDF parsing limits while preserving Sprint 8 durable processing and registration invariants.
+Sprint 11 adds content-based XLSX detection, independent OOXML validation, bounded typed workbook extraction, normalized persistence, fenced durable processing, authorized pagination, and resource/cancellation tests while preserving the existing PDF and DOCX behavior.
 
-**Sprint 9 implementation and regression verification are complete. Disposable-database migration rollback verification remains deferred. Hard PDF memory/CPU isolation, self-service identity, and an external identity provider also remain deferred. No commit or push was performed.**
+**Sprint 11 implementation and targeted verification are complete; the full required test suite and static/schema checks are pending. Disposable-database migration rollback verification remains deferred. Hard parser memory/CPU isolation, self-service identity, and an external identity provider remain deferred. No commit or push was performed.**
 
 ### Current verification record
 

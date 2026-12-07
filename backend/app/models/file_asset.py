@@ -27,6 +27,7 @@ if TYPE_CHECKING:
     )
     from backend.app.models.pdf_extraction import PdfExtraction
     from backend.app.models.processing_operation import ProcessingOperation
+    from backend.app.models.xlsx_extraction import XlsxExtraction
 
 
 class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -159,6 +160,14 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     docx_extraction: Mapped[DocxExtraction | None] = relationship(
         "DocxExtraction",
+        back_populates="file_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
+
+    xlsx_extraction: Mapped[XlsxExtraction | None] = relationship(
+        "XlsxExtraction",
         back_populates="file_asset",
         cascade="all, delete-orphan",
         passive_deletes=True,

@@ -26,6 +26,11 @@ from backend.app.models.project import Project
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.models.xlsx_extraction import (
+    XlsxExtraction,
+    XlsxExtractionCell,
+    XlsxExtractionWorksheet,
+)
 from fastapi_limiter import FastAPILimiter
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, select
@@ -51,6 +56,9 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
     asset_id = uuid4()
     asset_a_id = uuid4()
     extraction_id = uuid4()
+    xlsx_operation_id = uuid4()
+    xlsx_extraction_id = uuid4()
+    xlsx_worksheet_id = uuid4()
     try:
         async with AsyncSessionFactory() as setup_session, setup_session.begin():
             owner_a.id = uuid4()
@@ -138,8 +146,50 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             title="Private result",
             pages=[PdfExtractionPage(page_number=1, text="Private extracted text")],
         )
+        xlsx_operation = ProcessingOperation(
+            id=xlsx_operation_id,
+            file_asset_id=asset.id,
+            operation_type=ProcessingOperationType.XLSX_EXTRACTION,
+        )
+        xlsx_extraction = XlsxExtraction(
+            id=xlsx_extraction_id,
+            file_asset_id=asset.id,
+            title="Private workbook result",
+            date_system="1900",
+            worksheets=[
+                XlsxExtractionWorksheet(
+                    id=xlsx_worksheet_id,
+                    ordinal=0,
+                    name="Private sheet",
+                    visibility="visible",
+                    min_row=1,
+                    max_row=1,
+                    min_column=1,
+                    max_column=1,
+                    cells=[
+                        XlsxExtractionCell(
+                            row_index=1,
+                            column_index=1,
+                            coordinate="A1",
+                            value_type="string",
+                            value="Private cell value",
+                        )
+                    ],
+                )
+            ],
+        )
         async with AsyncSessionFactory() as setup_session, setup_session.begin():
-            setup_session.add_all([registration, asset, asset_a, processing_operation, extraction])
+            setup_session.add_all(
+                [
+                    registration,
+                    asset,
+                    asset_a,
+                    processing_operation,
+                    extraction,
+                    xlsx_operation,
+                    xlsx_extraction,
+                ]
+            )
         settings = get_settings()
         owner_a_token = create_access_token(owner_a.id, settings)
         owner_b_token = create_access_token(owner_b.id, settings)
@@ -191,11 +241,18 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             )
 
             missing_auth = await client.get(f"/files/{asset.id}")
+            unauthenticated_xlsx_result = await client.get(f"/files/{asset.id}/xlsx-extraction")
+            unauthenticated_xlsx_admission = await client.post(f"/files/{asset.id}/xlsx-extraction")
             invalid_auth = await client.get(
                 f"/files/{asset.id}",
                 headers={"Authorization": "Bearer invalid.token.value"},
             )
             assert missing_auth.status_code == invalid_auth.status_code == 401
+            assert (
+                unauthenticated_xlsx_result.status_code
+                == unauthenticated_xlsx_admission.status_code
+                == 401
+            )
             assert missing_auth.json()["error"]["code"] == invalid_auth.json()["error"]["code"]
             assert (
                 missing_auth.json()["error"]["message"] == invalid_auth.json()["error"]["message"]
@@ -309,12 +366,24 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 await client.get(
                     f"/processing-operations/{unknown_operation_id}", headers=owner_headers
                 ),
+                await client.get(
+                    f"/processing-operations/{xlsx_operation_id}", headers=owner_headers
+                ),
                 await client.get(f"/files/{asset.id}/pdf-extraction", headers=owner_headers),
                 await client.get(
                     f"/files/{unknown_asset_id}/pdf-extraction", headers=owner_headers
                 ),
+                await client.get(f"/files/{asset.id}/xlsx-extraction", headers=owner_headers),
+                await client.get(
+                    f"/files/{asset_a.id}/xlsx-extraction/worksheets/{xlsx_worksheet_id}/cells",
+                    headers=owner_headers,
+                ),
                 await client.post(
                     f"/files/{asset.id}/pdf-extraction",
+                    headers=owner_headers,
+                ),
+                await client.post(
+                    f"/files/{asset.id}/xlsx-extraction",
                     headers=owner_headers,
                 ),
                 await client.post(
@@ -331,8 +400,20 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             assert len(hidden_response_details) == 1
 
             viewer_read = await client.get(f"/files/{asset.id}", headers=viewer_headers)
+            viewer_xlsx_read = await client.get(
+                f"/files/{asset.id}/xlsx-extraction",
+                headers=viewer_headers,
+            )
+            viewer_xlsx_cells = await client.get(
+                f"/files/{asset.id}/xlsx-extraction/worksheets/{xlsx_worksheet_id}/cells",
+                headers=viewer_headers,
+            )
             viewer_write = await client.post(
                 f"/files/{asset.id}/pdf-extraction",
+                headers=viewer_headers,
+            )
+            viewer_xlsx_write = await client.post(
+                f"/files/{asset.id}/xlsx-extraction",
                 headers=viewer_headers,
             )
             viewer_members = await client.get(
@@ -340,7 +421,11 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 headers=viewer_headers,
             )
             assert viewer_read.status_code == 200
+            assert viewer_xlsx_read.status_code == 200
+            assert viewer_xlsx_cells.status_code == 200
+            assert viewer_xlsx_cells.json()["items"][0]["value"] == "Private cell value"
             assert viewer_write.status_code == 403
+            assert viewer_xlsx_write.status_code == 403
             assert viewer_members.status_code == 403
 
             owner_members = await client.get(

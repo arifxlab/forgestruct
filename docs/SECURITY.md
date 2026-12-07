@@ -3,7 +3,7 @@
 **Document:** Security Architecture and Threat Model
 **Version:** 0.1
 **Status:** Implemented controls with documented deferred risks
-**Last Updated:** 2026-12-05
+**Last Updated:** 2026-12-07
 
 ---
 
@@ -196,6 +196,12 @@ Examples include:
 - Test malformed input behavior.
 
 Process isolation is a security boundary, not merely a performance optimization.
+
+#### XLSX and OOXML package controls
+
+An XLSX file is an untrusted ZIP package. Detection checks the spreadsheet main-part content type and workbook/worksheet relationships, while extraction repeats independent validation of package content types and targets, duplicate entries, unsafe paths, encryption flags, external relationships, entry count, compressed input bytes, declared and observed expanded bytes, XML depth, shared-string size, physical cells, coordinates, individual content, output, and elapsed wait. No relationship to an external resource is followed, and no archive member is extracted to a filesystem path. DOCX, XLSM, XLTX, XLSB, and arbitrary ZIP packages are not treated as supported XLSX.
+
+XLSX formulas are retained as text but never evaluated. A cached result, when present, is only the value stored in the workbook and may be stale; absence is represented explicitly. The parser uses `openpyxl` in read-only mode for workbook metadata/date-system access and streams worksheet XML, but read-only mode still loads shared strings and workbook-level structures. Application-level byte/cell/time limits and a bounded thread pool are not hard CPU/RSS isolation, a sandbox, or a mechanism to forcibly terminate a Python thread. Deploy OS/container restrictions if stronger guarantees are required.
 
 ### 5.5 Denial of Service
 
@@ -625,10 +631,10 @@ Before the first production release:
 **Implementation status:** Partial. Local storage controls, bounded uploads,
 password authentication, signed access tokens, workspace membership roles,
 tenant route authorization, safe 404 behavior, structured logging, and
-process-isolated PDF wall-time enforcement are implemented and covered by
-tests. Password recovery, MFA, external identity providers, hard memory/CPU
-quotas, OS sandboxing, archive limits, and production audit/retention controls
-remain unimplemented.
+process-isolated PDF wall-time enforcement plus bounded DOCX/XLSX package and
+parser limits are implemented and covered by tests. Password recovery, MFA,
+external identity providers, hard memory/CPU quotas, OS sandboxing, and
+production audit/retention controls remain unimplemented.
 
 This threat model will evolve as the authentication model, additional storage providers, adapter runtime, and deployment architecture become concrete.
 
@@ -639,6 +645,6 @@ Security requirements must be translated into implementation tasks and automated
 - `pwdlib` Argon2id hashes passwords; plaintext is never persisted. The operator bootstrap and user-provisioning scripts accept secrets through environment variables and never echo passwords.
 - PyJWT signs HS256 access tokens. Verification restricts the allowed algorithm and validates signature, issuer, `exp`, `iat`, `sub`, and access-token type; each request checks that the user remains active.
 - Users receive access only through a workspace membership. `owner` and `admin` manage membership; `member` and `viewer` are not managers, and `viewer` cannot write. Admins cannot grant owner/admin; the final owner cannot be removed or demoted.
-- Project upload and status, file metadata, processing-operation polling, extraction admission/result, and workspace membership endpoints are protected. Cross-tenant/unknown resource IDs share a generic 404 response.
+- Project upload and status, file metadata, processing-operation polling, PDF/DOCX/XLSX extraction admission/results, and workspace membership endpoints are protected. XLSX worksheet/cell lookup is scoped through the requested asset; cross-tenant/unknown resource IDs share a generic 404 response.
 - Structured logs emit an event and an allowlist of operational identifiers only. They do not serialize raw messages, arguments, exceptions, traceback, or arbitrary `extra` fields. Deployments must not attach an alternate raw-record handler.
-- PDF parsing has a spawned-process wall-time boundary plus configured input/page/output limits. No OS-level memory cap, CPU quota, or syscall/filesystem sandbox is claimed. See `docs/OPERATIONS.md` for exact behavior and remaining risks.
+- PDF parsing has a spawned-process wall-time boundary plus configured input/page/output limits. DOCX and XLSX parser threads have bounded admission and application limits but cannot be forcibly terminated; XLSX `read_only=True` is not a hard memory cap. No OS-level memory cap, CPU quota, or syscall/filesystem sandbox is claimed. See `docs/OPERATIONS.md` for exact behavior and remaining risks.

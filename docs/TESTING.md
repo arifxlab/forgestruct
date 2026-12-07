@@ -2,7 +2,7 @@
 # ForgeStruct Testing Strategy
 
 **Version:** 0.5
-**Last Updated:** 2026-12-05
+**Last Updated:** 2026-12-07
 **Status:** Active Development
 
 ## 1. Purpose
@@ -35,6 +35,7 @@ Tests should verify observable behavior rather than implementation details where
 | mypy | Static type checking |
 | Alembic | Database migration verification |
 | pypdf | PDF fixture creation and extraction |
+| openpyxl | XLSX workbook fixture generation and read-only parsing |
 | PostgreSQL | Relational persistence testing |
 | Redis | Coordination infrastructure |
 
@@ -84,6 +85,7 @@ Examples:
 - Idempotency handling.
 - Registration status and asset retrieval.
 - PDF extraction validation.
+- XLSX content detection, OOXML validation, shared strings, typed values, formulas, dates, and resource limits.
 - Storage operations.
 - Asset availability checks.
 - Persistence error handling.
@@ -109,6 +111,7 @@ Examples:
 - Upload-to-registration-to-extraction lifecycle.
 - Database relationship behavior.
 - Cross-tenant authorization for project, file, registration, operation, and extraction routes.
+- XLSX durable admission, lease renewal, atomic normalized persistence, result pagination, original-byte preservation, and stale-generation rejection.
 - Workspace membership role administration.
 - Aggregate operation metrics and migration consistency.
 
@@ -568,6 +571,12 @@ This workflow verifies that the file-registration lifecycle and PDF extraction l
 
 The integration coverage uses generated test data and local infrastructure rather than requiring an external document or AI provider.
 
+### XLSX Processing and Security Coverage
+
+The XLSX parser tests generate real workbooks and modify package XML where the fixture must represent shared strings, cached formula values, adversarial dimensions, or malformed relationships. Coverage includes arbitrary ZIP and DOCX classification regressions; XLSM/XLTX/XLSB rejection; duplicate entries, unsafe paths, external relationships, forbidden XML declarations; entry, compressed/expanded byte, XML depth, shared-string, cell-content, worksheet, physical-cell, coordinate, output, and timeout limits; ordered sheet visibility and empty worksheets; typed strings, precision-preserving numeric text, booleans, errors, dates and both date systems; formula text with cached and absent cached values; and no formula execution.
+
+Lifecycle/API integration coverage verifies authorized admission, shared operation polling and lease renewal, durable worker execution, batched cell persistence in the fenced transaction, stale-claim rollback, result retrieval, keyset page boundaries/order, generic 404 behavior for cross-asset worksheet IDs, reader/writer roles, authentication, and unchanged original bytes/SHA-256. Cancellation tests prove storage-copy cleanup waits for copy completion and parser temporary-directory/admission ownership remains until the underlying thread exits after cancellation or timeout. Existing PDF/DOCX lifecycle suites remain required regression checks.
+
 ## 17. Running Focused Tests
 
 Run file registration API tests:
@@ -604,6 +613,18 @@ Run PDF integration tests:
 
 ```powershell
 uv run pytest -v tests/integration/test_pdf_processing_integration.py
+```
+
+Run XLSX parser and ownership tests:
+
+```powershell
+uv run pytest -v tests/unit/test_xlsx_extraction.py tests/unit/services/test_xlsx_asset_extraction.py
+```
+
+Run XLSX worker/API integration tests:
+
+```powershell
+uv run pytest -v tests/integration/test_xlsx_processing_integration.py
 ```
 
 Run the complete file lifecycle integration test:

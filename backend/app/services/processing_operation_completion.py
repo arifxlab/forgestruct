@@ -1,8 +1,8 @@
 """Atomic persistence and completion of durable extraction operations."""
 
-from uuid import UUID
+from uuid import UUID, uuid4
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.docx_extraction import DocxExtraction, DocxExtractionBlock
@@ -14,9 +14,17 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.xlsx_extraction import (
+    XlsxExtraction,
+    XlsxExtractionCell,
+    XlsxExtractionWorksheet,
+)
 from backend.app.services.docx_extraction import DocxExtractionResult
 from backend.app.services.pdf_extraction import PdfExtractionResult
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.xlsx_extraction import XlsxExtractionResult
+
+_XLSX_CELL_INSERT_BATCH_SIZE = 500
 
 
 class ProcessingCompletionError(RuntimeError):
@@ -60,8 +68,8 @@ def _validate_asset(asset: FileAsset | None, file_asset_id: UUID) -> FileAsset:
 async def complete_processing_operation(
     session: AsyncSession,
     claim: ProcessingClaim,
-    result: PdfExtractionResult | DocxExtractionResult,
-) -> PdfExtraction | DocxExtraction:
+    result: PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult,
+) -> PdfExtraction | DocxExtraction | XlsxExtraction:
     """Atomically complete a claimed operation and persist its format-specific result.
 
     This service owns its database transaction. The caller must provide a
@@ -77,6 +85,7 @@ async def complete_processing_operation(
     if operation_type not in {
         ProcessingOperationType.PDF_EXTRACTION,
         ProcessingOperationType.DOCX_EXTRACTION,
+        ProcessingOperationType.XLSX_EXTRACTION,
     }:
         raise ValueError("The processing completion service does not support this operation type.")
 
@@ -118,7 +127,11 @@ async def complete_processing_operation(
         extraction_model = (
             PdfExtraction
             if operation_type == ProcessingOperationType.PDF_EXTRACTION
-            else DocxExtraction
+            else (
+                DocxExtraction
+                if operation_type == ProcessingOperationType.DOCX_EXTRACTION
+                else XlsxExtraction
+            )
         )
         existing_extraction_id = await session.scalar(
             select(extraction_model.id).where(extraction_model.file_asset_id == claim.file_asset_id)
@@ -128,7 +141,7 @@ async def complete_processing_operation(
                 f"File asset '{claim.file_asset_id}' already has an extraction for this operation."
             )
 
-        extraction: PdfExtraction | DocxExtraction
+        extraction: PdfExtraction | DocxExtraction | XlsxExtraction
         if operation_type == ProcessingOperationType.PDF_EXTRACTION:
             if not isinstance(result, PdfExtractionResult):
                 raise TypeError("PDF extraction completion requires a PDF result.")
@@ -148,7 +161,7 @@ async def complete_processing_operation(
                     for page in result.pages
                 ],
             )
-        else:
+        elif operation_type == ProcessingOperationType.DOCX_EXTRACTION:
             if not isinstance(result, DocxExtractionResult):
                 raise TypeError("DOCX extraction completion requires a DOCX result.")
             properties = result.properties
@@ -184,8 +197,66 @@ async def complete_processing_operation(
                     for block in result.blocks
                 ],
             )
+        else:
+            if not isinstance(result, XlsxExtractionResult):
+                raise TypeError("XLSX extraction completion requires an XLSX result.")
+            metadata = result.metadata
+            extraction = XlsxExtraction(
+                file_asset_id=claim.file_asset_id,
+                title=metadata.title,
+                creator=metadata.creator,
+                workbook_created_at=metadata.created,
+                workbook_modified_at=metadata.modified,
+                date_system=metadata.date_system,
+            )
+            session.add(extraction)
+            await session.flush()
 
-        session.add(extraction)
-        await session.flush()
+            worksheet_rows: list[XlsxExtractionWorksheet] = []
+            for worksheet in result.worksheets:
+                worksheet_rows.append(
+                    XlsxExtractionWorksheet(
+                        extraction_id=extraction.id,
+                        ordinal=worksheet.ordinal,
+                        name=worksheet.name,
+                        visibility=worksheet.visibility,
+                        min_row=worksheet.min_row,
+                        max_row=worksheet.max_row,
+                        min_column=worksheet.min_column,
+                        max_column=worksheet.max_column,
+                    )
+                )
+            session.add_all(worksheet_rows)
+            await session.flush()
+
+            for worksheet_result, worksheet_row in zip(
+                result.worksheets,
+                worksheet_rows,
+                strict=True,
+            ):
+                cell_batch: list[dict[str, object]] = []
+                for cell in worksheet_result.cells:
+                    cell_batch.append(
+                        {
+                            "id": uuid4(),
+                            "worksheet_id": worksheet_row.id,
+                            "row_index": cell.row_index,
+                            "column_index": cell.column_index,
+                            "coordinate": cell.coordinate,
+                            "value_type": cell.value_type,
+                            "value": cell.value,
+                            "formula": cell.formula,
+                            "cached_value_type": cell.cached_value_type,
+                            "cached_value": cell.cached_value,
+                        }
+                    )
+                    if len(cell_batch) == _XLSX_CELL_INSERT_BATCH_SIZE:
+                        await session.execute(insert(XlsxExtractionCell), cell_batch)
+                        cell_batch.clear()
+                if cell_batch:
+                    await session.execute(insert(XlsxExtractionCell), cell_batch)
+        if operation_type != ProcessingOperationType.XLSX_EXTRACTION:
+            session.add(extraction)
+            await session.flush()
 
     return extraction

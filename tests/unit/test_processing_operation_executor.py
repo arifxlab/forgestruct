@@ -55,6 +55,12 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureResult,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from backend.app.services.xlsx_extraction import (
+    InvalidXlsxError,
+    UnsupportedXlsxError,
+    XlsxParserOverloadedError,
+    XlsxResourceLimitError,
+)
 from sqlalchemy.ext.asyncio import AsyncSession
 
 
@@ -278,9 +284,7 @@ async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
     session_context.session.begin = Mock(return_value=AsyncMock())
     session_context.session.scalar.return_value = asset
     session_factory = Mock(return_value=session_context)
-    settings = build_settings().model_copy(
-        update={"processing_worker_lease_renewal_seconds": 0.01}
-    )
+    settings = build_settings().model_copy(update={"processing_worker_lease_renewal_seconds": 0.01})
 
     async def observe_renewal(
         _session: AsyncSession,
@@ -349,6 +353,51 @@ def test_docx_failure_classification_uses_safe_stable_codes(
     actual_disposition, actual_code, public_message = executor_module._classify_failure(
         error,
         ProcessingOperationType.DOCX_EXTRACTION,
+    )
+
+    assert actual_disposition == disposition
+    assert actual_code == error_code
+    assert str(error) not in public_message
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
+            XlsxParserOverloadedError("internal capacity detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_PARSER_OVERLOADED",
+        ),
+        (
+            XlsxResourceLimitError("XLSX_OUTPUT_LIMIT_EXCEEDED", "private workbook data"),
+            ProcessingFailureDisposition.PERMANENT,
+            "XLSX_OUTPUT_LIMIT_EXCEEDED",
+        ),
+        (
+            UnsupportedXlsxError("private filename"),
+            ProcessingFailureDisposition.PERMANENT,
+            "XLSX_UNSUPPORTED_FORMAT",
+        ),
+        (
+            InvalidXlsxError("filesystem path must not be public"),
+            ProcessingFailureDisposition.PERMANENT,
+            "XLSX_INVALID",
+        ),
+        (
+            RuntimeError("transient object-store failure"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_EXTRACTION_FAILED",
+        ),
+    ],
+)
+def test_xlsx_failure_classification_uses_safe_stable_codes(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, public_message = executor_module._classify_failure(
+        error,
+        ProcessingOperationType.XLSX_EXTRACTION,
     )
 
     assert actual_disposition == disposition
