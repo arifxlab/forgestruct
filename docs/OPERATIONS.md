@@ -22,6 +22,13 @@ Security and runtime settings:
 | `PROCESSING_PDF_MAX_OUTPUT_BYTES` | `20971520` | Maximum total extracted UTF-8 text (20 MiB) |
 | `PROCESSING_PDF_TIMEOUT_SECONDS` | `120` | Wall-clock parser timeout; termination and kill are attempted with bounded waits, but a surviving child remains owned by the reaper |
 | `PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS` | `5.0` | Per-process shutdown drain deadline; finite values `>= 0` are accepted, and expiry leaves unresolved work tracked |
+| `PROCESSING_DOCX_MAX_INPUT_BYTES` | `104857600` | Maximum DOCX input size (100 MiB) |
+| `PROCESSING_DOCX_MAX_ARCHIVE_ENTRIES` | `4096` | Maximum OOXML package entry count |
+| `PROCESSING_DOCX_MAX_ARCHIVE_UNCOMPRESSED_BYTES` | `134217728` | Maximum combined expanded package size (128 MiB) |
+| `PROCESSING_DOCX_MAX_OUTPUT_BYTES` | `20971520` | Maximum extracted metadata and text/table-cell UTF-8 bytes (20 MiB) |
+| `PROCESSING_DOCX_MAX_BLOCKS` | `100000` | Maximum ordered paragraphs, headings, and tables |
+| `PROCESSING_DOCX_MAX_TABLE_CELLS` | `100000` | Maximum total table cells traversed |
+| `PROCESSING_DOCX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; a timeout cannot forcibly terminate its running thread |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
 
 Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
@@ -36,7 +43,7 @@ Apply the current schema before starting the API or workers:
 uv run alembic upgrade head
 ```
 
-Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations.
+Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and the DOCX processing-operation type constraint.
 
 ## Initial owner and user provisioning
 
@@ -97,7 +104,7 @@ Login attempts are limited independently by direct client IP and HMAC-pseudonymi
 
 Roles and capabilities:
 
-| Role | Tenant reads | File/PDF writes | Manage membership |
+| Role | Tenant reads | File/extraction writes | Manage membership |
 |---|---:|---:|---:|
 | `owner` | Yes | Yes | Yes; may grant any role |
 | `admin` | Yes | Yes | Yes; cannot grant `owner` or `admin` |
@@ -106,7 +113,7 @@ Roles and capabilities:
 
 Owners/admins use `GET` and `POST /workspaces/{workspace_id}/members`, `PATCH /workspaces/{workspace_id}/members/{membership_id}`, and `DELETE` on the same membership path. A workspace must retain at least one owner. Only provisioned users can be added; membership operations do not create credentials.
 
-All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF extraction admission/results, and membership administration. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
+All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF and DOCX extraction admission/results, and membership administration. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
 
 ## API, worker lifecycle, and shutdown
 
@@ -118,7 +125,7 @@ uv run python -m backend.app.workers.registration
 uv run python -m backend.app.workers.processing
 ```
 
-Workers handle `SIGINT`/`SIGTERM`, stop polling, close parser admission, drain parser executions and child-reaper ownership, then dispose their database resources. The API lifespan uses the same process-wide owner and ordering before closing Redis/database resources. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
+Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX threads are not forcibly cancelled or drained at the per-operation timeout; they retain their temporary input and parser slot until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
 
 ## Health and metrics
 
@@ -148,6 +155,10 @@ Both API lifespan and processing-worker shutdown close parser admission before s
 
 The child-process boundary makes bounded termination attempts practical, but it does **not** impose an OS memory cap, CPU quota, syscall sandbox, or filesystem sandbox. A parser can consume substantial memory before a per-page text limit is observed, and a surviving child may continue running. Do not claim hard memory/CPU isolation; use OS/container-level limits at deployment if those guarantees are required. Originals remain immutable; processing uses a temporary copy.
 
+## DOCX processing safety and limits
+
+DOCX parsing uses a process-wide `ThreadPoolExecutor` with two parser slots and non-blocking admission; saturated work fails retryably instead of growing an unbounded queue. `python-docx` opens the package without extracting its members to the filesystem. The parser bounds input bytes, member count, declared expanded bytes, extracted UTF-8 bytes, block count, table-cell count, and async wall-time wait. The async timeout does not terminate a running thread: its admission slot and temporary input remain owned until parsing returns, and repeated slow parses can temporarily reduce DOCX capacity. A Python thread provides no hard memory/CPU cap or OS sandbox; deploy container/OS limits where those guarantees are required. Original files remain immutable.
+
 ## Known limitations
 
 - No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.
@@ -155,6 +166,7 @@ The child-process boundary makes bounded termination attempts practical, but it 
 - Metrics are synchronous aggregate database queries over a 30-day indexed rolling window and should also be protected from public high-rate traffic by ingress controls.
 - Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
 - PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
+- DOCX parsing runs in bounded threads, but timeout cannot forcibly stop a running parser and does not provide hard memory/CPU isolation.
 - Authorization covers the API routes currently present; future tenant routes must add an appropriate reusable dependency and regression test.
 
 ## Migration rollback warning
@@ -162,3 +174,5 @@ The child-process boundary makes bounded termination attempts practical, but it 
 Downgrading revision `9b20f81d3a6c` drops the `users` and `workspace_memberships` tables, including all password hashes and workspace roles. This removes application access to every workspace, including existing workspace/project data, which remains in the earlier schema but has no application owner assignment. Before rollback, take and verify a database backup and separately export any identity data needed for later restoration. The downgrade is intentionally destructive and is not guarded by a nonstandard Alembic refusal mechanism.
 
 Downgrading revision `c3f1978a4d21` also removes the `is_platform_operator` capability and both metrics indexes. Export the platform-operator grants before that rollback and re-provision them after re-upgrade; no user or workspace rows are removed by this later revision.
+
+Downgrading revision `3e7268d45f91` removes DOCX result tables. It also restores a PDF-only processing-operation constraint and therefore cannot be applied while DOCX processing-operation rows remain. Export any DOCX results needed before rollback and do not delete durable operation history without an approved recovery plan.

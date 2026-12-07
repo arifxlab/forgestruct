@@ -2,12 +2,12 @@
 # ForgeStruct Data Flow
 
 **Version:** 0.5
-**Last Updated:** 2026-12-04
+**Last Updated:** 2026-12-07
 **Status:** Active Development
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF extraction workflow.
+This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF/DOCX extraction workflows.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -20,7 +20,7 @@ ForgeStruct separates:
 - Explicit document processing requests.
 - Extraction result persistence.
 
-File registration and PDF extraction are separate workflows. Registering a file does not automatically trigger PDF extraction.
+File registration and PDF/DOCX extraction are separate workflows. Registering a file does not automatically trigger extraction.
 
 ## 2. Main Data Flows
 
@@ -70,13 +70,14 @@ AVAILABLE FileAsset
 
 The upload request stages the incoming content and admits a durable registration operation. A separate worker performs the permanent registration workflow.
 
-### 2.2 PDF Extraction
+### 2.2 PDF and DOCX Extraction
 
 ```text
 AVAILABLE FileAsset
        |
        v
 POST /files/{file_asset_id}/pdf-extraction
+or /files/{file_asset_id}/docx-extraction
        |
        v
 API admission writes a durable ProcessingOperation to PostgreSQL
@@ -88,16 +89,16 @@ API admission writes a durable ProcessingOperation to PostgreSQL
 Processing worker claims the operation
        |
        v
-Asset lookup, temporary copy, and PDF parsing
+Asset lookup, recorded-backend temporary copy, and format-specific parsing
        |
        v
 Persist extraction and complete operation
        |
        v
-GET operation status or persisted PDF extraction
+GET operation status or persisted PDF/DOCX extraction
 ```
 
-The API request admits a durable processing operation and returns `202 Accepted`; it does not execute PDF extraction synchronously. A separate processing worker claims and executes the operation. This is distinct from the file-registration worker.
+The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes both PDF and DOCX operations. This is distinct from the file-registration worker.
 
 ## 3. File Upload and Registration
 
@@ -322,6 +323,7 @@ The detector examines file content rather than trusting the original filename or
 Current recognized formats include:
 
 - PDF
+- DOCX (verified OOXML package parts)
 - ZIP
 - PNG
 - JPEG
@@ -332,9 +334,13 @@ This distinction matters because filenames and client-provided media types are n
 
 Format detection identifies the content type that a processing workflow may accept.
 
-Registration and format detection should not be interpreted as an automatic extraction pipeline. PDF extraction currently requires an explicit API request.
+Registration and format detection should not be interpreted as an automatic extraction pipeline. PDF and DOCX extraction require explicit API requests.
 
-## 7. PDF Extraction Request
+## 7. Extraction Requests
+
+PDF and DOCX extraction are explicit requests; registration alone does not start either processor.
+
+### 7.1 PDF Extraction Request
 
 Current endpoint:
 
@@ -380,13 +386,17 @@ process_file_asset_pdf()
                  GET operation status or PDF result
 ```
 
-Extraction persistence occurs only after parsing succeeds. The PDF result is retrieved separately through the GET endpoint; the API admission request does not wait for parsing.
+Extraction persistence occurs only after parsing succeeds. Results are retrieved separately through the PDF or DOCX GET endpoint; the API admission request does not wait for parsing.
 
 The API request and processing workflow are asynchronous: the client receives an accepted operation and retrieves its status or result later.
 
+### 7.2 DOCX Extraction Request
+
+The authorized endpoint `POST /files/{file_asset_id}/docx-extraction` admits a `docx_extraction` operation and returns `202 Accepted`. The shared worker resolves the asset's recorded storage backend, copies the original into a private temporary directory, parses the DOCX on a bounded thread pool, and atomically persists core properties and ordered paragraphs, headings, and table cells while completing the fenced operation. Clients poll `GET /processing-operations/{operation_id}` and retrieve results from `GET /files/{file_asset_id}/docx-extraction`.
+
 ## 8. Asset Extraction Flow
 
-The asset extraction service is responsible for retrieving the original file safely and preparing it for PDF parsing.
+The asset extraction services retrieve the original file safely and prepare it for PDF or DOCX parsing.
 
 ### 8.1 Asset Lookup
 
@@ -435,6 +445,8 @@ The temporary copy provides a local path that can be passed to the PDF extractio
 The extraction engine processes the temporary PDF after the processing worker has admitted the parser execution.
 
 Before parser admission, the caller owns the temporary directory and cleans it if copying or admission fails. Cancellation during an asynchronous storage copy waits for that copy operation to finish before cleanup. Successful parser admission transfers ownership to the process-wide parser execution registry; caller cancellation, lease loss, and operation failure do not delete the directory while parser work may still use it. The registry releases it after the worker finishes, or after a surviving child is confirmed exited and reaped by the single PDF reaper.
+
+For DOCX, parser admission transfers temporary-directory cleanup to the parser thread's completion callback. A cancellation or timeout can return control to the worker while the thread finishes; the copy remains available until parsing stops. The thread pool is bounded, parsing stays off the async worker event loop, and lease renewal continues on that loop. A timed-out thread cannot be forcibly terminated and DOCX parsing has no hard OS memory/CPU cap.
 
 ## 9. PDF Extraction Engine
 
@@ -697,6 +709,15 @@ The current workflows apply several safeguards.
 - Foreign key constraints and cascading deletion.
 - Atomic persistence of extraction and page records.
 
+### DOCX Extraction
+
+- Recognition by required OOXML package members and the DOCX main-part content type; arbitrary ZIP files remain ZIP.
+- Explicit, authorized admission to the shared durable processing-operation worker.
+- Recorded-backend storage resolution and a temporary copy that preserves the permanent original.
+- Bounded thread-pool parsing, with archive entry/expanded-byte, output-byte, block, table-cell, and wait-time limits.
+- Ordered paragraph, heading, and table-cell persistence with core properties.
+- Lease-fenced atomic persistence and operation completion; cancellation does not delete parser-owned temporary input.
+
 ## 16. Current Processing Boundaries
 
 The current implementation does not yet perform:
@@ -704,20 +725,19 @@ The current implementation does not yet perform:
 - OCR.
 - Scanned-document text recognition.
 - Image extraction.
-- Table extraction.
+- Full table interpretation and layout analysis beyond DOCX table-cell text.
 - Embedding generation.
 - AI summarization.
 - Semantic indexing.
-- Background PDF extraction jobs.
 - Automatic PDF extraction retries.
 - Extraction versioning.
 - Deployment-managed worker supervision and restart policies.
 - Automated staging cleanup and abandoned upload cleanup.
 - Automated storage/database reconciliation.
 
-The registration worker and PDF extraction workflow have separate responsibilities.
+The registration worker and the shared PDF/DOCX processing worker have separate responsibilities.
 
-Future asynchronous document processing should reuse the established worker and storage boundaries without assuming that PDF extraction is already part of the registration lifecycle.
+Future format processors should reuse the established durable processing worker and storage boundaries without coupling extraction to file registration.
 
 ## 17. Future Data Flows
 
@@ -730,10 +750,6 @@ FileAsset
     |
     v
 Format Detection
-    |
-    +------> PDF Extraction
-    |
-    +------> DOCX Extraction
     |
     +------> XLSX Extraction
     |

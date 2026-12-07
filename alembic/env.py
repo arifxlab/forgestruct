@@ -1,6 +1,8 @@
 import asyncio
 from logging.config import fileConfig
 
+import backend.app.models.docx_extraction  # noqa: F401
+
 # Import model modules to register their tables in Base.metadata for Alembic.
 import backend.app.models.file_asset  # noqa: F401
 import backend.app.models.file_registration_operation  # noqa: F401

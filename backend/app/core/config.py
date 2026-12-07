@@ -82,6 +82,19 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
 
+    # DOCX processing safety
+    processing_docx_max_input_bytes: int = Field(default=104857600, gt=0)
+    processing_docx_max_archive_entries: int = Field(default=4096, gt=0)
+    processing_docx_max_archive_uncompressed_bytes: int = Field(default=134217728, gt=0)
+    processing_docx_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_docx_max_blocks: int = Field(default=100000, gt=0)
+    processing_docx_max_table_cells: int = Field(default=100000, gt=0)
+    processing_docx_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        allow_inf_nan=False,
+    )
+
     # Health probes
     health_check_timeout_seconds: float = Field(
         default=5.0,

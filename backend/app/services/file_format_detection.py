@@ -1,10 +1,13 @@
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
+from xml.etree import ElementTree
+from zipfile import BadZipFile, ZipFile
 
 
 class DetectedFileFormat(StrEnum):
     PDF = "pdf"
+    DOCX = "docx"
     ZIP = "zip"
     PNG = "png"
     JPEG = "jpeg"
@@ -27,8 +30,35 @@ _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
     (b"GIF87a", DetectedFileFormat.GIF, "image/gif"),
     (b"GIF89a", DetectedFileFormat.GIF, "image/gif"),
-    (b"PK\x03\x04", DetectedFileFormat.ZIP, "application/zip"),
 )
+
+_DOCX_MEDIA_TYPE = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
+_DOCX_MAIN_PART_TYPE = (
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"
+)
+
+
+def _is_docx_package(path: Path) -> bool:
+    """Recognize a DOCX package by its required OOXML parts and content type."""
+
+    try:
+        with ZipFile(path) as archive:
+            names = set(archive.namelist())
+            if "[Content_Types].xml" not in names or "word/document.xml" not in names:
+                return False
+
+            content_types = archive.getinfo("[Content_Types].xml")
+            if content_types.file_size > 1024 * 1024:
+                return False
+            root = ElementTree.fromstring(archive.read(content_types))
+    except (BadZipFile, OSError, KeyError, ElementTree.ParseError):
+        return False
+
+    return any(
+        element.attrib.get("PartName") == "/word/document.xml"
+        and element.attrib.get("ContentType") == _DOCX_MAIN_PART_TYPE
+        for element in root
+    )
 
 
 def detect_file_format(path: Path) -> FileFormatDetection:
@@ -44,6 +74,17 @@ def detect_file_format(path: Path) -> FileFormatDetection:
         return FileFormatDetection(
             file_format=DetectedFileFormat.PDF,
             media_type="application/pdf",
+        )
+
+    if header.startswith(b"PK\x03\x04"):
+        if _is_docx_package(path):
+            return FileFormatDetection(
+                file_format=DetectedFileFormat.DOCX,
+                media_type=_DOCX_MEDIA_TYPE,
+            )
+        return FileFormatDetection(
+            file_format=DetectedFileFormat.ZIP,
+            media_type="application/zip",
         )
 
     for signature, file_format, media_type in _SIGNATURES:

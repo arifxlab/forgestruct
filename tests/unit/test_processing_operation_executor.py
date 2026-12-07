@@ -1,6 +1,7 @@
 import asyncio
 import threading
 from contextlib import AbstractAsyncContextManager, suppress
+from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -9,9 +10,26 @@ from uuid import uuid4
 
 import pytest
 from backend.app.core.config import Settings
-from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus
-from backend.app.services import pdf_asset_extraction, pdf_extraction
+from backend.app.models.enums import (
+    FileAssetStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+)
+from backend.app.services import (
+    docx_asset_extraction,
+    docx_extraction,
+    pdf_asset_extraction,
+    pdf_extraction,
+)
 from backend.app.services import processing_operation_executor as executor_module
+from backend.app.services.docx_extraction import (
+    DocxCoreProperties,
+    DocxExtractionBlock,
+    DocxExtractionResult,
+    DocxResourceLimitError,
+    InvalidDocxError,
+    UnsupportedDocxError,
+)
 from backend.app.services.pdf_asset_extraction import FileAssetNotFoundError
 from backend.app.services.pdf_extraction import (
     EncryptedPdfError,
@@ -37,6 +55,7 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureResult,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from sqlalchemy.ext.asyncio import AsyncSession
 
 
 class SessionContext(AbstractAsyncContextManager[AsyncMock]):
@@ -76,6 +95,10 @@ def build_claim() -> ProcessingClaim:
     )
 
 
+def build_docx_claim() -> ProcessingClaim:
+    return replace(build_claim(), operation_type=ProcessingOperationType.DOCX_EXTRACTION.value)
+
+
 def build_result() -> PdfExtractionResult:
     return PdfExtractionResult(
         metadata=PdfMetadata(
@@ -87,6 +110,36 @@ def build_result() -> PdfExtractionResult:
         ),
         page_count=1,
         pages=(PdfPageText(page_number=1, text="test content"),),
+    )
+
+
+def build_docx_result() -> DocxExtractionResult:
+    return DocxExtractionResult(
+        properties=DocxCoreProperties(
+            title="Test DOCX",
+            subject=None,
+            author=None,
+            keywords=None,
+            comments=None,
+            category=None,
+            content_status=None,
+            identifier=None,
+            language=None,
+            last_modified_by=None,
+            last_printed=None,
+            created=None,
+            modified=None,
+            revision=None,
+            version=None,
+        ),
+        blocks=(
+            DocxExtractionBlock(
+                sequence_number=0,
+                block_type="paragraph",
+                style="Normal",
+                text="test content",
+            ),
+        ),
     )
 
 
@@ -189,6 +242,118 @@ async def test_successful_execution_extracts_then_completes(
         extraction_result,
     )
     transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_docx_claim()
+    parser_started = asyncio.Event()
+    renewal_observed = asyncio.Event()
+    parser_release = threading.Event()
+    parser_finished = threading.Event()
+    parser_file_checks: list[bool] = []
+    loop = asyncio.get_running_loop()
+
+    def blocking_parser(path: Path, **_limits: object) -> DocxExtractionResult:
+        parser_file_checks.append(path.is_file())
+        loop.call_soon_threadsafe(parser_started.set)
+        if not parser_release.wait(timeout=3):
+            raise TimeoutError("The test did not release the DOCX parser thread.")
+        parser_file_checks.append(path.is_file())
+        parser_finished.set()
+        return build_docx_result()
+
+    class TestStorage:
+        async def copy_to(self, _storage_key: str, destination: Path) -> None:
+            destination.write_bytes(b"parser fixture")
+
+    asset = SimpleNamespace(
+        status=FileAssetStatus.AVAILABLE,
+        storage_backend="local",
+        storage_key="test.docx",
+    )
+    session_context = SessionContext()
+    session_context.session.begin = Mock(return_value=AsyncMock())
+    session_context.session.scalar.return_value = asset
+    session_factory = Mock(return_value=session_context)
+    settings = build_settings().model_copy(
+        update={"processing_worker_lease_renewal_seconds": 0.01}
+    )
+
+    async def observe_renewal(
+        _session: AsyncSession,
+        _claim: ProcessingClaim,
+        *,
+        lease_seconds: int,
+    ) -> None:
+        assert lease_seconds == settings.processing_worker_lease_seconds
+        renewal_observed.set()
+
+    monkeypatch.setattr(
+        docx_asset_extraction,
+        "create_storage_backend_for",
+        Mock(return_value=TestStorage()),
+    )
+    monkeypatch.setattr(docx_extraction, "_extract_docx_sync", blocking_parser)
+    monkeypatch.setattr(executor_module, "renew_processing_lease", observe_renewal)
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor = ProcessingOperationExecutor(session_factory, settings)
+    execution = asyncio.create_task(executor.process_claim(claim))
+
+    try:
+        await asyncio.wait_for(parser_started.wait(), timeout=1)
+        await asyncio.wait_for(renewal_observed.wait(), timeout=1)
+        assert not parser_finished.is_set()
+    finally:
+        parser_release.set()
+
+    result = await execution
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    assert parser_finished.is_set()
+    assert parser_file_checks == [True, True]
+    complete.assert_awaited_once()
+    transition.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
+            UnsupportedDocxError("sensitive document detail"),
+            ProcessingFailureDisposition.PERMANENT,
+            "DOCX_UNSUPPORTED_FORMAT",
+        ),
+        (
+            InvalidDocxError("sensitive document detail"),
+            ProcessingFailureDisposition.PERMANENT,
+            "DOCX_INVALID",
+        ),
+        (
+            DocxResourceLimitError("DOCX_OUTPUT_LIMIT_EXCEEDED", "private text"),
+            ProcessingFailureDisposition.PERMANENT,
+            "DOCX_OUTPUT_LIMIT_EXCEEDED",
+        ),
+    ],
+)
+def test_docx_failure_classification_uses_safe_stable_codes(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, public_message = executor_module._classify_failure(
+        error,
+        ProcessingOperationType.DOCX_EXTRACTION,
+    )
+
+    assert actual_disposition == disposition
+    assert actual_code == error_code
+    assert str(error) not in public_message
 
 
 @pytest.mark.parametrize(

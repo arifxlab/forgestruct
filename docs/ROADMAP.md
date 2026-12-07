@@ -2,7 +2,7 @@
 
 **Document Version:** 0.5
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-05
+**Last Updated:** 2026-12-07
 
 ## 1. Product Vision
 
@@ -37,6 +37,7 @@ The initial development strategy is to deliver complete, working vertical slices
 | Migrations | Alembic |
 | Cache and infrastructure | Redis |
 | PDF extraction | pypdf |
+| DOCX extraction | python-docx |
 | Storage | Local filesystem abstraction |
 | Dependency management | uv |
 | Containerization | Docker |
@@ -55,7 +56,7 @@ ForgeStruct is organized into twelve product milestones.
 | M2 | File Management Foundation | In Progress |
 | M3 | File Intelligence and Format Detection | Implemented; closeout pending |
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
-| M5 | Document Processing and Extraction | Planned |
+| M5 | Document Processing and Extraction | In Progress; DOCX vertical slice delivered |
 | M6 | Transformation Engine | Planned |
 | M7 | Asynchronous Processing Infrastructure | Planned |
 | M8 | AI Intelligence Integration | Planned |
@@ -245,20 +246,28 @@ Deliver the first complete format-specific intelligence capability.
 - Image extraction is not implemented.
 - Embedding generation is not implemented.
 - Extraction versioning is not implemented.
-- Background PDF processing is not implemented.
 - Duplicate extraction is rejected rather than automatically replaced.
 
 ### Delivery principle
 
-Build a complete, testable PDF workflow before expanding into a generic document-processing framework.
+Build complete, testable format-specific vertical slices before expanding into generic document-processing infrastructure.
 
 ## 10. M5 — Document Processing and Extraction
 
-**Status: Planned**
+**Status: In Progress; Sprint 10 DOCX vertical slice delivered**
 
 ### Objectives
 
 Expand file intelligence beyond the initial PDF implementation.
+
+### Delivered in Sprint 10
+
+- Content-based DOCX recognition from OOXML package parts; arbitrary ZIP archives remain ZIP files.
+- Explicit DOCX extraction admission and result retrieval through the existing authorized API and durable processing-operation worker.
+- DOCX core properties and ordered paragraph, heading, and table extraction using `python-docx`.
+- Dedicated DOCX extraction persistence with lease-fenced, atomic operation completion.
+- Configured input, archive-entry, expanded-archive, output, block, table-cell, and wall-time bounds.
+- Unit, API, worker-lifecycle, persistence, and stale-lease coverage.
 
 ### Planned capabilities
 
@@ -270,7 +279,7 @@ Expand file intelligence beyond the initial PDF implementation.
 - Format-specific adapters.
 - Consistent validation behavior.
 
-Potential formats include DOCX, XLSX, and other structured document types.
+DOCX is the first delivered M5 format slice. XLSX and other structured document types remain candidates for future vertical slices.
 
 Implementation should be driven by concrete use cases and complete vertical slices.
 
@@ -304,7 +313,7 @@ Expand the existing durable worker foundation into a reusable processing executi
 
 ### Planned capabilities
 
-- Background document processing.
+- Further processing scheduling and operational monitoring beyond the current PDF/DOCX worker path.
 - Processing job lifecycle.
 - Reusable worker scheduling and execution.
 - Retry policies.
@@ -312,7 +321,7 @@ Expand the existing durable worker foundation into a reusable processing executi
 - Processing status and diagnostics.
 - Operational monitoring.
 
-Existing durable registration workers provide a foundation, but document-processing orchestration remains separate future work.
+The durable processing worker currently executes PDF and DOCX extraction operations. Broader scheduling, reusable orchestration, and operational monitoring remain future work.
 
 ## 13. M8 — AI Intelligence Integration
 

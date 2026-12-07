@@ -46,6 +46,7 @@ class FileRegistrationStatus(StrEnum):
 
 class ProcessingOperationType(StrEnum):
     PDF_EXTRACTION = "pdf_extraction"
+    DOCX_EXTRACTION = "docx_extraction"
 
 
 class ProcessingOperationStatus(StrEnum):

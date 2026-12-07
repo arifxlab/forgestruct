@@ -3,6 +3,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.models.docx_extraction import DocxExtraction
 from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
@@ -27,6 +28,10 @@ class ProcessingAssetNotAvailableError(ProcessingOperationAdmissionError):
 
 class PdfExtractionAlreadyExistsError(ProcessingOperationAdmissionError):
     """Raised when a PDF extraction result already exists."""
+
+
+class DocxExtractionAlreadyExistsError(ProcessingOperationAdmissionError):
+    """Raised when a DOCX extraction result already exists."""
 
 
 class ProcessingOperationAlreadyExistsError(ProcessingOperationAdmissionError):
@@ -87,6 +92,60 @@ async def admit_pdf_extraction(
         operation = ProcessingOperation(
             file_asset_id=file_asset_id,
             operation_type=ProcessingOperationType.PDF_EXTRACTION,
+            status=ProcessingOperationStatus.PENDING,
+        )
+        session.add(operation)
+        await session.flush()
+
+    return operation
+
+
+async def admit_docx_extraction(
+    session: AsyncSession,
+    file_asset_id: UUID,
+) -> ProcessingOperation:
+    """Persist a durable DOCX extraction operation for an available asset."""
+
+    if session.in_transaction():
+        raise RuntimeError(
+            "Processing operation admission requires a session without an active transaction."
+        )
+
+    async with session.begin():
+        asset = await session.scalar(
+            select(FileAsset).where(FileAsset.id == file_asset_id).with_for_update()
+        )
+
+        if asset is None:
+            raise ProcessingAssetNotFoundError(f"File asset '{file_asset_id}' does not exist.")
+
+        if asset.status != FileAssetStatus.AVAILABLE:
+            raise ProcessingAssetNotAvailableError(
+                f"File asset '{file_asset_id}' is not available for processing."
+            )
+
+        existing_extraction = await session.scalar(
+            select(DocxExtraction.id).where(DocxExtraction.file_asset_id == file_asset_id)
+        )
+        if existing_extraction is not None:
+            raise DocxExtractionAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has a DOCX extraction."
+            )
+
+        existing_operation = await session.scalar(
+            select(ProcessingOperation.id).where(
+                ProcessingOperation.file_asset_id == file_asset_id,
+                ProcessingOperation.operation_type == ProcessingOperationType.DOCX_EXTRACTION,
+            )
+        )
+        if existing_operation is not None:
+            raise ProcessingOperationAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has a DOCX extraction operation."
+            )
+
+        operation = ProcessingOperation(
+            file_asset_id=file_asset_id,
+            operation_type=ProcessingOperationType.DOCX_EXTRACTION,
             status=ProcessingOperationStatus.PENDING,
         )
         session.add(operation)

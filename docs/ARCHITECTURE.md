@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
 **Version:** 0.5
-**Last Updated:** 2026-12-03
+**Last Updated:** 2026-12-07
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes a durable file-registration workflow and a PDF extraction pipeline.
+The current implementation includes durable file registration and PDF/DOCX extraction pipelines backed by the existing processing-operation worker.
 
 ## 2. Architectural Principles
 
@@ -88,6 +88,7 @@ Services that own transactions define their transaction boundaries explicitly.
 | Relational database | PostgreSQL |
 | Coordination infrastructure | Redis |
 | PDF extraction | pypdf |
+| DOCX extraction | python-docx |
 | Permanent storage | Local filesystem |
 | Staging storage | Durable local staging |
 | Dependency management | uv |
@@ -98,36 +99,36 @@ Services that own transactions define their transaction boundaries explicitly.
 
 ## 4. High-Level Architecture
 
-ForgeStruct currently has two primary execution paths: API request handling and background file registration.
+ForgeStruct currently has three primary execution paths: API request handling, background file registration, and background extraction processing.
 
 ```text
                          Clients
                             |
                             v
                        FastAPI API
-                            |
-             +--------------+--------------+
-             |              |              |
-             v              v              v
-       Health API     File Registration   PDF Extraction
-                            API              API
-             |              |                |
-             |              v                v
-             |       Staging Services   PDF Processing
-             |              |                |
-             |              v                v
-             |       Registration       Asset Extraction
-             |       Admission                |
-             |              |                 v
-             |              v           PDF Extraction
-             |       PostgreSQL                |
-             |       Registration              v
-             |       Operations          Extraction
-             |              |             Persistence
-             |              |                 |
-                          +--------------+-----------------+
-                            |
-                       PostgreSQL
+               /            |             \
+              v             v              v
+        Health API    File Registration  PDF/DOCX Extraction
+                           API               APIs
+                            |                 |
+                            v                 v
+                    Registration and Processing Admission
+                            |                 |
+                            v                 v
+                    PostgreSQL Operations and File Assets
+                       /                    \
+                      v                      v
+             Registration Worker      Processing Worker
+                      |                      |
+                      v                      v
+              Permanent Storage       Format-Specific Asset
+                                        Extraction and Parsing
+                                               |
+                                               v
+                                    Atomic Extraction Results
+                                               |
+                                               v
+                                          PostgreSQL
 
 
                     Infrastructure
@@ -139,7 +140,7 @@ ForgeStruct currently has two primary execution paths: API request handling and 
 
 The diagram represents logical responsibilities and interactions. It does not represent every internal service call or transaction.
 
-The registration worker is a separate process. Starting the FastAPI application does not automatically start that worker.
+The registration and processing workers are separate processes. Starting the FastAPI application does not automatically start either worker.
 
 ## 5. Application Structure
 
@@ -149,6 +150,7 @@ The application is organized around API, staging, worker, service, storage, data
 backend/app/
 ├── api/
 │   ├── file_registration.py
+│   ├── docx_extraction.py
 │   ├── health.py
 │   └── pdf_extraction.py
 │
@@ -161,6 +163,7 @@ backend/app/
 │
 ├── models/
 │   ├── file_asset.py
+│   ├── docx_extraction.py
 │   ├── file_registration_operation.py
 │   ├── pdf_extraction.py
 │   └── ...
@@ -181,6 +184,8 @@ backend/app/
 │
 ├── services/
 │   ├── file_format_detection.py
+│   ├── docx_asset_extraction.py
+│   ├── docx_extraction.py
 │   ├── file_registration.py
 │   ├── file_registration_admission.py
 │   ├── file_registration_claim.py
@@ -193,6 +198,9 @@ backend/app/
 │   ├── pdf_extraction.py
 │   ├── pdf_extraction_persistence.py
 │   ├── pdf_processing.py
+│   ├── processing_operation_admission.py
+│   ├── processing_operation_completion.py
+│   ├── processing_operation_executor.py
 │   ├── registration_claim.py
 │   └── registration_fingerprint.py
 │
@@ -388,7 +396,7 @@ Each file asset records the storage information needed to resolve its original c
 
 Document extraction does not operate by modifying the permanent original.
 
-The extraction service obtains a temporary local copy of the stored object. The caller owns cleanup until parser admission; after admission, the process-wide execution registry retains the directory through worker completion and any child reaping.
+The extraction service obtains a temporary local copy of the stored object. PDF parser admission transfers cleanup to its process-wide execution registry; DOCX parser admission transfers cleanup to the bounded parser-thread completion callback, including when its async caller is cancelled or times out.
 
 This separates document processing from permanent storage implementation details.
 
@@ -428,13 +436,19 @@ The service does not persist extraction results.
 
 The asset database read is performed in a short transaction. Storage I/O and PDF parsing happen after that transaction has ended. If the caller is cancelled after parser admission, the execution registry retains the temporary directory until the worker and any surviving child no longer need it.
 
-### 8.3 PDF Processing Orchestrator
+### 8.3 DOCX Extraction Engine and Asset Service
+
+`docx_extraction.py` validates DOCX package parts and configured archive limits, then uses `python-docx` to extract core properties and ordered body paragraphs, headings, and table cell text. A bounded two-thread executor keeps synchronous parsing away from the async worker event loop so lease renewal can continue. Input size, archive members and expanded bytes, output bytes, block count, table-cell count, and elapsed wait time are bounded. Cancellation or timeout does not delete a copy while its parser thread is still using it.
+
+`docx_asset_extraction.py` reads an available asset and its recorded storage backend in a short transaction, copies the original into a private temporary directory, invokes the parser, and leaves the permanent original unchanged. DOCX parsing does not provide hard OS-level memory or CPU isolation; a timed-out Python thread cannot be forcibly terminated.
+
+### 8.4 PDF Processing Orchestrator
 
 `pdf_processing.py` coordinates the extraction and persistence services.
 
 It connects the extraction result to the persistence workflow without merging the responsibilities of those services.
 
-### 8.4 PDF Extraction Persistence
+### 8.5 PDF Extraction Persistence
 
 `pdf_extraction_persistence.py` persists extraction metadata and page-level text.
 
@@ -449,9 +463,9 @@ Its responsibilities include:
 
 The asset row is locked during the persistence workflow. Database constraints provide additional protection against duplicate extraction records.
 
-## 9. PDF Persistence Model
+## 9. Extraction Persistence Models
 
-PDF extraction persistence is represented through relational models.
+PDF and DOCX extraction persistence are represented through format-specific relational models.
 
 The current model supports:
 
@@ -459,9 +473,14 @@ The current model supports:
 - Multiple page records per extraction
 - Structured extraction metadata
 - Page-level extracted text
+- Ordered DOCX paragraphs, headings, and table-cell data
 - Referential integrity between assets, extractions, and pages
 
 Database constraints and cascading relationships maintain consistency between related records.
+
+### 9.1 DOCX Persistence Model
+
+DOCX results are stored in one `docx_extractions` row per file asset, with core properties and child `docx_extraction_blocks` ordered by sequence number. Blocks preserve paragraph/heading style and table rows/cells as structured JSON. Unique, check, and foreign-key constraints protect the result shape and cascading relationships.
 
 ## 10. Database Transaction Boundaries
 
@@ -489,13 +508,17 @@ Temporary file creation, storage access, and PDF parsing happen outside that tra
 
 The persistence service owns the transaction used to lock the asset and persist extraction records and page data.
 
+### 10.5 DOCX Processing Completion
+
+The shared processing completion service verifies operation type and lease generation, locks and revalidates the asset, and persists the DOCX result and completed operation in one transaction. A lost lease or persistence conflict rolls back both result rows and the operation status update.
+
 Services that own their transaction boundaries expect callers to provide an `AsyncSession` without an already-active transaction.
 
 This avoids accidental nested transaction ownership and makes commit and rollback behavior explicit.
 
 ## 11. API Architecture
 
-The API exposes file registration, registration status, file asset retrieval, health checks, and PDF extraction.
+The API exposes file registration, registration status, file asset retrieval, health checks, and PDF/DOCX extraction.
 
 ### 11.1 File Registration
 
@@ -531,13 +554,17 @@ Starts PDF extraction for an available registered file asset.
 
 The endpoint admits a durable PDF-processing operation in PostgreSQL and returns `202 Accepted`; a separate processing worker claims and executes the operation.
 
-### 11.5 PDF Extraction Retrieval
+### 11.5 DOCX Extraction Creation and Retrieval
+
+`POST /files/{file_asset_id}/docx-extraction` admits a durable `docx_extraction` operation and returns `202 Accepted`. `GET /files/{file_asset_id}/docx-extraction` returns persisted core properties and ordered structural blocks. Both endpoints use the existing file-asset writer/reader authorization dependencies; clients can poll the shared processing-operation status endpoint.
+
+### 11.6 PDF Extraction Retrieval
 
 The PDF extraction retrieval endpoint exposes persisted extraction metadata and page-level results.
 
 This allows clients to retrieve previously generated extraction results without repeating the extraction process.
 
-### 11.6 HTTP Error Mapping
+### 11.7 HTTP Error Mapping
 
 The API maps application outcomes to appropriate HTTP responses.
 
@@ -549,7 +576,7 @@ The file-registration API includes mappings for:
 - `422 Unprocessable Content` — invalid registration metadata or request values.
 - `202 Accepted` — registration operation successfully admitted.
 
-The PDF API additionally distinguishes missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests.
+The PDF and DOCX APIs additionally distinguish missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests.
 
 ## 12. Redis and Asynchronous Work
 
@@ -585,9 +612,9 @@ The worker runner catches iteration-level exceptions and continues its polling l
 
 The application does not currently provide deployment-level worker supervision or automatic process restart guarantees. Those responsibilities belong to the deployment and operational environment.
 
-### 12.2 PDF Processing Execution
+### 12.2 PDF and DOCX Processing Execution
 
-PDF extraction is admitted through the API as a durable processing operation and executed by the separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects result persistence. The parser runs in a spawned child process with configured input/page/output/time limits and guaranteed normal cleanup paths. Startup/IPC/infrastructure failures are retryable, while invalid document and resource-limit outcomes are terminal. The process boundary does not impose hard OS memory/CPU or syscall isolation.
+PDF and DOCX extraction are admitted through their authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. PDF parsing runs in a spawned child process with configured input/page/output/time limits. DOCX parsing runs in a bounded thread executor with archive, output, structural, and timeout limits; lease renewal remains on the async worker loop. A DOCX timeout does not forcibly stop its parser thread, and neither format provides hard OS memory/CPU isolation or a syscall sandbox.
 
 ## 13. Error Handling
 
@@ -615,6 +642,7 @@ The current architecture includes several reliability and security-oriented boun
 - Verification of permanent storage content
 - File asset availability checks before extraction
 - Temporary processing copies
+- Bounded DOCX parser admission and package/output limits
 - Database foreign-key and uniqueness constraints
 - Row locking during extraction persistence
 - Cleanup of temporary processing resources
@@ -628,10 +656,9 @@ Workspace authentication/authorization and basic health, metrics, and structured
 The current implementation does not yet provide:
 
 - OCR for scanned documents
-- Image and table extraction
+- Image extraction and full layout/table semantics
 - PDF extraction versioning
 - Reprocessing and extraction history
-- Background PDF extraction jobs
 - Multiple production storage providers
 - Automated staging retention and cleanup policies
 - Storage/database reconciliation tooling
@@ -650,7 +677,6 @@ Future development may introduce:
 
 - Additional file format processors
 - Reusable asynchronous processing workflows
-- Background PDF and document processing
 - Extraction versioning and reprocessing
 - Additional permanent storage providers
 - Storage/database reconciliation

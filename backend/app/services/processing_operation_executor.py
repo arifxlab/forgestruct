@@ -11,6 +11,14 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.models.enums import ProcessingOperationType
+from backend.app.services.docx_asset_extraction import extract_file_asset_docx
+from backend.app.services.docx_extraction import (
+    DocxExtractionResult,
+    DocxParserOverloadedError,
+    DocxResourceLimitError,
+    InvalidDocxError,
+    UnsupportedDocxError,
+)
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
     FileAssetNotFoundError,
@@ -57,7 +65,59 @@ class ProcessingExecutionResult:
 
 def _classify_failure(
     error: Exception,
+    operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.DOCX_EXTRACTION:
+        if isinstance(error, DocxParserOverloadedError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "DOCX_PARSER_OVERLOADED",
+                "DOCX parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, DocxResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "DOCX exceeded a configured processing resource limit.",
+            )
+        if isinstance(error, UnsupportedDocxError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "DOCX_UNSUPPORTED_FORMAT",
+                "The file is not a supported DOCX document.",
+            )
+        if isinstance(error, InvalidDocxError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "DOCX_INVALID",
+                "The DOCX could not be parsed as a valid document.",
+            )
+        if isinstance(
+            error,
+            (
+                FileAssetNotFoundError,
+                FileAssetNotAvailableError,
+                ProcessingCompletionAlreadyExistsError,
+                ProcessingCompletionAssetNotAvailableError,
+                ProcessingCompletionAssetNotFoundError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "DOCX_ASSET_INTEGRITY_ERROR",
+                "DOCX extraction could not complete because the file asset is inconsistent.",
+            )
+        if isinstance(error, IntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "DOCX_EXTRACTION_INTEGRITY_ERROR",
+                "DOCX extraction could not be persisted because of an integrity conflict.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "DOCX_EXTRACTION_FAILED",
+            "DOCX extraction processing failed.",
+        )
     if isinstance(error, PdfProcessingInfrastructureError):
         return (
             ProcessingFailureDisposition.RETRYABLE,
@@ -126,7 +186,7 @@ def _failure_outcome(failure: ProcessingFailureResult) -> ProcessingExecutionOut
 
 
 class ProcessingOperationExecutor:
-    """Execute a claimed PDF operation while keeping its lease alive."""
+    """Execute a claimed extraction operation while keeping its lease alive."""
 
     def __init__(
         self,
@@ -139,8 +199,11 @@ class ProcessingOperationExecutor:
     async def process_claim(self, claim: ProcessingClaim) -> ProcessingExecutionResult:
         """Extract and persist one claimed operation using fenced services."""
 
-        if claim.operation_type != ProcessingOperationType.PDF_EXTRACTION.value:
-            raise ValueError("The processing executor only supports PDF extraction operations.")
+        if claim.operation_type not in {
+            ProcessingOperationType.PDF_EXTRACTION.value,
+            ProcessingOperationType.DOCX_EXTRACTION.value,
+        }:
+            raise ValueError("The processing executor does not support this operation type.")
 
         lease_lost = asyncio.Event()
         extraction_task = asyncio.create_task(self._extract(claim))
@@ -192,13 +255,24 @@ class ProcessingOperationExecutor:
             with suppress(asyncio.CancelledError):
                 await renewal_task
 
-    async def _extract(self, claim: ProcessingClaim) -> PdfExtractionResult:
+    async def _extract(
+        self,
+        claim: ProcessingClaim,
+    ) -> PdfExtractionResult | DocxExtractionResult:
         async with self._session_factory() as session:
-            return await extract_file_asset_pdf(
-                session,
-                claim.file_asset_id,
-                self._settings,
-            )
+            if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
+                return await extract_file_asset_pdf(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.DOCX_EXTRACTION.value:
+                return await extract_file_asset_docx(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            raise ValueError("The processing executor does not support this operation type.")
 
     async def _renew_lease_until_stopped(
         self,
@@ -232,7 +306,10 @@ class ProcessingOperationExecutor:
         if lease_lost.is_set():
             return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
 
-        disposition, error_code, error_message = _classify_failure(error)
+        disposition, error_code, error_message = _classify_failure(
+            error,
+            ProcessingOperationType(claim.operation_type),
+        )
         try:
             async with self._session_factory() as session:
                 failure = await transition_processing_failure(
