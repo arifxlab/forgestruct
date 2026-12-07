@@ -39,10 +39,12 @@ async def renew_processing_lease(
     if lease_seconds <= 0:
         raise ProcessingLeaseConfigurationError("Lease duration must be greater than zero.")
 
-    if claim.operation_type != ProcessingOperationType.PDF_EXTRACTION.value:
+    try:
+        operation_type = ProcessingOperationType(claim.operation_type)
+    except (TypeError, ValueError):
         raise ProcessingLeaseLostError(
             "Processing lease is expired or no longer owned by this worker."
-        )
+        ) from None
 
     async with session.begin():
         statement = (
@@ -50,7 +52,7 @@ async def renew_processing_lease(
             .where(
                 ProcessingOperation.id == claim.operation_id,
                 ProcessingOperation.file_asset_id == claim.file_asset_id,
-                ProcessingOperation.operation_type == ProcessingOperationType.PDF_EXTRACTION,
+                ProcessingOperation.operation_type == operation_type,
                 ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
                 ProcessingOperation.lease_generation == claim.lease_generation,
                 ProcessingOperation.lease_owner == claim.lease_owner,

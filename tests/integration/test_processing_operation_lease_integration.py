@@ -30,7 +30,9 @@ async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
     await dispose_database_engine()
 
 
-async def create_processing_operation() -> tuple[UUID, UUID, UUID, UUID]:
+async def create_processing_operation(
+    operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
+) -> tuple[UUID, UUID, UUID, UUID]:
     workspace = Workspace(name=f"Processing Lease Workspace {uuid4()}")
     project = Project(
         workspace=workspace,
@@ -48,7 +50,7 @@ async def create_processing_operation() -> tuple[UUID, UUID, UUID, UUID]:
     )
     operation = ProcessingOperation(
         file_asset=asset,
-        operation_type=ProcessingOperationType.PDF_EXTRACTION,
+        operation_type=operation_type,
         status=ProcessingOperationStatus.PROCESSING,
         attempt_count=1,
         lease_generation=1,
@@ -86,6 +88,15 @@ async def cleanup_processing_operation(
 @pytest_asyncio.fixture(loop_scope="module")
 async def operation_ids() -> AsyncGenerator[tuple[UUID, UUID, UUID, UUID], None]:
     ids = await create_processing_operation()
+    try:
+        yield ids
+    finally:
+        await cleanup_processing_operation(*ids)
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def docx_operation_ids() -> AsyncGenerator[tuple[UUID, UUID, UUID, UUID], None]:
+    ids = await create_processing_operation(ProcessingOperationType.DOCX_EXTRACTION)
     try:
         yield ids
     finally:
@@ -144,6 +155,23 @@ async def test_current_worker_can_renew_its_lease(
     operation_ids: tuple[UUID, UUID, UUID, UUID],
 ) -> None:
     operation = await load_processing_operation(operation_ids[3])
+    claim = make_claim(operation)
+
+    renewed_until = await renew_with_independent_session(claim, lease_seconds=600)
+    persisted_operation = await load_processing_operation(operation.id)
+
+    assert renewed_until > claim.lease_expires_at
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_generation == claim.lease_generation
+    assert persisted_operation.lease_owner == claim.lease_owner
+    assert persisted_operation.lease_expires_at == renewed_until
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_docx_worker_can_renew_its_lease(
+    docx_operation_ids: tuple[UUID, UUID, UUID, UUID],
+) -> None:
+    operation = await load_processing_operation(docx_operation_ids[3])
     claim = make_claim(operation)
 
     renewed_until = await renew_with_independent_session(claim, lease_seconds=600)
@@ -247,6 +275,27 @@ async def test_mismatched_operation_type_cannot_renew_current_lease(
     persisted_operation = await load_processing_operation(operation.id)
     assert persisted_operation.file_asset_id == operation.file_asset_id
     assert persisted_operation.operation_type == operation.operation_type
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_owner == wrong_type_claim.lease_owner
+    assert persisted_operation.lease_generation == wrong_type_claim.lease_generation
+    assert persisted_operation.lease_expires_at == wrong_type_claim.lease_expires_at
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_different_supported_operation_type_cannot_renew_current_lease(
+    operation_ids: tuple[UUID, UUID, UUID, UUID],
+) -> None:
+    operation = await load_processing_operation(operation_ids[3])
+    wrong_type_claim = make_claim(
+        operation,
+        operation_type=ProcessingOperationType.DOCX_EXTRACTION.value,
+    )
+
+    with pytest.raises(ProcessingLeaseLostError):
+        await renew_with_independent_session(wrong_type_claim, lease_seconds=600)
+
+    persisted_operation = await load_processing_operation(operation.id)
+    assert persisted_operation.operation_type == ProcessingOperationType.PDF_EXTRACTION
     assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
     assert persisted_operation.lease_owner == wrong_type_claim.lease_owner
     assert persisted_operation.lease_generation == wrong_type_claim.lease_generation
