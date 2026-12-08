@@ -86,6 +86,24 @@ async def require_project_writer(
     return role
 
 
+async def require_workspace_reader(
+    workspace_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    role = await session.scalar(
+        select(WorkspaceMembership.role).where(
+            WorkspaceMembership.workspace_id == workspace_id,
+            WorkspaceMembership.user_id == user.id,
+        )
+    )
+    if role is None:
+        raise _not_found()
+    set_log_context(workspace_id=str(workspace_id))
+    _check_read(role)
+    return role
+
+
 async def _asset_role(
     file_asset_id: UUID,
     user: User,

@@ -1,0 +1,1920 @@
+export interface paths {
+    "/health/live": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Liveness Check
+         * @description Confirm that the API process is running.
+         */
+        get: operations["liveness_check_health_live_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health/ready": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Readiness Check
+         * @description Verify that required infrastructure dependencies are reachable.
+         */
+        get: operations["readiness_check_health_ready_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/health/metrics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Metrics Snapshot
+         * @description Return rolling-window aggregate diagnostics to platform operators.
+         */
+        get: operations["metrics_snapshot_health_metrics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/login": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Login */
+        post: operations["login_auth_login_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Authenticated User */
+        get: operations["get_authenticated_user_auth_me_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Current User Workspaces */
+        get: operations["list_current_user_workspaces_workspaces_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Projects In Workspace */
+        get: operations["list_projects_in_workspace_workspaces__workspace_id__projects_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/members": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Workspace Members */
+        get: operations["list_workspace_members_workspaces__workspace_id__members_get"];
+        put?: never;
+        /** Add Workspace Member */
+        post: operations["add_workspace_member_workspaces__workspace_id__members_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/workspaces/{workspace_id}/members/{membership_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Remove Workspace Member */
+        delete: operations["remove_workspace_member_workspaces__workspace_id__members__membership_id__delete"];
+        options?: never;
+        head?: never;
+        /** Update Workspace Member */
+        patch: operations["update_workspace_member_workspaces__workspace_id__members__membership_id__patch"];
+        trace?: never;
+    };
+    "/projects/{project_id}/files": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project File Assets */
+        get: operations["list_project_file_assets_projects__project_id__files_get"];
+        put?: never;
+        /**
+         * Register Project File Endpoint
+         * @description Stage an upload and admit it as a durable registration operation.
+         */
+        post: operations["register_project_file_endpoint_projects__project_id__files_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/file-registrations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Registration Status Endpoint
+         * @description Retrieve a registration operation belonging to the specified project.
+         */
+        get: operations["get_file_registration_status_endpoint_projects__project_id__file_registrations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get File Asset Endpoint */
+        get: operations["get_file_asset_endpoint_files__file_asset_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/pdf-extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Pdf Extraction Endpoint
+         * @description Retrieve previously persisted PDF extraction results.
+         */
+        get: operations["get_file_asset_pdf_extraction_endpoint_files__file_asset_id__pdf_extraction_get"];
+        put?: never;
+        /**
+         * Extract File Asset Pdf Endpoint
+         * @description Admit a durable PDF extraction operation for an available file asset.
+         */
+        post: operations["extract_file_asset_pdf_endpoint_files__file_asset_id__pdf_extraction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/docx-extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Docx Extraction Endpoint
+         * @description Retrieve previously persisted DOCX extraction results.
+         */
+        get: operations["get_file_asset_docx_extraction_endpoint_files__file_asset_id__docx_extraction_get"];
+        put?: never;
+        /**
+         * Extract File Asset Docx Endpoint
+         * @description Admit a durable DOCX extraction operation for an available asset.
+         */
+        post: operations["extract_file_asset_docx_endpoint_files__file_asset_id__docx_extraction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/xlsx-extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Xlsx Extraction Endpoint
+         * @description Retrieve workbook and ordered worksheet metadata without cell payloads.
+         */
+        get: operations["get_file_asset_xlsx_extraction_endpoint_files__file_asset_id__xlsx_extraction_get"];
+        put?: never;
+        /**
+         * Extract File Asset Xlsx Endpoint
+         * @description Admit a durable XLSX extraction operation for an available asset.
+         */
+        post: operations["extract_file_asset_xlsx_endpoint_files__file_asset_id__xlsx_extraction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/xlsx-extraction/worksheets/{worksheet_id}/cells": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Xlsx Worksheet Cells Endpoint
+         * @description Return cells in stable row/column order using a bounded keyset page.
+         */
+        get: operations["get_file_asset_xlsx_worksheet_cells_endpoint_files__file_asset_id__xlsx_extraction_worksheets__worksheet_id__cells_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/xlsx-csv-transformations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Xlsx Csv Transformation Endpoint
+         * @description Admit an idempotent export of one persisted worksheet as CSV.
+         */
+        post: operations["create_xlsx_csv_transformation_endpoint_files__file_asset_id__xlsx_csv_transformations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/xlsx-csv-transformations/{transformation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Xlsx Csv Transformation Endpoint
+         * @description Retrieve the status and artifact metadata for one worksheet export.
+         */
+        get: operations["get_xlsx_csv_transformation_endpoint_files__file_asset_id__xlsx_csv_transformations__transformation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/xlsx-csv-transformations/{transformation_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Xlsx Csv Transformation Content Endpoint
+         * @description Download a completed CSV worksheet transformation.
+         */
+        get: operations["get_xlsx_csv_transformation_content_endpoint_files__file_asset_id__xlsx_csv_transformations__transformation_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/processing-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Processing Operation Endpoint
+         * @description Retrieve the public status of a durable processing operation.
+         */
+        get: operations["get_processing_operation_endpoint_processing_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+}
+export type webhooks = Record<string, never>;
+export interface components {
+    schemas: {
+        /** AccessTokenResponse */
+        AccessTokenResponse: {
+            /** Access Token */
+            access_token: string;
+            /**
+             * Token Type
+             * @default bearer
+             */
+            token_type: string;
+            /** Expires In */
+            expires_in: number;
+        };
+        /** AuthenticatedUserResponse */
+        AuthenticatedUserResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** Body_register_project_file_endpoint_projects__project_id__files_post */
+        Body_register_project_file_endpoint_projects__project_id__files_post: {
+            /** Upload */
+            upload: string;
+            /** Ingestion Batch Id */
+            ingestion_batch_id?: string | null;
+        };
+        /** CreateWorkspaceMembershipRequest */
+        CreateWorkspaceMembershipRequest: {
+            /** Email */
+            email: string;
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        /** DocxExtractionBlockResponse */
+        DocxExtractionBlockResponse: {
+            /** Sequence Number */
+            sequence_number: number;
+            /** Block Type */
+            block_type: string;
+            /** Style */
+            style: string | null;
+            /** Text */
+            text: string;
+            /** Table Data */
+            table_data: string[][] | null;
+        };
+        /** DocxExtractionOperationResponse */
+        DocxExtractionOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** DocxExtractionResponse */
+        DocxExtractionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Title */
+            title: string | null;
+            /** Subject */
+            subject: string | null;
+            /** Author */
+            author: string | null;
+            /** Keywords */
+            keywords: string | null;
+            /** Comments */
+            comments: string | null;
+            /** Category */
+            category: string | null;
+            /** Content Status */
+            content_status: string | null;
+            /** Identifier */
+            identifier: string | null;
+            /** Language */
+            language: string | null;
+            /** Last Modified By */
+            last_modified_by: string | null;
+            /** Last Printed */
+            last_printed: string | null;
+            /** Document Created At */
+            document_created_at: string | null;
+            /** Document Modified At */
+            document_modified_at: string | null;
+            /** Revision */
+            revision: number | null;
+            /** Version */
+            version: string | null;
+            /** Blocks */
+            blocks: components["schemas"]["DocxExtractionBlockResponse"][];
+        };
+        /**
+         * ErrorBody
+         * @description Standardized API error information.
+         */
+        ErrorBody: {
+            /**
+             * Code
+             * @description Stable machine-readable error identifier.
+             * @example validation_error
+             * @example resource_not_found
+             */
+            code: string;
+            /**
+             * Message
+             * @description Human-readable error description.
+             */
+            message: string;
+            /**
+             * Request Id
+             * @description Correlation ID for tracing the originating request.
+             */
+            request_id?: string | null;
+            /**
+             * Details
+             * @description Optional structured error details.
+             */
+            details?: components["schemas"]["ErrorDetail"][] | null;
+        };
+        /**
+         * ErrorDetail
+         * @description A structured detail associated with an API error.
+         */
+        ErrorDetail: {
+            /**
+             * Field
+             * @description The field or location associated with the error.
+             */
+            field: string;
+            /**
+             * Message
+             * @description A safe explanation of the validation or processing issue.
+             */
+            message: string;
+        };
+        /**
+         * ErrorResponse
+         * @description Standard API error response envelope.
+         */
+        ErrorResponse: {
+            error: components["schemas"]["ErrorBody"];
+        };
+        /** FileAssetResponse */
+        FileAssetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Ingestion Batch Id */
+            ingestion_batch_id: string | null;
+            /** Registration Operation Id */
+            registration_operation_id: string | null;
+            /** Original Filename */
+            original_filename: string;
+            /** Original Extension */
+            original_extension: string | null;
+            /** Declared Media Type */
+            declared_media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            status: components["schemas"]["FileAssetStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * FileAssetStatus
+         * @enum {string}
+         */
+        FileAssetStatus: "registered" | "available" | "failed" | "deleted";
+        /** FileRegistrationResponse */
+        FileRegistrationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Ingestion Batch Id */
+            ingestion_batch_id: string | null;
+            status: components["schemas"]["FileRegistrationStatus"];
+            /** Idempotency Key */
+            idempotency_key: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Original Extension */
+            original_extension: string | null;
+            /** Declared Media Type */
+            declared_media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** Storage Backend */
+            storage_backend: string;
+            /** Attempt Count */
+            attempt_count: number;
+        };
+        /**
+         * FileRegistrationStatus
+         * @enum {string}
+         */
+        FileRegistrationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention";
+        /** FileRegistrationStatusResponse */
+        FileRegistrationStatusResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Ingestion Batch Id */
+            ingestion_batch_id: string | null;
+            status: components["schemas"]["FileRegistrationStatus"];
+            /** Original Filename */
+            original_filename: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** HTTPValidationError */
+        HTTPValidationError: {
+            /** Detail */
+            detail?: components["schemas"]["ValidationError"][];
+        };
+        /** LoginRequest */
+        LoginRequest: {
+            /** Email */
+            email: string;
+            /** Password */
+            password: string;
+        };
+        /** PdfExtractionOperationResponse */
+        PdfExtractionOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** PdfExtractionPageResponse */
+        PdfExtractionPageResponse: {
+            /** Page Number */
+            page_number: number;
+            /** Text */
+            text: string;
+        };
+        /** PdfExtractionResponse */
+        PdfExtractionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Title */
+            title: string | null;
+            /** Author */
+            author: string | null;
+            /** Subject */
+            subject: string | null;
+            /** Creator */
+            creator: string | null;
+            /** Producer */
+            producer: string | null;
+            /** Page Count */
+            page_count: number;
+            /** Pages */
+            pages: components["schemas"]["PdfExtractionPageResponse"][];
+        };
+        /**
+         * ProcessingOperationResponse
+         * @description Public representation of a durable processing operation.
+         */
+        ProcessingOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ProcessingOperationStatus
+         * @enum {string}
+         */
+        ProcessingOperationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention";
+        /**
+         * ProcessingOperationType
+         * @enum {string}
+         */
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation";
+        /** ProjectFilePageResponse */
+        ProjectFilePageResponse: {
+            /** Items */
+            items: components["schemas"]["FileAssetResponse"][];
+            /** Limit */
+            limit: number;
+            /** Next After Created At */
+            next_after_created_at: string | null;
+            /** Next After Id */
+            next_after_id: string | null;
+        };
+        /** ProjectListResponse */
+        ProjectListResponse: {
+            /** Items */
+            items: components["schemas"]["ProjectSummary"][];
+        };
+        /**
+         * ProjectStatus
+         * @enum {string}
+         */
+        ProjectStatus: "active" | "archived";
+        /** ProjectSummary */
+        ProjectSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            /** Name */
+            name: string;
+            /** Description */
+            description: string | null;
+            status: components["schemas"]["ProjectStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** UpdateWorkspaceMembershipRequest */
+        UpdateWorkspaceMembershipRequest: {
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        /** ValidationError */
+        ValidationError: {
+            /** Location */
+            loc: (string | number)[];
+            /** Message */
+            msg: string;
+            /** Error Type */
+            type: string;
+            /** Input */
+            input?: unknown;
+            /** Context */
+            ctx?: Record<string, never>;
+        };
+        /** WorkspaceListResponse */
+        WorkspaceListResponse: {
+            /** Items */
+            items: components["schemas"]["WorkspaceSummary"][];
+        };
+        /** WorkspaceMemberResponse */
+        WorkspaceMemberResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Email */
+            email: string;
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        /**
+         * WorkspaceRole
+         * @enum {string}
+         */
+        WorkspaceRole: "owner" | "admin" | "member" | "viewer";
+        /** WorkspaceSummary */
+        WorkspaceSummary: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Name */
+            name: string;
+            role: components["schemas"]["WorkspaceRole"];
+        };
+        /** XlsxCsvOutputAssetResponse */
+        XlsxCsvOutputAssetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Original Extension */
+            original_extension: string | null;
+            /** Declared Media Type */
+            declared_media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            status: components["schemas"]["FileAssetStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** XlsxCsvTransformationRequest */
+        XlsxCsvTransformationRequest: {
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+        };
+        /** XlsxCsvTransformationResponse */
+        XlsxCsvTransformationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source File Asset Id
+             * Format: uuid
+             */
+            source_file_asset_id: string;
+            /**
+             * Worksheet Id
+             * Format: uuid
+             */
+            worksheet_id: string;
+            /** Worksheet Name */
+            worksheet_name: string;
+            /**
+             * Processing Operation Id
+             * Format: uuid
+             */
+            processing_operation_id: string;
+            processing_operation_status: components["schemas"]["ProcessingOperationStatus"];
+            /** Processing Operation Attempt Count */
+            processing_operation_attempt_count: number;
+            /** Processing Operation Last Error Code */
+            processing_operation_last_error_code: string | null;
+            /** Output File Asset Id */
+            output_file_asset_id: string | null;
+            output_file_asset: components["schemas"]["XlsxCsvOutputAssetResponse"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** XlsxExtractionCellPageResponse */
+        XlsxExtractionCellPageResponse: {
+            /** Items */
+            items: components["schemas"]["XlsxExtractionCellResponse"][];
+            /** Limit */
+            limit: number;
+            /** Next After Row */
+            next_after_row: number | null;
+            /** Next After Column */
+            next_after_column: number | null;
+        };
+        /** XlsxExtractionCellResponse */
+        XlsxExtractionCellResponse: {
+            /** Row Index */
+            row_index: number;
+            /** Column Index */
+            column_index: number;
+            /** Coordinate */
+            coordinate: string;
+            /** Value Type */
+            value_type: string;
+            /** Value */
+            value: unknown | null;
+            /** Formula */
+            formula: string | null;
+            /** Cached Value Type */
+            cached_value_type: string | null;
+            /** Cached Value */
+            cached_value: unknown | null;
+        };
+        /** XlsxExtractionOperationResponse */
+        XlsxExtractionOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** XlsxExtractionResponse */
+        XlsxExtractionResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Title */
+            title: string | null;
+            /** Creator */
+            creator: string | null;
+            /** Workbook Created At */
+            workbook_created_at: string | null;
+            /** Workbook Modified At */
+            workbook_modified_at: string | null;
+            /** Date System */
+            date_system: string;
+            /** Worksheets */
+            worksheets: components["schemas"]["XlsxExtractionWorksheetResponse"][];
+        };
+        /** XlsxExtractionWorksheetResponse */
+        XlsxExtractionWorksheetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Ordinal */
+            ordinal: number;
+            /** Name */
+            name: string;
+            /** Visibility */
+            visibility: string;
+            /** Min Row */
+            min_row: number | null;
+            /** Max Row */
+            max_row: number | null;
+            /** Min Column */
+            min_column: number | null;
+            /** Max Column */
+            max_column: number | null;
+        };
+    };
+    responses: never;
+    parameters: never;
+    requestBodies: never;
+    headers: never;
+    pathItems: never;
+}
+export type $defs = Record<string, never>;
+export interface operations {
+    liveness_check_health_live_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: string;
+                    };
+                };
+            };
+            /** @description An unexpected internal server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    readiness_check_health_ready_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+            /** @description An unexpected internal server error. */
+            500: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+            /** @description One or more required dependencies are unavailable. */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorResponse"];
+                };
+            };
+        };
+    };
+    metrics_snapshot_health_metrics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    login_auth_login_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["LoginRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AccessTokenResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_authenticated_user_auth_me_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AuthenticatedUserResponse"];
+                };
+            };
+        };
+    };
+    list_current_user_workspaces_workspaces_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceListResponse"];
+                };
+            };
+        };
+    };
+    list_projects_in_workspace_workspaces__workspace_id__projects_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_workspace_members_workspaces__workspace_id__members_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemberResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    add_workspace_member_workspaces__workspace_id__members_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateWorkspaceMembershipRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemberResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    remove_workspace_member_workspaces__workspace_id__members__membership_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                membership_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    update_workspace_member_workspaces__workspace_id__members__membership_id__patch: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+                membership_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateWorkspaceMembershipRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["WorkspaceMemberResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_file_assets_projects__project_id__files_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                after_created_at?: string | null;
+                after_id?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectFilePageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    register_project_file_endpoint_projects__project_id__files_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "multipart/form-data": components["schemas"]["Body_register_project_file_endpoint_projects__project_id__files_post"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_registration_status_endpoint_projects__project_id__file_registrations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_endpoint_files__file_asset_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileAssetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_pdf_extraction_endpoint_files__file_asset_id__pdf_extraction_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PdfExtractionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_file_asset_pdf_endpoint_files__file_asset_id__pdf_extraction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PdfExtractionOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_docx_extraction_endpoint_files__file_asset_id__docx_extraction_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocxExtractionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_file_asset_docx_endpoint_files__file_asset_id__docx_extraction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["DocxExtractionOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_xlsx_extraction_endpoint_files__file_asset_id__xlsx_extraction_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XlsxExtractionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_file_asset_xlsx_endpoint_files__file_asset_id__xlsx_extraction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XlsxExtractionOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_xlsx_worksheet_cells_endpoint_files__file_asset_id__xlsx_extraction_worksheets__worksheet_id__cells_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                after_row?: number | null;
+                after_column?: number | null;
+            };
+            header?: never;
+            path: {
+                file_asset_id: string;
+                worksheet_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XlsxExtractionCellPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_xlsx_csv_transformation_endpoint_files__file_asset_id__xlsx_csv_transformations_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["XlsxCsvTransformationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XlsxCsvTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_xlsx_csv_transformation_endpoint_files__file_asset_id__xlsx_csv_transformations__transformation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["XlsxCsvTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_xlsx_csv_transformation_content_endpoint_files__file_asset_id__xlsx_csv_transformations__transformation_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_processing_operation_endpoint_processing_operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProcessingOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+}

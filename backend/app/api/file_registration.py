@@ -16,9 +16,10 @@ from backend.app.core.authorization import (
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
 from backend.app.db.session import get_db_session
-from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
+from backend.app.models.enums import FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.schemas.file_assets import FileAssetResponse
 from backend.app.services.file_registration import (
     IngestionBatchNotFoundError,
     IngestionBatchNotWritableError,
@@ -72,23 +73,6 @@ class FileRegistrationStatusResponse(BaseModel):
     sha256: str
     attempt_count: int
     last_error_code: str | None
-    created_at: datetime
-    updated_at: datetime
-
-
-class FileAssetResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    project_id: UUID
-    ingestion_batch_id: UUID | None
-    registration_operation_id: UUID | None
-    original_filename: str
-    original_extension: str | None
-    declared_media_type: str | None
-    size_bytes: int
-    sha256: str
-    status: FileAssetStatus
     created_at: datetime
     updated_at: datetime
 

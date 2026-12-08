@@ -1,0 +1,15 @@
+# ForgeStruct Web
+
+The frontend is a same-origin React application. Set `API_PROXY_TARGET` when starting Vite if FastAPI is not running at `http://127.0.0.1:8000`; the Vite proxy forwards `/api/*` to FastAPI and removes only the `/api` prefix. Browser code uses the relative `VITE_API_BASE_PATH` (default `/api`) and does not call a cross-origin API directly.
+
+Generate the TypeScript API definitions while FastAPI is available at its OpenAPI endpoint:
+
+```powershell
+npm run generate:api
+```
+
+Set `OPENAPI_URL` to use a different OpenAPI endpoint. Production routing is intentionally deferred to the deployment milestone: serve the built SPA for application routes, route `/api/*` to FastAPI with the `/api` prefix removed, and preserve the `Authorization` header. Keep production traffic on HTTPS and do not log bearer headers or login request bodies. The browser uses explicit bearer authorization rather than ambient cookies, so this flow does not require CSRF tokens; add CSRF defenses before any future move to cookie authentication.
+
+Upload and CSV transformation retries reuse their idempotency key only while the current page workflow remains mounted. A reload loses those in-memory keys, so retry-after-reload is not guaranteed to deduplicate an operation.
+
+Run the real Vite-to-FastAPI proxy integration check with `uv run pytest tests/integration/test_vite_api_proxy_integration.py`. It starts both local servers and requires the configured test PostgreSQL/Redis services plus installed web dependencies (`npm ci` in `apps/web`).

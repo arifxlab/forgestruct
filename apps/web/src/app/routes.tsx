@@ -1,0 +1,48 @@
+import { Navigate, Route, Routes } from "react-router-dom";
+
+import { AppShell } from "@/app/app-shell";
+import { ProtectedRoute } from "@/auth/protected-route";
+import { ProjectFilesPage } from "@/features/files/project-files-page";
+import { ExtractionResultsPage } from "@/features/files/extraction-results-page";
+import { RegistrationStatusPage } from "@/features/files/registration-status-page";
+import { TransformationStatusPage } from "@/features/csv-export/transformation-status-page";
+import { LoginPage } from "@/features/login/login-page";
+import { ProcessingStatusPage } from "@/features/processing/processing-status-page";
+import { WorkspaceProjectsPage } from "@/features/projects/workspace-projects-page";
+import { WorkspaceListPage } from "@/features/workspaces/workspace-list-page";
+
+export function AppRoutes() {
+  return (
+    <Routes>
+      <Route path="/login" element={<LoginPage />} />
+      <Route
+        element={
+          <ProtectedRoute>
+            <AppShell />
+          </ProtectedRoute>
+        }
+      >
+        <Route path="/" element={<WorkspaceListPage />} />
+        <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
+        <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/registrations/:operationId"
+          element={<RegistrationStatusPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/operations/:operationId"
+          element={<ProcessingStatusPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/extractions/:kind"
+          element={<ExtractionResultsPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/transformations/:transformationId"
+          element={<TransformationStatusPage />}
+        />
+      </Route>
+      <Route path="*" element={<Navigate to="/" replace />} />
+    </Routes>
+  );
+}

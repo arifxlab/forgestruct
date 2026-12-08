@@ -1,0 +1,74 @@
+import { useQuery } from "@tanstack/react-query";
+import { Link, useParams } from "react-router-dom";
+
+import { filesApi } from "@/api/files";
+import { ErrorState, LoadingState } from "@/components/feedback";
+import { getOperationPollInterval } from "@/features/processing/polling";
+
+export function ProcessingStatusPage() {
+  const {
+    workspaceId = "",
+    projectId = "",
+    fileAssetId = "",
+    operationId = "",
+  } = useParams();
+  const operation = useQuery({
+    queryKey: ["processing-operation", operationId],
+    queryFn: () => filesApi.processingStatus(operationId),
+    enabled: Boolean(operationId),
+    refetchInterval: (query) => getOperationPollInterval(query.state.data?.status),
+  });
+  const status = operation.data?.status;
+  const isFailure = status === "failed" || status === "needs_attention";
+  const extractionKind = operation.data?.operation_type === "pdf_extraction"
+    ? "pdf"
+    : operation.data?.operation_type === "docx_extraction"
+      ? "docx"
+      : operation.data?.operation_type === "xlsx_extraction"
+        ? "xlsx"
+        : null;
+
+  return (
+    <section className="mx-auto max-w-2xl space-y-5">
+      <div>
+        <h1 className="text-2xl font-semibold tracking-tight">File processing</h1>
+        <p className="mt-1 break-all text-sm text-slate-600">Operation: {operationId}</p>
+      </div>
+      {operation.isPending && <LoadingState label="Checking processing status…" />}
+      {operation.isError && <ErrorState error={operation.error} onRetry={operation.refetch} />}
+      {operation.data && (
+        <div className={isFailure
+          ? "space-y-3 rounded-lg border border-red-200 bg-red-50 p-5"
+          : "space-y-3 rounded-lg border border-slate-200 bg-white p-5"}
+        >
+          <p className="font-medium capitalize text-slate-900">
+            {operation.data.operation_type.replaceAll("_", " ")}
+          </p>
+          <p className="text-sm capitalize text-slate-700">Status: {status?.replaceAll("_", " ")}</p>
+          <p className="text-sm text-slate-600">Attempt {operation.data.attempt_count}</p>
+          {isFailure && operation.data.last_error_code && (
+            <p className="text-sm text-red-900">Failure code: {operation.data.last_error_code}</p>
+          )}
+          {status && getOperationPollInterval(status) !== false && (
+            <p className="text-xs text-slate-600" role="status">Status refreshes automatically while active.</p>
+          )}
+        </div>
+      )}
+      {status === "completed" && extractionKind && (
+        <Link
+          className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+          to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/extractions/${extractionKind}`}
+        >
+          View extraction results
+        </Link>
+      )}
+      <Link
+        className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
+        state={{ fileAssetId }}
+      >
+        Back to project files
+      </Link>
+    </section>
+  );
+}
