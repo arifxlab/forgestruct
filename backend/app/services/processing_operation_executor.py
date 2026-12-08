@@ -48,6 +48,18 @@ from backend.app.services.processing_operation_failure import (
 )
 from backend.app.services.processing_operation_lease import renew_processing_lease
 from backend.app.services.xlsx_asset_extraction import extract_file_asset_xlsx
+from backend.app.services.xlsx_csv_transformation_completion import (
+    XlsxCsvTransformationCompletionAssetNotAvailableError,
+    XlsxCsvTransformationCompletionIntegrityError,
+    XlsxCsvTransformationLeaseLostError,
+    complete_xlsx_csv_transformation,
+)
+from backend.app.services.xlsx_csv_transformer import (
+    XlsxCsvTransformationIntegrityError,
+    XlsxCsvTransformationResourceLimitError,
+    XlsxCsvTransformationResult,
+    transform_persisted_xlsx_worksheet,
+)
 from backend.app.services.xlsx_extraction import (
     InvalidXlsxError,
     UnsupportedXlsxError,
@@ -75,6 +87,34 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION:
+        if isinstance(error, XlsxCsvTransformationResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "XLSX_CSV_OUTPUT_LIMIT_EXCEEDED",
+                "The generated CSV exceeds the configured output size limit.",
+            )
+        if isinstance(
+            error,
+            (
+                XlsxCsvTransformationIntegrityError,
+                XlsxCsvTransformationCompletionIntegrityError,
+                XlsxCsvTransformationCompletionAssetNotAvailableError,
+                IntegrityError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "XLSX_CSV_TRANSFORMATION_INTEGRITY_ERROR",
+                "XLSX worksheet transformation could not complete because its data "
+                "is inconsistent.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_CSV_TRANSFORMATION_FAILED",
+            "XLSX worksheet transformation processing failed.",
+        )
+
     if operation_type == ProcessingOperationType.XLSX_EXTRACTION:
         if isinstance(error, XlsxParserOverloadedError):
             return (
@@ -263,6 +303,7 @@ class ProcessingOperationExecutor:
             ProcessingOperationType.PDF_EXTRACTION.value,
             ProcessingOperationType.DOCX_EXTRACTION.value,
             ProcessingOperationType.XLSX_EXTRACTION.value,
+            ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
 
@@ -297,8 +338,18 @@ class ProcessingOperationExecutor:
 
             try:
                 async with self._session_factory() as session:
-                    await complete_processing_operation(session, claim, extraction_result)
+                    if isinstance(extraction_result, XlsxCsvTransformationResult):
+                        await complete_xlsx_csv_transformation(
+                            session,
+                            claim,
+                            extraction_result,
+                            settings=self._settings,
+                        )
+                    else:
+                        await complete_processing_operation(session, claim, extraction_result)
             except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except XlsxCsvTransformationLeaseLostError:
                 return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
             except Exception as error:
                 if lease_lost.is_set():
@@ -319,7 +370,12 @@ class ProcessingOperationExecutor:
     async def _extract(
         self,
         claim: ProcessingClaim,
-    ) -> PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult:
+    ) -> (
+        PdfExtractionResult
+        | DocxExtractionResult
+        | XlsxExtractionResult
+        | XlsxCsvTransformationResult
+    ):
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
                 return await extract_file_asset_pdf(
@@ -338,6 +394,12 @@ class ProcessingOperationExecutor:
                     session,
                     claim.file_asset_id,
                     self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value:
+                return await transform_persisted_xlsx_worksheet(
+                    session,
+                    claim,
+                    max_output_bytes=self._settings.processing_xlsx_max_output_bytes,
                 )
             raise ValueError("The processing executor does not support this operation type.")
 

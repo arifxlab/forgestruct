@@ -55,6 +55,11 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureResult,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from backend.app.services.xlsx_csv_transformer import (
+    XlsxCsvTransformationIntegrityError,
+    XlsxCsvTransformationResourceLimitError,
+    XlsxCsvTransformationResult,
+)
 from backend.app.services.xlsx_extraction import (
     InvalidXlsxError,
     UnsupportedXlsxError,
@@ -103,6 +108,13 @@ def build_claim() -> ProcessingClaim:
 
 def build_docx_claim() -> ProcessingClaim:
     return replace(build_claim(), operation_type=ProcessingOperationType.DOCX_EXTRACTION.value)
+
+
+def build_xlsx_csv_claim() -> ProcessingClaim:
+    return replace(
+        build_claim(),
+        operation_type=ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value,
+    )
 
 
 def build_result() -> PdfExtractionResult:
@@ -403,6 +415,81 @@ def test_xlsx_failure_classification_uses_safe_stable_codes(
     assert actual_disposition == disposition
     assert actual_code == error_code
     assert str(error) not in public_message
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
+            XlsxCsvTransformationResourceLimitError("private output details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "XLSX_CSV_OUTPUT_LIMIT_EXCEEDED",
+        ),
+        (
+            XlsxCsvTransformationIntegrityError("private worksheet details"),
+            ProcessingFailureDisposition.INTEGRITY,
+            "XLSX_CSV_TRANSFORMATION_INTEGRITY_ERROR",
+        ),
+        (
+            RuntimeError("private storage details"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_CSV_TRANSFORMATION_FAILED",
+        ),
+    ],
+)
+def test_xlsx_csv_failure_classification_uses_safe_stable_codes(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, public_message = executor_module._classify_failure(
+        error,
+        ProcessingOperationType.XLSX_CSV_TRANSFORMATION,
+    )
+
+    assert actual_disposition == disposition
+    assert actual_code == error_code
+    assert str(error) not in public_message
+
+
+@pytest.mark.asyncio
+async def test_xlsx_csv_transformation_uses_shared_worker_and_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_xlsx_csv_claim()
+    transform_result = XlsxCsvTransformationResult(uuid4(), b"a,b\r\n")
+    transform = AsyncMock(return_value=transform_result)
+    complete_transformation = AsyncMock()
+    complete_extraction = AsyncMock()
+    monkeypatch.setattr(executor_module, "transform_persisted_xlsx_worksheet", transform)
+    monkeypatch.setattr(
+        executor_module,
+        "complete_xlsx_csv_transformation",
+        complete_transformation,
+    )
+    monkeypatch.setattr(
+        executor_module,
+        "complete_processing_operation",
+        complete_extraction,
+    )
+    executor, session_factory, sessions = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    transform.assert_awaited_once_with(
+        sessions[0],
+        claim,
+        max_output_bytes=executor._settings.processing_xlsx_max_output_bytes,
+    )
+    complete_transformation.assert_awaited_once_with(
+        sessions[1],
+        claim,
+        transform_result,
+        settings=executor._settings,
+    )
+    complete_extraction.assert_not_awaited()
+    assert session_factory.call_count == 2
 
 
 @pytest.mark.parametrize(

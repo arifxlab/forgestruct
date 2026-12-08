@@ -42,6 +42,10 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="lease_generation_non_negative",
         ),
         CheckConstraint(
+            "length(trim(operation_key)) > 0",
+            name="operation_key_not_blank",
+        ),
+        CheckConstraint(
             "("
             "status = 'processing' "
             "AND lease_owner IS NOT NULL "
@@ -65,7 +69,8 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         UniqueConstraint(
             "file_asset_id",
             "operation_type",
-            name="uq_processing_operations_file_asset_type",
+            "operation_key",
+            name="uq_processing_operations_file_asset_type_key",
         ),
         Index(
             "ix_processing_operations_status_next_attempt",
@@ -92,6 +97,13 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "processing_operation_type",
         ),
         nullable=False,
+    )
+
+    operation_key: Mapped[str] = mapped_column(
+        String(255),
+        nullable=False,
+        default="default",
+        server_default="default",
     )
 
     status: Mapped[ProcessingOperationStatus] = mapped_column(

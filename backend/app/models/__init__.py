@@ -14,6 +14,7 @@ from backend.app.models.project import Project
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import (
     XlsxExtraction,
     XlsxExtractionCell,
@@ -35,4 +36,5 @@ __all__ = [
     "XlsxExtraction",
     "XlsxExtractionWorksheet",
     "XlsxExtractionCell",
+    "XlsxCsvTransformation",
 ]

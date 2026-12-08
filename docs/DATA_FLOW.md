@@ -2,12 +2,12 @@
 # ForgeStruct Data Flow
 
 **Version:** 0.5
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-08
 **Status:** Active Development
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle and PDF/DOCX/XLSX extraction workflows.
+This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX extraction workflows, and XLSX worksheet-to-CSV transformation.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -19,12 +19,13 @@ ForgeStruct separates:
 - File asset retrieval.
 - Explicit document processing requests.
 - Extraction result persistence.
+- Transformation request and derived artifact persistence.
 
-File registration and PDF/DOCX/XLSX extraction are separate workflows. Registering a file does not automatically trigger extraction.
+File registration, PDF/DOCX/XLSX extraction, and XLSX worksheet-to-CSV transformation are separate workflows. Registering a file does not automatically trigger extraction or transformation.
 
 ## 2. Main Data Flows
 
-ForgeStruct currently has two primary data flows.
+ForgeStruct currently has three primary data flows.
 
 ### 2.1 File Registration
 
@@ -100,6 +101,40 @@ GET operation status or persisted PDF/DOCX/XLSX extraction
 ```
 
 The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes PDF, DOCX, and XLSX operations. This is distinct from the file-registration worker.
+
+### 2.3 XLSX Worksheet-to-CSV Transformation
+
+```text
+AVAILABLE source FileAsset and completed XLSX extraction
+       |
+       v
+POST /files/{file_asset_id}/xlsx-csv-transformations
+  worksheet_id body + required Idempotency-Key header
+       |
+       v
+Transformation request and ProcessingOperation in PostgreSQL
+       |
+       v
+202 Accepted with transformation and operation status
+       |
+       v
+Shared processing worker reads persisted worksheet and cell rows
+       |
+       v
+Verified CSV object and distinct derived FileAsset
+       |
+       +----> GET /files/{file_asset_id}/xlsx-csv-transformations/{transformation_id}
+       |
+       +----> GET /files/{file_asset_id}/xlsx-csv-transformations/{transformation_id}/content
+```
+
+The POST body is `{ "worksheet_id": "<uuid>" }`. The API returns `202 Accepted` with the transformation ID, source and worksheet IDs, processing-operation ID and status, and a nullable output asset ID. The status endpoint returns request identity, operation status and attempt details, and output asset metadata when available. The content endpoint returns the CSV as a `text/csv` attachment only after successful completion. Submission requires source-asset writer access; status and content retrieval require source-asset reader access. A worksheet must belong to the completed extraction for the specified source asset.
+
+The required `Idempotency-Key` is unique within the source asset's project. Repeating the key for the same source asset and worksheet returns the existing transformation; using it for a different source asset or worksheet in that project returns `409 Conflict`. Another project may use the same key independently. The project is derived from the source asset, not supplied by the caller.
+
+The worker serializes only persisted cell values, ordered by row and column, retaining blank cells inside the persisted worksheet bounds. Output is UTF-8 without a BOM, follows RFC 4180 quoting, and uses CRLF row endings. Booleans are emitted as `TRUE` or `FALSE`; persisted date/time values retain their deterministic ISO-formatted text. Formula expressions are never emitted or evaluated: a formula uses only its cached value, and a missing cached result becomes an empty cell. Textual values that could be interpreted as formulas (`=`, `+`, `-`, or `@` after any leading whitespace or control characters) receive a leading apostrophe, including direct error text and cached formula errors; numeric values are not escaped.
+
+The CSV is registered as a separate normal `FileAsset` in the same project. Its transformation record retains the source asset and worksheet provenance, while the source asset, source bytes, and persisted extraction rows remain unchanged.
 
 ## 3. File Upload and Registration
 
