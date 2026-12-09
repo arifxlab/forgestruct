@@ -21,6 +21,7 @@ from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 from backend.app.models.project import Project
 
 if TYPE_CHECKING:
+    from backend.app.models.csv_extraction import CsvExtraction
     from backend.app.models.docx_extraction import DocxExtraction
     from backend.app.models.file_registration_operation import (
         FileRegistrationOperation,
@@ -168,6 +169,14 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     xlsx_extraction: Mapped[XlsxExtraction | None] = relationship(
         "XlsxExtraction",
+        back_populates="file_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
+
+    csv_extraction: Mapped[CsvExtraction | None] = relationship(
+        "CsvExtraction",
         back_populates="file_asset",
         cascade="all, delete-orphan",
         passive_deletes=True,

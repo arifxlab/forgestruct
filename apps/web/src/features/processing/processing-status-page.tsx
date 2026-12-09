@@ -26,7 +26,9 @@ export function ProcessingStatusPage() {
       ? "docx"
       : operation.data?.operation_type === "xlsx_extraction"
         ? "xlsx"
-        : null;
+        : operation.data?.operation_type === "csv_extraction"
+          ? "csv"
+          : null;
 
   return (
     <section className="mx-auto max-w-2xl space-y-5">
@@ -59,7 +61,7 @@ export function ProcessingStatusPage() {
           className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
           to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/extractions/${extractionKind}`}
         >
-          View extraction results
+          {extractionKind === "csv" ? "View extracted rows" : "View extraction results"}
         </Link>
       )}
       <Link

@@ -5,6 +5,7 @@ export type PdfExtraction = components["schemas"]["PdfExtractionResponse"];
 export type DocxExtraction = components["schemas"]["DocxExtractionResponse"];
 export type XlsxExtraction = components["schemas"]["XlsxExtractionResponse"];
 export type XlsxExtractionCellPage = components["schemas"]["XlsxExtractionCellPageResponse"];
+export type CsvExtractionPage = components["schemas"]["CsvExtractionPageResponse"];
 
 export interface XlsxCellCursor {
   after_row: number;
@@ -35,5 +36,12 @@ export const extractionApi = {
     return apiGet(
       `/files/${encodeURIComponent(fileAssetId)}/xlsx-extraction/worksheets/${encodeURIComponent(worksheetId)}/cells?${query.toString()}`,
     );
+  },
+  csv(fileAssetId: string, limit = 100, afterSequence = 0): Promise<CsvExtractionPage> {
+    const query = new URLSearchParams({
+      limit: String(limit),
+      after_sequence: String(afterSequence),
+    });
+    return apiGet(`/files/${encodeURIComponent(fileAssetId)}/csv-extraction?${query.toString()}`);
   },
 };

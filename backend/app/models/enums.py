@@ -49,6 +49,7 @@ class ProcessingOperationType(StrEnum):
     DOCX_EXTRACTION = "docx_extraction"
     XLSX_EXTRACTION = "xlsx_extraction"
     XLSX_CSV_TRANSFORMATION = "xlsx_csv_transformation"
+    CSV_EXTRACTION = "csv_extraction"
 
 
 class ProcessingOperationStatus(StrEnum):

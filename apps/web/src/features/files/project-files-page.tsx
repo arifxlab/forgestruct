@@ -7,6 +7,7 @@ import { filesApi, type ExtractionKind } from "@/api/files";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 import { useProjectAccess } from "@/features/projects/use-project-access";
+import { ProjectSearchPanel } from "@/features/search/project-search-panel";
 
 export function ProjectFilesPage() {
   const { workspaceId = "", projectId = "" } = useParams();
@@ -76,6 +77,8 @@ export function ProjectFilesPage() {
         return "docx";
       case ".xlsx":
         return "xlsx";
+      case ".csv":
+        return "csv";
       default:
         return null;
     }
@@ -124,11 +127,12 @@ export function ProjectFilesPage() {
           Workspace permissions could not be verified; write actions are unavailable.
         </p>
       )}
+      <ProjectSearchPanel key={projectId} projectId={projectId} workspaceId={workspaceId} />
       {canWrite && (
         <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="upload-heading">
           <div>
             <h2 className="font-semibold" id="upload-heading">Upload a file</h2>
-            <p className="mt-1 text-sm text-slate-600">PDF, DOCX, and XLSX files are supported.</p>
+            <p className="mt-1 text-sm text-slate-600">PDF, DOCX, XLSX, and CSV files are supported.</p>
           </div>
           <form
             className="flex flex-col items-start gap-3 sm:flex-row sm:items-end"
@@ -143,7 +147,7 @@ export function ProjectFilesPage() {
             <div className="w-full space-y-2">
               <label className="text-sm font-medium" htmlFor="project-file-upload">Choose file</label>
               <input
-                accept=".pdf,.docx,.xlsx"
+                accept=".pdf,.docx,.xlsx,.csv"
                 className="block min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1"
                 id="project-file-upload"
                 onChange={(event) => {
@@ -200,25 +204,33 @@ export function ProjectFilesPage() {
                     <td className="px-4 py-3 capitalize text-slate-600">{file.status.replaceAll("_", " ")}</td>
                     <td className="px-4 py-3 text-slate-600">{new Date(file.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
-                      {canWrite && file.status === "available" && getExtractionKind(file.original_extension) ? (
-                        <Button
-                          disabled={extraction.isPending}
-                          onClick={() => {
-                            const kind = getExtractionKind(file.original_extension);
-                            if (kind) {
-                              extraction.mutate({ fileAssetId: file.id, kind });
-                            }
-                          }}
-                          type="button"
-                          variant="outline"
+                      <div className="flex flex-wrap items-center gap-3">
+                        <Link
+                          className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                          to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/activity`}
                         >
-                          Extract {getExtractionKind(file.original_extension)?.toUpperCase()}
-                        </Button>
-                      ) : canWrite ? (
-                        <span className="text-slate-500">Not available</span>
-                      ) : (
-                        <span className="text-slate-500">Read only</span>
-                      )}
+                          Activity
+                        </Link>
+                        {canWrite && file.status === "available" && getExtractionKind(file.original_extension) ? (
+                          <Button
+                            disabled={extraction.isPending}
+                            onClick={() => {
+                              const kind = getExtractionKind(file.original_extension);
+                              if (kind) {
+                                extraction.mutate({ fileAssetId: file.id, kind });
+                              }
+                            }}
+                            type="button"
+                            variant="outline"
+                          >
+                            Extract {getExtractionKind(file.original_extension)?.toUpperCase()}
+                          </Button>
+                        ) : canWrite ? (
+                          <span className="text-slate-500">Not available</span>
+                        ) : (
+                          <span className="text-slate-500">Read only</span>
+                        )}
+                      </div>
                     </td>
                   </tr>
                 ))}

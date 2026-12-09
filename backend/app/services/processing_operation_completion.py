@@ -5,6 +5,7 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.models.csv_extraction import CsvExtraction, CsvExtractionRow
 from backend.app.models.docx_extraction import DocxExtraction, DocxExtractionBlock
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -19,12 +20,14 @@ from backend.app.models.xlsx_extraction import (
     XlsxExtractionCell,
     XlsxExtractionWorksheet,
 )
+from backend.app.services.csv_extraction import CsvExtractionResult
 from backend.app.services.docx_extraction import DocxExtractionResult
 from backend.app.services.pdf_extraction import PdfExtractionResult
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.xlsx_extraction import XlsxExtractionResult
 
 _XLSX_CELL_INSERT_BATCH_SIZE = 500
+_CSV_ROW_INSERT_BATCH_SIZE = 250
 
 
 class ProcessingCompletionError(RuntimeError):
@@ -68,8 +71,8 @@ def _validate_asset(asset: FileAsset | None, file_asset_id: UUID) -> FileAsset:
 async def complete_processing_operation(
     session: AsyncSession,
     claim: ProcessingClaim,
-    result: PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult,
-) -> PdfExtraction | DocxExtraction | XlsxExtraction:
+    result: PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult | CsvExtractionResult,
+) -> PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction:
     """Atomically complete a claimed operation and persist its format-specific result.
 
     This service owns its database transaction. The caller must provide a
@@ -86,6 +89,7 @@ async def complete_processing_operation(
         ProcessingOperationType.PDF_EXTRACTION,
         ProcessingOperationType.DOCX_EXTRACTION,
         ProcessingOperationType.XLSX_EXTRACTION,
+        ProcessingOperationType.CSV_EXTRACTION,
     }:
         raise ValueError("The processing completion service does not support this operation type.")
 
@@ -124,24 +128,28 @@ async def complete_processing_operation(
         )
         _validate_asset(asset, claim.file_asset_id)
 
-        extraction_model = (
-            PdfExtraction
-            if operation_type == ProcessingOperationType.PDF_EXTRACTION
-            else (
-                DocxExtraction
-                if operation_type == ProcessingOperationType.DOCX_EXTRACTION
-                else XlsxExtraction
+        if operation_type == ProcessingOperationType.PDF_EXTRACTION:
+            existing_extraction_id = await session.scalar(
+                select(PdfExtraction.id).where(PdfExtraction.file_asset_id == claim.file_asset_id)
             )
-        )
-        existing_extraction_id = await session.scalar(
-            select(extraction_model.id).where(extraction_model.file_asset_id == claim.file_asset_id)
-        )
+        elif operation_type == ProcessingOperationType.DOCX_EXTRACTION:
+            existing_extraction_id = await session.scalar(
+                select(DocxExtraction.id).where(DocxExtraction.file_asset_id == claim.file_asset_id)
+            )
+        elif operation_type == ProcessingOperationType.XLSX_EXTRACTION:
+            existing_extraction_id = await session.scalar(
+                select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == claim.file_asset_id)
+            )
+        else:
+            existing_extraction_id = await session.scalar(
+                select(CsvExtraction.id).where(CsvExtraction.file_asset_id == claim.file_asset_id)
+            )
         if existing_extraction_id is not None:
             raise ProcessingCompletionAlreadyExistsError(
                 f"File asset '{claim.file_asset_id}' already has an extraction for this operation."
             )
 
-        extraction: PdfExtraction | DocxExtraction | XlsxExtraction
+        extraction: PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction
         if operation_type == ProcessingOperationType.PDF_EXTRACTION:
             if not isinstance(result, PdfExtractionResult):
                 raise TypeError("PDF extraction completion requires a PDF result.")
@@ -197,7 +205,7 @@ async def complete_processing_operation(
                     for block in result.blocks
                 ],
             )
-        else:
+        elif operation_type == ProcessingOperationType.XLSX_EXTRACTION:
             if not isinstance(result, XlsxExtractionResult):
                 raise TypeError("XLSX extraction completion requires an XLSX result.")
             metadata = result.metadata
@@ -255,8 +263,40 @@ async def complete_processing_operation(
                         cell_batch.clear()
                 if cell_batch:
                     await session.execute(insert(XlsxExtractionCell), cell_batch)
+        else:
+            if not isinstance(result, CsvExtractionResult):
+                raise TypeError("CSV extraction completion requires a CSV result.")
+            if result.row_count != len(result.rows):
+                raise ValueError("CSV extraction result row count is inconsistent.")
+            extraction = CsvExtraction(
+                file_asset_id=claim.file_asset_id,
+                processing_operation_id=claim.operation_id,
+                encoding=result.encoding,
+                delimiter=result.delimiter,
+                row_count=result.row_count,
+                column_count=result.column_count,
+            )
         if operation_type != ProcessingOperationType.XLSX_EXTRACTION:
             session.add(extraction)
             await session.flush()
+
+        if operation_type == ProcessingOperationType.CSV_EXTRACTION:
+            if not isinstance(result, CsvExtractionResult):
+                raise TypeError("CSV extraction completion requires a CSV result.")
+            row_batch: list[dict[str, object]] = []
+            for sequence_number, cells in enumerate(result.rows, start=1):
+                row_batch.append(
+                    {
+                        "id": uuid4(),
+                        "extraction_id": extraction.id,
+                        "sequence_number": sequence_number,
+                        "cells": list(cells),
+                    }
+                )
+                if len(row_batch) == _CSV_ROW_INSERT_BATCH_SIZE:
+                    await session.execute(insert(CsvExtractionRow), row_batch)
+                    row_batch.clear()
+            if row_batch:
+                await session.execute(insert(CsvExtractionRow), row_batch)
 
     return extraction

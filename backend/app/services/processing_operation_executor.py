@@ -11,6 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.models.enums import ProcessingOperationType
+from backend.app.services.csv_asset_extraction import extract_file_asset_csv
+from backend.app.services.csv_extraction import (
+    CsvExtractionResult,
+    CsvMalformedError,
+    CsvResourceLimitError,
+    CsvUnsupportedEncodingError,
+)
 from backend.app.services.docx_asset_extraction import extract_file_asset_docx
 from backend.app.services.docx_extraction import (
     DocxExtractionResult,
@@ -87,6 +94,47 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.CSV_EXTRACTION:
+        if isinstance(error, CsvResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "CSV exceeded a configured processing resource limit.",
+            )
+        if isinstance(error, CsvUnsupportedEncodingError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "CSV_UNSUPPORTED_ENCODING",
+                "CSV input must use UTF-8 encoding.",
+            )
+        if isinstance(error, CsvMalformedError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "CSV_MALFORMED",
+                "CSV input is malformed or contains unsupported data.",
+            )
+        if isinstance(
+            error,
+            (
+                FileAssetNotFoundError,
+                FileAssetNotAvailableError,
+                ProcessingCompletionAlreadyExistsError,
+                ProcessingCompletionAssetNotAvailableError,
+                ProcessingCompletionAssetNotFoundError,
+                IntegrityError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "CSV_EXTRACTION_INTEGRITY_ERROR",
+                "CSV extraction could not complete because its file or result is inconsistent.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "CSV_EXTRACTION_FAILED",
+            "CSV extraction processing failed.",
+        )
+
     if operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION:
         if isinstance(error, XlsxCsvTransformationResourceLimitError):
             return (
@@ -304,6 +352,7 @@ class ProcessingOperationExecutor:
             ProcessingOperationType.DOCX_EXTRACTION.value,
             ProcessingOperationType.XLSX_EXTRACTION.value,
             ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value,
+            ProcessingOperationType.CSV_EXTRACTION.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
 
@@ -375,6 +424,7 @@ class ProcessingOperationExecutor:
         | DocxExtractionResult
         | XlsxExtractionResult
         | XlsxCsvTransformationResult
+        | CsvExtractionResult
     ):
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
@@ -391,6 +441,12 @@ class ProcessingOperationExecutor:
                 )
             if claim.operation_type == ProcessingOperationType.XLSX_EXTRACTION.value:
                 return await extract_file_asset_xlsx(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.CSV_EXTRACTION.value:
+                return await extract_file_asset_csv(
                     session,
                     claim.file_asset_id,
                     self._settings,

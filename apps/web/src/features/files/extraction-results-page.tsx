@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link, useParams } from "react-router-dom";
 
 import { extractionApi, type XlsxCellCursor } from "@/api/extractions";
+import { CsvExtractionResults } from "@/features/files/csv-extraction-results";
 import { CsvExportAction } from "@/features/csv-export/csv-export-action";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
@@ -19,6 +20,9 @@ export function ExtractionResultsPage() {
   }
   if (kind === "xlsx") {
     return <XlsxExtractionResult fileAssetId={fileAssetId} workspaceId={workspaceId} projectId={projectId} />;
+  }
+  if (kind === "csv") {
+    return <CsvExtractionResults fileAssetId={fileAssetId} workspaceId={workspaceId} projectId={projectId} />;
   }
   return <EmptyState>This extraction format is not supported.</EmptyState>;
 }

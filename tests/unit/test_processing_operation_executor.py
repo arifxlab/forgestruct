@@ -22,6 +22,12 @@ from backend.app.services import (
     pdf_extraction,
 )
 from backend.app.services import processing_operation_executor as executor_module
+from backend.app.services.csv_extraction import (
+    CsvExtractionResult,
+    CsvMalformedError,
+    CsvResourceLimitError,
+    CsvUnsupportedEncodingError,
+)
 from backend.app.services.docx_extraction import (
     DocxCoreProperties,
     DocxExtractionBlock,
@@ -232,6 +238,36 @@ def build_executor_with_blocking_parser(
 
 
 @pytest.mark.asyncio
+async def test_csv_operation_dispatches_csv_extractor_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = replace(build_claim(), operation_type=ProcessingOperationType.CSV_EXTRACTION.value)
+    extraction_result = CsvExtractionResult(
+        encoding="utf-8",
+        delimiter=",",
+        rows=(("value",),),
+        row_count=1,
+        column_count=1,
+    )
+    extract = AsyncMock(return_value=extraction_result)
+    complete = AsyncMock()
+    transition = AsyncMock()
+    monkeypatch.setattr(executor_module, "extract_file_asset_csv", extract)
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, sessions = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    assert result.operation_id == claim.operation_id
+    extract.assert_awaited_once_with(sessions[0], claim.file_asset_id, executor._settings)
+    assert sessions[0] is not sessions[1]
+    complete.assert_awaited_once_with(sessions[1], claim, extraction_result)
+    transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_successful_execution_extracts_then_completes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -410,6 +446,46 @@ def test_xlsx_failure_classification_uses_safe_stable_codes(
     actual_disposition, actual_code, public_message = executor_module._classify_failure(
         error,
         ProcessingOperationType.XLSX_EXTRACTION,
+    )
+
+    assert actual_disposition == disposition
+    assert actual_code == error_code
+    assert str(error) not in public_message
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
+            CsvUnsupportedEncodingError("private encoding detail"),
+            ProcessingFailureDisposition.PERMANENT,
+            "CSV_UNSUPPORTED_ENCODING",
+        ),
+        (
+            CsvMalformedError("sensitive malformed input"),
+            ProcessingFailureDisposition.PERMANENT,
+            "CSV_MALFORMED",
+        ),
+        (
+            CsvResourceLimitError("CSV_ROW_LIMIT_EXCEEDED", "private row count"),
+            ProcessingFailureDisposition.PERMANENT,
+            "CSV_ROW_LIMIT_EXCEEDED",
+        ),
+        (
+            RuntimeError("private object-storage detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "CSV_EXTRACTION_FAILED",
+        ),
+    ],
+)
+def test_csv_failure_classification_uses_safe_stable_codes(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, public_message = executor_module._classify_failure(
+        error,
+        ProcessingOperationType.CSV_EXTRACTION,
     )
 
     assert actual_disposition == disposition

@@ -5,8 +5,10 @@ export type FileAsset = components["schemas"]["FileAssetResponse"];
 export type FileRegistrationResponse = components["schemas"]["FileRegistrationResponse"];
 export type FileRegistrationStatusResponse = components["schemas"]["FileRegistrationStatusResponse"];
 export type ProcessingOperationResponse = components["schemas"]["ProcessingOperationResponse"];
+export type FileActivityItem = components["schemas"]["FileActivityItem"];
+export type FileActivityPageResponse = components["schemas"]["FileActivityPageResponse"];
 
-export type ExtractionKind = "pdf" | "docx" | "xlsx";
+export type ExtractionKind = "pdf" | "docx" | "xlsx" | "csv";
 
 export const filesApi = {
   upload(
@@ -34,5 +36,16 @@ export const filesApi = {
   },
   processingStatus(operationId: string): Promise<ProcessingOperationResponse> {
     return apiGet(`/processing-operations/${encodeURIComponent(operationId)}`);
+  },
+  activity(
+    fileAssetId: string,
+    limit = 50,
+    cursor: string | null = null,
+  ): Promise<FileActivityPageResponse> {
+    const query = new URLSearchParams({ limit: String(limit) });
+    if (cursor) {
+      query.set("cursor", cursor);
+    }
+    return apiGet(`/files/${encodeURIComponent(fileAssetId)}/activity?${query.toString()}`);
   },
 };

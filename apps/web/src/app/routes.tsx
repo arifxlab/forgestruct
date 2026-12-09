@@ -3,6 +3,7 @@ import { Navigate, Route, Routes } from "react-router-dom";
 import { AppShell } from "@/app/app-shell";
 import { ProtectedRoute } from "@/auth/protected-route";
 import { ProjectFilesPage } from "@/features/files/project-files-page";
+import { FileActivityPage } from "@/features/files/file-activity-page";
 import { ExtractionResultsPage } from "@/features/files/extraction-results-page";
 import { RegistrationStatusPage } from "@/features/files/registration-status-page";
 import { TransformationStatusPage } from "@/features/csv-export/transformation-status-page";
@@ -25,6 +26,10 @@ export function AppRoutes() {
         <Route path="/" element={<WorkspaceListPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/activity"
+          element={<FileActivityPage />}
+        />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/registrations/:operationId"
           element={<RegistrationStatusPage />}

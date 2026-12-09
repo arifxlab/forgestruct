@@ -221,6 +221,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get File Activity */
+        get: operations["get_file_activity_files__file_asset_id__activity_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/{file_asset_id}/pdf-extraction": {
         parameters: {
             query?: never;
@@ -373,6 +390,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}/csv-extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Csv Extraction Endpoint
+         * @description Return ordered CSV records using bounded exclusive keyset pagination.
+         */
+        get: operations["get_file_asset_csv_extraction_endpoint_files__file_asset_id__csv_extraction_get"];
+        put?: never;
+        /**
+         * Extract File Asset Csv Endpoint
+         * @description Admit a durable CSV extraction operation for an available asset.
+         */
+        post: operations["extract_file_asset_csv_endpoint_files__file_asset_id__csv_extraction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/processing-operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -436,6 +477,69 @@ export interface components {
             /** Email */
             email: string;
             role: components["schemas"]["WorkspaceRole"];
+        };
+        /** CsvExtractionOperationResponse */
+        CsvExtractionOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** CsvExtractionPageResponse */
+        CsvExtractionPageResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Encoding */
+            encoding: string;
+            /** Delimiter */
+            delimiter: string;
+            /** Row Count */
+            row_count: number;
+            /** Column Count */
+            column_count: number;
+            /** Items */
+            items: components["schemas"]["CsvExtractionRowResponse"][];
+            /** Limit */
+            limit: number;
+            /** Next After Sequence */
+            next_after_sequence: number | null;
+        };
+        /** CsvExtractionRowResponse */
+        CsvExtractionRowResponse: {
+            /** Sequence Number */
+            sequence_number: number;
+            /** Cells */
+            cells: string[];
         };
         /** DocxExtractionBlockResponse */
         DocxExtractionBlockResponse: {
@@ -574,6 +678,62 @@ export interface components {
          */
         ErrorResponse: {
             error: components["schemas"]["ErrorBody"];
+        };
+        /** FileActivityItem */
+        FileActivityItem: {
+            /**
+             * Source Type
+             * @enum {string}
+             */
+            source_type: "registration" | "processing_operation" | "xlsx_csv_transformation";
+            /**
+             * Source Id
+             * Format: uuid
+             */
+            source_id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Status */
+            status: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            operation_type: components["schemas"]["ProcessingOperationType"] | null;
+            /** Ingestion Batch Id */
+            ingestion_batch_id: string | null;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Processing Created At */
+            processing_created_at: string | null;
+            /** Processing Updated At */
+            processing_updated_at: string | null;
+            /** Worksheet Id */
+            worksheet_id: string | null;
+            /** Output File Asset Id */
+            output_file_asset_id: string | null;
+        };
+        /** FileActivityPageResponse */
+        FileActivityPageResponse: {
+            /** Items */
+            items: components["schemas"]["FileActivityItem"][];
+            /** Limit */
+            limit: number;
+            /** Next Cursor */
+            next_cursor: string | null;
         };
         /** FileAssetResponse */
         FileAssetResponse: {
@@ -807,7 +967,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction";
         /** ProjectFilePageResponse */
         ProjectFilePageResponse: {
             /** Items */
@@ -1565,6 +1725,40 @@ export interface operations {
             };
         };
     };
+    get_file_activity_files__file_asset_id__activity_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                cursor?: string | null;
+            };
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileActivityPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_file_asset_pdf_extraction_endpoint_files__file_asset_id__pdf_extraction_get: {
         parameters: {
             query?: never;
@@ -1874,6 +2068,71 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_csv_extraction_endpoint_files__file_asset_id__csv_extraction_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                after_sequence?: number;
+            };
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvExtractionPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_file_asset_csv_endpoint_files__file_asset_id__csv_extraction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvExtractionOperationResponse"];
+                };
             };
             /** @description Validation Error */
             422: {
