@@ -1,9 +1,15 @@
 import type { components } from "@/api/generated/schema";
-import { apiGet } from "@/api/client";
+import { apiGet, apiPost } from "@/api/client";
 
 export type WorkspaceListResponse = components["schemas"]["WorkspaceListResponse"];
 export type ProjectListResponse = components["schemas"]["ProjectListResponse"];
+export type ProjectSummary = components["schemas"]["ProjectSummary"];
 export type ProjectFilePageResponse = components["schemas"]["ProjectFilePageResponse"];
+
+export interface ProjectCreateRequest {
+  name: string;
+  description: string | null;
+}
 
 export interface FileCursor {
   after_created_at: string;
@@ -16,6 +22,12 @@ export const catalogApi = {
   },
   projects(workspaceId: string): Promise<ProjectListResponse> {
     return apiGet(`/workspaces/${encodeURIComponent(workspaceId)}/projects`);
+  },
+  createProject(workspaceId: string, request: ProjectCreateRequest): Promise<ProjectSummary> {
+    return apiPost(
+      `/workspaces/${encodeURIComponent(workspaceId)}/projects`,
+      request,
+    );
   },
   projectFiles(
     projectId: string,

@@ -304,3 +304,105 @@ async def test_catalog_authorization_pagination_and_empty_results() -> None:
             await cleanup_session.execute(delete(Workspace).where(Workspace.id.in_(workspace_ids)))
             await cleanup_session.execute(delete(User).where(User.id.in_(users)))
         await dispose_database_engine()
+
+
+@pytest.mark.asyncio
+async def test_project_creation_is_limited_to_workspace_managers() -> None:
+    settings = get_settings()
+    workspace_id = uuid4()
+    owner_id, admin_id, member_id, viewer_id, outsider_id = [uuid4() for _ in range(5)]
+    user_ids = [owner_id, admin_id, member_id, viewer_id, outsider_id]
+    password_hash = hash_password("catalog project creation integration test password")
+    roles = [
+        (owner_id, WorkspaceRole.OWNER),
+        (admin_id, WorkspaceRole.ADMIN),
+        (member_id, WorkspaceRole.MEMBER),
+        (viewer_id, WorkspaceRole.VIEWER),
+    ]
+
+    try:
+        async with AsyncSessionFactory() as setup_session, setup_session.begin():
+            setup_session.add_all(
+                [
+                    User(
+                        id=user_id,
+                        email=f"project-create-{user_id}@example.test",
+                        password_hash=password_hash,
+                    )
+                    for user_id in user_ids
+                ]
+                + [Workspace(id=workspace_id, name=f"Project creation {workspace_id}")]
+            )
+            await setup_session.flush()
+            setup_session.add_all(
+                [
+                    WorkspaceMembership(
+                        workspace_id=workspace_id,
+                        user_id=user_id,
+                        role=role,
+                    )
+                    for user_id, role in roles
+                ]
+            )
+
+        headers = {
+            user_id: {
+                "Authorization": f"Bearer {create_access_token(user_id, settings)}",
+            }
+            for user_id in user_ids
+        }
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            path = f"/workspaces/{workspace_id}/projects"
+            assert (await client.post(path, json={"name": "Ignored"})).status_code == 401
+
+            owner_created = await client.post(
+                path,
+                headers=headers[owner_id],
+                json={"name": "  Local Demo  ", "description": "  Local workspace project  "},
+            )
+            assert owner_created.status_code == 201
+            owner_project = owner_created.json()
+            assert owner_project["name"] == "Local Demo"
+            assert owner_project["description"] == "Local workspace project"
+            assert owner_project["workspace_id"] == str(workspace_id)
+            assert owner_project["status"] == ProjectStatus.ACTIVE.value
+
+            admin_created = await client.post(
+                path,
+                headers=headers[admin_id],
+                json={"name": "Admin project"},
+            )
+            assert admin_created.status_code == 201
+
+            assert (
+                await client.post(path, headers=headers[member_id], json={"name": "Member project"})
+            ).status_code == 403
+            assert (
+                await client.post(path, headers=headers[viewer_id], json={"name": "Viewer project"})
+            ).status_code == 403
+            assert (
+                await client.post(
+                    path, headers=headers[outsider_id], json={"name": "Outsider project"}
+                )
+            ).status_code == 404
+            assert (
+                await client.post(path, headers=headers[owner_id], json={"name": "   "})
+            ).status_code == 422
+
+            listed_projects = await client.get(path, headers=headers[owner_id])
+            assert listed_projects.status_code == 200
+            assert {item["name"] for item in listed_projects.json()["items"]} == {
+                "Local Demo",
+                "Admin project",
+            }
+    finally:
+        async with AsyncSessionFactory() as cleanup_session, cleanup_session.begin():
+            await cleanup_session.execute(
+                delete(Project).where(Project.workspace_id == workspace_id)
+            )
+            await cleanup_session.execute(
+                delete(WorkspaceMembership).where(WorkspaceMembership.workspace_id == workspace_id)
+            )
+            await cleanup_session.execute(delete(Workspace).where(Workspace.id == workspace_id))
+            await cleanup_session.execute(delete(User).where(User.id.in_(user_ids)))
+        await dispose_database_engine()

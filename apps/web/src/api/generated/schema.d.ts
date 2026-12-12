@@ -120,7 +120,8 @@ export interface paths {
         /** List Projects In Workspace */
         get: operations["list_projects_in_workspace_workspaces__workspace_id__projects_get"];
         put?: never;
-        post?: never;
+        /** Create Workspace Project */
+        post: operations["create_workspace_project_workspaces__workspace_id__projects_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -970,6 +971,13 @@ export interface components {
          * @enum {string}
          */
         ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction";
+        /** ProjectCreateRequest */
+        ProjectCreateRequest: {
+            /** Name */
+            name: string;
+            /** Description */
+            description?: string | null;
+        };
         /** ProjectFilePageResponse */
         ProjectFilePageResponse: {
             /** Items */
@@ -1447,6 +1455,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProjectListResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_workspace_project_workspaces__workspace_id__projects_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                workspace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSummary"];
                 };
             };
             /** @description Validation Error */

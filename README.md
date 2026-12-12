@@ -175,55 +175,103 @@ Relevant response outcomes include:
 - Python 3.12
 - uv
 - Docker Desktop
+- Node.js and npm
 - Git
 
-### Initialize the environment
+### Configure and install
+
+```powershell
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+notepad .env
+```
+
+Keep the existing `.env` if you already have one. For a new local database, replace the `CHANGE_ME` values and set `DATABASE_URL` to use the same URL-safe password as `POSTGRES_PASSWORD`. Set `SECRET_KEY` to a non-placeholder random value. Do not point these commands at a production or shared database. The Compose database and Redis use persistent named volumes; stopping the services does not remove local data.
+
+Install the Python and frontend dependencies from the repository root:
 
 ```powershell
 uv sync
+npm --prefix apps\web ci
 ```
 
-Start the infrastructure services:
+### Start PostgreSQL and Redis
 
 ```powershell
-docker compose up -d
+docker compose --env-file .env -f infrastructure\docker\docker-compose.yml up -d
+docker compose --env-file .env -f infrastructure\docker\docker-compose.yml ps
 ```
 
-Apply database migrations:
+The services bind to `127.0.0.1:5432` and `127.0.0.1:6379`. Confirm both report healthy before continuing.
+
+### Migrate and bootstrap an owner
+
+Use a PowerShell terminal at the repository root. The migration command changes the configured database schema, so verify `DATABASE_URL` first:
 
 ```powershell
 uv run alembic upgrade head
 ```
 
-### Run the API
+When using local filesystem storage, initialize the configured storage and staging directories (this uses the paths from `.env`):
 
 ```powershell
-uv run uvicorn backend.app.main:app --reload
+uv run python -c 'from pathlib import Path; from backend.app.core.config import get_settings; s = get_settings(); Path(s.storage_local_path).mkdir(parents=True, exist_ok=True); Path(s.staging_local_path).mkdir(parents=True, exist_ok=True)'
 ```
 
-### Run the registration worker
+On a new local database, create the initial owner and workspace once. Substitute a local development password of at least 12 characters; do not reuse a production password:
 
-In a separate terminal:
+```powershell
+$env:BOOTSTRAP_EMAIL = 'owner@example.test'
+$env:BOOTSTRAP_PASSWORD = 'replace-with-a-long-local-password'
+$env:BOOTSTRAP_WORKSPACE_NAME = 'My Workspace'
+uv run python -m scripts.bootstrap_owner
+Remove-Item Env:BOOTSTRAP_EMAIL, Env:BOOTSTRAP_PASSWORD, Env:BOOTSTRAP_WORKSPACE_NAME
+```
+
+This is a one-time command and is not safe to repeat for the same email. It creates an owner and an empty workspace; after logging in, use **Create a project** on the workspace’s Projects page to start uploading files.
+
+### Run the backend and workers
+
+Keep each process in its own PowerShell terminal, opened at the repository root. In the first terminal, start FastAPI:
+
+```powershell
+uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
+```
+
+The API is at `http://127.0.0.1:8000`; its interactive API documentation is at `http://127.0.0.1:8000/docs`.
+
+Start the registration worker in a second terminal:
 
 ```powershell
 uv run python -m backend.app.workers.registration
 ```
 
-The API and registration worker run as separate processes.
-
-Run the processing worker in a separate process as well:
+Start the processing worker in a third terminal. Keep both workers running for upload registration, extraction, and XLSX-to-CSV work:
 
 ```powershell
 uv run python -m backend.app.workers.processing
 ```
 
-For initial setup, authentication, workspace roles, health, metrics, and PDF resource-limit details, see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+### Run the React frontend
 
-API documentation is available at:
+In a fourth terminal at the repository root:
 
-```text
-http://127.0.0.1:8000/docs
+```powershell
+npm --prefix apps\web run dev -- --host 127.0.0.1 --port 5173
 ```
+
+Open `http://127.0.0.1:5173/` in your browser and sign in with the bootstrapped owner credentials. Vite proxies `/api/*` to `http://127.0.0.1:8000/*` and strips the `/api` prefix; the frontend and API therefore use the same browser origin during development. To use a different backend address, set `API_PROXY_TARGET` in the frontend process environment before starting Vite.
+
+The normal workspace journey is: sign in → open the workspace → create/open a project → upload a supported file → follow registration/processing status → open extraction results or search completed extractions. XLSX export is available from a completed workbook extraction. Background status will not advance unless both worker processes are running. Health endpoints are `http://127.0.0.1:8000/health/live` and `http://127.0.0.1:8000/health/ready`.
+
+The Operations navigation item requires the separate platform-operator capability; workspace ownership does not grant it. To grant the local owner access, run this once from the repository root after user bootstrap, with the API stopped only if your environment requires exclusive database access:
+
+```powershell
+$env:PLATFORM_OPERATOR_EMAIL = 'owner@example.test'
+uv run python -m scripts.provision_platform_operator
+Remove-Item Env:PLATFORM_OPERATOR_EMAIL
+```
+
+Stop the API, workers, and Vite with `Ctrl+C`. Stop only the local dependencies with `docker compose --env-file .env -f infrastructure\docker\docker-compose.yml down`; do not add `-v` unless you deliberately want to delete the local database and Redis data. For initial setup, authentication, workspace roles, health, metrics, and file-processing limits, see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ### Development checks
 

@@ -64,13 +64,15 @@ describe("catalog navigation screens", () => {
 
   it("navigates from a workspace to its projects and displays archived status", async () => {
     const workspaceId = "workspace-1";
-    vi.stubGlobal(
-      "fetch",
-      vi.fn()
-        .mockResolvedValueOnce(jsonResponse({
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/workspaces") {
+        return Promise.resolve(jsonResponse({
           items: [{ id: workspaceId, name: "Research", role: "member" }],
-        }))
-        .mockResolvedValueOnce(jsonResponse({
+        }));
+      }
+      if (url === `/api/workspaces/${workspaceId}/projects`) {
+        return Promise.resolve(jsonResponse({
           items: [{
             id: "project-1",
             workspace_id: workspaceId,
@@ -80,8 +82,10 @@ describe("catalog navigation screens", () => {
             created_at: "2026-01-01T00:00:00Z",
             updated_at: "2026-01-01T00:00:00Z",
           }],
-        })),
-    );
+        }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
     renderCatalog();
 
     fireEvent.click(await screen.findByRole("link", { name: "Research" }));
@@ -409,5 +413,85 @@ describe("catalog navigation screens", () => {
     expect(fetchMock.mock.calls.some(([input, init]) =>
       String(input) === "/api/files/file-1/pdf-extraction" && init?.method === "POST",
     )).toBe(true);
+  });
+
+  it("lets workspace owners create projects and retry a failed request", async () => {
+    let created = false;
+    let createAttempts = 0;
+    const project = {
+      id: "project-new",
+      workspace_id: "workspace-1",
+      name: "Local demo",
+      description: "Sample project",
+      status: "active",
+      created_at: "2026-01-01T00:00:00Z",
+      updated_at: "2026-01-01T00:00:00Z",
+    };
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url === "/api/workspaces") {
+        return Promise.resolve(jsonResponse({
+          items: [{ id: "workspace-1", name: "Research", role: "owner" }],
+        }));
+      }
+      if (url === "/api/workspaces/workspace-1/projects" && init?.method === "POST") {
+        createAttempts += 1;
+        if (createAttempts === 1) {
+          return Promise.resolve(jsonResponse({
+            error: {
+              code: "project_creation_failed",
+              message: "Project could not be created.",
+              request_id: "req-project-create",
+            },
+          }, 500));
+        }
+        created = true;
+        return Promise.resolve(jsonResponse(project, 201));
+      }
+      if (url === "/api/workspaces/workspace-1/projects") {
+        return Promise.resolve(jsonResponse({ items: created ? [project] : [] }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    renderCatalog("/workspaces/workspace-1/projects");
+
+    fireEvent.change(await screen.findByLabelText("Project name"), {
+      target: { value: "Local demo" },
+    });
+    fireEvent.change(screen.getByLabelText("Description"), {
+      target: { value: "Sample project" },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
+
+    expect(await screen.findByText("Project could not be created.")).toBeVisible();
+    expect(screen.getByText(/req-project-create/)).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(await screen.findByRole("link", { name: "Local demo" })).toBeVisible();
+    expect(screen.getByText("Project created.")).toBeVisible();
+    const createRequest = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");
+    expect(JSON.parse(String(createRequest?.[1]?.body))).toEqual({
+      name: "Local demo",
+      description: "Sample project",
+    });
+  });
+
+  it("keeps project creation unavailable to workspace viewers", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/workspaces") {
+        return Promise.resolve(jsonResponse({
+          items: [{ id: "workspace-1", name: "Research", role: "viewer" }],
+        }));
+      }
+      if (url === "/api/workspaces/workspace-1/projects") {
+        return Promise.resolve(jsonResponse({ items: [] }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    renderCatalog("/workspaces/workspace-1/projects");
+
+    expect(await screen.findByText(/Ask an owner or admin to create one/)).toBeVisible();
+    expect(screen.queryByRole("heading", { name: "Create a project" })).not.toBeInTheDocument();
   });
 });
