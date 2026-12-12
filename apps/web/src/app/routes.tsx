@@ -12,6 +12,7 @@ import { LoginPage } from "@/features/login/login-page";
 import { ProcessingStatusPage } from "@/features/processing/processing-status-page";
 import { WorkspaceProjectsPage } from "@/features/projects/workspace-projects-page";
 import { WorkspaceListPage } from "@/features/workspaces/workspace-list-page";
+import { OperationsDashboardPage } from "@/features/operations/operations-dashboard-page";
 
 export function AppRoutes() {
   return (
@@ -25,6 +26,7 @@ export function AppRoutes() {
         }
       >
         <Route path="/" element={<WorkspaceListPage />} />
+        <Route path="/operations" element={<OperationsDashboardPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
         <Route

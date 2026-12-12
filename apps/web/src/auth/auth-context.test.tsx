@@ -54,7 +54,12 @@ function mockSuccessfulLogin(expiresIn: unknown, email = "user@example.com") {
     )
     .mockResolvedValueOnce(
       new Response(
-        JSON.stringify({ id: `id-${email}`, email, created_at: "2026-01-01T00:00:00Z" }),
+        JSON.stringify({
+          id: `id-${email}`,
+          email,
+          created_at: "2026-01-01T00:00:00Z",
+          is_platform_operator: false,
+        }),
         { status: 200 },
       ),
     );

@@ -180,6 +180,7 @@ class AuthenticatedUserResponse(BaseModel):
     id: UUID
     email: str
     created_at: datetime
+    is_platform_operator: bool
 
 
 @router.post(

@@ -14,6 +14,7 @@ from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.api.processing_operations import router as processing_operations_router
 from backend.app.api.project_files import router as project_files_router
 from backend.app.api.project_search import router as project_search_router
+from backend.app.api.worker_operations import router as worker_operations_router
 from backend.app.api.workspace_catalog import router as workspace_catalog_router
 from backend.app.api.workspace_memberships import router as workspace_memberships_router
 from backend.app.api.xlsx_csv_transformation import router as xlsx_csv_transformation_router
@@ -75,4 +76,8 @@ app.include_router(
 app.include_router(
     processing_operations_router,
     prefix="/processing-operations",
+)
+app.include_router(
+    worker_operations_router,
+    prefix="/platform/processing-operations",
 )

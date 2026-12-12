@@ -2,7 +2,7 @@
 
 **Document Version:** 0.5
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-12
 
 ## 1. Product Vision
 
@@ -59,7 +59,7 @@ ForgeStruct is organized into twelve product milestones.
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
 | M5 | Document Processing and Extraction | In Progress; DOCX vertical slice delivered |
 | M6 | Transformation Engine | Planned |
-| M7 | Asynchronous Processing Infrastructure | Planned |
+| M7 | Asynchronous Processing Infrastructure | Implemented in Sprint 18; PostgreSQL integration verification pending |
 | M8 | AI Intelligence Integration | Planned |
 | M9 | Search and Retrieval | Planned |
 | M10 | Security, Reliability and Scale | Planned |
@@ -316,23 +316,31 @@ Transformations should be composable without creating unnecessary dependencies b
 
 ## 12. M7 — Asynchronous Processing Infrastructure
 
-**Status: Planned**
+**Status: Implemented — Sprint 18 worker operations and recovery; PostgreSQL integration verification pending**
 
 ### Objectives
 
 Expand the existing durable worker foundation into a reusable processing execution system.
 
-### Planned capabilities
+### Delivered through Sprint 17
 
-- Further processing scheduling and operational monitoring beyond the current PDF/DOCX/XLSX worker path.
-- Processing job lifecycle.
-- Reusable worker scheduling and execution.
-- Retry policies.
-- Lease and recovery mechanisms.
-- Processing status and diagnostics.
-- Operational monitoring.
+- PostgreSQL-backed durable processing operations with worker claims, bounded retries, lease renewal, and generation fencing.
+- Durable file deletion, storage write intents, process-shared filesystem coordination, and an existing purge worker.
 
-The durable processing worker currently executes PDF, DOCX, and XLSX extraction operations. Broader scheduling, reusable orchestration, and operational monitoring remain future work.
+### Sprint 18 — Worker operations and recovery
+
+- Live lifecycle counts, pending age, expired processing leases, and recent safe failure diagnostics.
+- Platform-operator-protected operation filtering, pagination, details, retry, and lease recovery APIs.
+- Transactional recovery that uses PostgreSQL time and row locks, advances the worker fencing generation, respects retry policy, and preserves file tombstones.
+- React operations dashboard with automatic/manual refresh, filters, diagnostics, and confirmed retry/recovery controls.
+
+### Remaining capabilities
+
+- Generalized reusable scheduling beyond the current operation-specific worker dispatch.
+- Broader scheduling/orchestration for additional worker types.
+- Additional queue health metrics and alerting policies.
+
+The durable processing worker currently executes PDF, DOCX, XLSX, CSV, transformation, and file-purge operations. Sprint 18 adds operator visibility and safe recovery without introducing another queue or changing PostgreSQL as the source of truth.
 
 ## 13. M8 — AI Intelligence Integration
 
@@ -391,7 +399,7 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Security auditing.
 - Liveness/readiness, allowlisted structured logs, and aggregate database metrics (implemented in Sprint 9).
 - Reliability and load testing.
-- Recovery procedures.
+- Recovery procedures (processing-operation lease recovery implemented in Sprint 18; deployment-level procedures remain planned).
 
 ## 16. M11 — Production Readiness and Release
 
@@ -417,17 +425,15 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**Sprint 11 — durable XLSX extraction on the shared processing worker.**
+**Sprint 18 — worker operations and safe recovery on the shared PostgreSQL-backed processing worker.**
 
-Sprint 11 adds content-based XLSX detection, independent OOXML validation, bounded typed workbook extraction, normalized persistence, fenced durable processing, authorized pagination, and resource/cancellation tests while preserving the existing PDF and DOCX behavior.
+Sprint 18 adds platform-operator queue visibility, filtered operation diagnostics, and transactional recovery/retry controls while preserving PostgreSQL as the source of truth and the existing file-deletion guarantees.
 
-**Sprint 11 implementation and targeted verification are complete; the full required test suite and static/schema checks are pending. Disposable-database migration rollback verification remains deferred. Hard parser memory/CPU isolation, self-service identity, and an external identity provider remain deferred. No commit or push was performed.**
+**Sprint 18 implementation is complete. All 593 database-independent backend tests passed (15 Windows symbolic-link skips), all 74 frontend tests passed, the frontend production build passed, Ruff lint and targeted mypy passed, and the migration is the Alembic head. The six PostgreSQL integration tests were collected but not run, and the migration was not applied, because the configured `forgestruct` database was not confirmed disposable. No commit or push was performed.**
 
 ### Current verification record
 
-The authoritative, current test, skip, Ruff, mypy, and Alembic results are maintained in the README's [Current verification](../README.md#current-verification) table. This avoids presenting results from different historical runs as if they were the latest verification.
-
-The current full-suite result includes Windows-specific skips for symbolic-link creation. The current formatting result distinguishes the edited files from the repository-wide check, which still identifies unrelated formatting debt. Alembic current/check were read-only; a disposable-database downgrade/re-upgrade was not performed.
+Sprint 18 verification is recorded above. Repository formatting is clean; repository lint reports 12 existing findings in two older Alembic revisions, with no Sprint 18 modules flagged. Alembic head inspection was read-only; a disposable-database migration or downgrade/re-upgrade was not performed.
 
 The full suite also covers health/readiness and sensitive-data logging. The unavailability of OS-level PDF resource isolation is a known limitation; see [`OPERATIONS.md`](OPERATIONS.md).
 

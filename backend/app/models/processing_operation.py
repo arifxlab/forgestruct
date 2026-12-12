@@ -42,6 +42,10 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="lease_generation_non_negative",
         ),
         CheckConstraint(
+            "recovery_count >= 0",
+            name="recovery_count_non_negative",
+        ),
+        CheckConstraint(
             "length(trim(operation_key)) > 0",
             name="operation_key_not_blank",
         ),
@@ -160,6 +164,17 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     last_error: Mapped[str | None] = mapped_column(
         Text,
+        nullable=True,
+    )
+
+    recovery_count: Mapped[int] = mapped_column(
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    last_recovered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
         nullable=True,
     )
 

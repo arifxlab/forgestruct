@@ -12,6 +12,7 @@ export function AppShell() {
         <div className="mx-auto flex max-w-6xl flex-wrap items-center justify-between gap-4 px-4 py-4 sm:px-6">
           <Link className="text-lg font-semibold tracking-tight" to="/">ForgeStruct</Link>
           <div className="flex items-center gap-3">
+            {user?.is_platform_operator && <Link className="text-sm font-medium text-slate-700 hover:underline" to="/operations">Operations</Link>}
             <span className="max-w-48 truncate text-sm text-slate-600">{user?.email}</span>
             <Button onClick={signOut} type="button" variant="outline">Sign out</Button>
           </div>

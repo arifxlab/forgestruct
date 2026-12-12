@@ -464,6 +464,8 @@ export interface components {
              * Format: date-time
              */
             created_at: string;
+            /** Is Platform Operator */
+            is_platform_operator: boolean;
         };
         /** Body_register_project_file_endpoint_projects__project_id__files_post */
         Body_register_project_file_endpoint_projects__project_id__files_post: {
