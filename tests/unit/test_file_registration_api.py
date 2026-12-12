@@ -1,6 +1,5 @@
 import hashlib
 from collections.abc import AsyncGenerator
-from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 from uuid import UUID, uuid4
@@ -23,7 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 def registration_client(
     monkeypatch: pytest.MonkeyPatch,
 ) -> AsyncGenerator[tuple[TestClient, AsyncMock, list[StagedObject], AsyncMock], None]:
-    staging = SimpleNamespace(stage=AsyncMock(), delete_ready=AsyncMock())
+    staging = SimpleNamespace(
+        stage=AsyncMock(),
+        inspect_with_intent=AsyncMock(),
+        delete_ready=AsyncMock(),
+        delete_incoming=AsyncMock(),
+    )
     staged_objects: list[StagedObject] = []
     admit_mock = AsyncMock()
 
@@ -31,7 +35,6 @@ def registration_client(
         content = b"".join([chunk async for chunk in chunks])
         staged_object = StagedObject(
             staging_key=staging_key,
-            path=Path(staging_key),
             size_bytes=len(content),
             sha256=hashlib.sha256(content).hexdigest(),
         )
@@ -39,6 +42,11 @@ def registration_client(
         return staged_object
 
     staging.stage.side_effect = stage_upload
+
+    async def inspect_staged_object(staging_key: str, *, after_inspect) -> None:
+        await after_inspect()
+
+    staging.inspect_with_intent.side_effect = inspect_staged_object
 
     async def override_get_db_session() -> AsyncGenerator[AsyncSession, None]:
         yield AsyncMock(spec=AsyncSession)
@@ -54,6 +62,16 @@ def registration_client(
         "backend.app.api.file_registration.admit_file_registration",
         admit_mock,
     )
+    for service_name in (
+        "reserve_registration_staging_intents",
+        "mark_registration_staging_writing",
+        "mark_registration_staging_published",
+        "settle_registration_staging_cleanup",
+    ):
+        monkeypatch.setattr(
+            f"backend.app.api.file_registration.{service_name}",
+            AsyncMock(),
+        )
 
     try:
         with TestClient(app) as client:
@@ -107,6 +125,7 @@ def test_file_registration_preserves_staging_owned_by_new_operation(
     assert response.json()["id"] == str(operations[0].id)
     assert len(staged_objects) == 1
     staging.delete_ready.assert_not_awaited()
+    staging.delete_incoming.assert_not_awaited()
 
 
 def test_file_registration_cleans_new_staging_on_idempotency_replay(
@@ -125,6 +144,7 @@ def test_file_registration_cleans_new_staging_on_idempotency_replay(
     assert response.status_code == 202
     assert len(staged_objects) == 1
     staging.delete_ready.assert_awaited_once_with(staged_objects[0].staging_key)
+    staging.delete_incoming.assert_awaited_once_with(staged_objects[0].staging_key)
     assert staged_objects[0].staging_key != "original-staging-key"
 
 
@@ -144,6 +164,7 @@ def test_file_registration_cleans_staging_when_admission_fails(
     assert response.status_code == 404
     assert len(staged_objects) == 1
     staging.delete_ready.assert_awaited_once_with(staged_objects[0].staging_key)
+    staging.delete_incoming.assert_awaited_once_with(staged_objects[0].staging_key)
 
 
 def test_file_registration_maps_oversized_upload_to_payload_too_large(
@@ -162,4 +183,5 @@ def test_file_registration_maps_oversized_upload_to_payload_too_large(
     assert response.json()["error"]["code"] == "payload_too_large"
     assert staged_objects == []
     admit_mock.assert_not_awaited()
-    staging.delete_ready.assert_not_awaited()
+    staging.delete_ready.assert_awaited_once()
+    staging.delete_incoming.assert_awaited_once()

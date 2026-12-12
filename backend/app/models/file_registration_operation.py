@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
     from backend.app.models.ingestion_batch import IngestionBatch
     from backend.app.models.project import Project
+    from backend.app.models.storage_write_intent import StorageWriteIntent
 
 
 class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -146,24 +147,24 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         server_default=FileRegistrationStatus.PENDING.value,
     )
 
-    idempotency_key: Mapped[str] = mapped_column(
+    idempotency_key: Mapped[str | None] = mapped_column(
         String(128),
-        nullable=False,
+        nullable=True,
     )
 
-    request_fingerprint: Mapped[str] = mapped_column(
+    request_fingerprint: Mapped[str | None] = mapped_column(
         String(64),
-        nullable=False,
+        nullable=True,
     )
 
-    staging_key: Mapped[str] = mapped_column(
+    staging_key: Mapped[str | None] = mapped_column(
         String(255),
-        nullable=False,
+        nullable=True,
     )
 
-    original_filename: Mapped[str] = mapped_column(
+    original_filename: Mapped[str | None] = mapped_column(
         String(255),
-        nullable=False,
+        nullable=True,
     )
 
     original_extension: Mapped[str | None] = mapped_column(
@@ -181,21 +182,21 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
 
-    sha256: Mapped[str] = mapped_column(
+    sha256: Mapped[str | None] = mapped_column(
         String(64),
-        nullable=False,
+        nullable=True,
     )
 
-    storage_backend: Mapped[str] = mapped_column(
+    storage_backend: Mapped[str | None] = mapped_column(
         String(30),
-        nullable=False,
+        nullable=True,
         default="local",
         server_default="local",
     )
 
-    storage_key: Mapped[str] = mapped_column(
+    storage_key: Mapped[str | None] = mapped_column(
         String(1024),
-        nullable=False,
+        nullable=True,
     )
 
     attempt_count: Mapped[int] = mapped_column(
@@ -266,4 +267,9 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         "FileAsset",
         back_populates="registration_operation",
         uselist=False,
+    )
+
+    storage_write_intents: Mapped[list[StorageWriteIntent]] = relationship(
+        "StorageWriteIntent",
+        back_populates="registration_operation",
     )

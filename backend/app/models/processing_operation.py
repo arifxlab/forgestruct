@@ -166,4 +166,5 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     file_asset: Mapped[FileAsset] = relationship(
         "FileAsset",
         back_populates="processing_operations",
+        foreign_keys=[file_asset_id],
     )

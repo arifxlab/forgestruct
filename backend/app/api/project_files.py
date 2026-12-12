@@ -3,15 +3,29 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
+from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import get_auth_db_session
-from backend.app.core.authorization import require_project_reader
-from backend.app.models.enums import WorkspaceRole
+from backend.app.core.authorization import require_file_asset_writer, require_project_reader
+from backend.app.db.session import get_db_session
+from backend.app.models.enums import ProcessingOperationStatus, WorkspaceRole
 from backend.app.schemas.catalog import ProjectFilePageResponse
 from backend.app.services.catalog import list_project_files
+from backend.app.services.file_deletion import (
+    FileDeletionAssetNotFoundError,
+    FileDeletionError,
+    FileDeletionIntentCoverageError,
+    request_file_deletion,
+)
 
 router = APIRouter(tags=["Project Files"])
+
+
+class FileDeletionResponse(BaseModel):
+    operation_id: UUID
+    status: ProcessingOperationStatus
+    attempt_count: int
 
 
 @router.get(
@@ -50,4 +64,39 @@ async def list_project_file_assets(
         limit=limit,
         next_after_created_at=page.next_after_created_at,
         next_after_id=page.next_after_id,
+    )
+
+
+@router.delete(
+    "/files/{file_asset_id}",
+    response_model=FileDeletionResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def delete_file_asset(
+    file_asset_id: UUID,
+    _writer_role: Annotated[WorkspaceRole, Depends(require_file_asset_writer)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> FileDeletionResponse:
+    try:
+        operation = await request_file_deletion(session, file_asset_id)
+    except FileDeletionAssetNotFoundError as error:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="File asset not found.",
+        ) from error
+    except FileDeletionIntentCoverageError as error:
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail="File deletion cannot be accepted because cleanup coverage is incomplete.",
+        ) from error
+    except FileDeletionError as error:
+        raise HTTPException(
+            status_code=status.HTTP_409_CONFLICT,
+            detail="File deletion could not be accepted due to a conflicting state.",
+        ) from error
+
+    return FileDeletionResponse(
+        operation_id=operation.id,
+        status=operation.status,
+        attempt_count=operation.attempt_count,
     )

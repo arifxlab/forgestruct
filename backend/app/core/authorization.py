@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import get_auth_db_session, get_current_user
 from backend.app.core.request_context import set_log_context
-from backend.app.models.enums import WorkspaceRole
+from backend.app.models.enums import FileAssetStatus, WorkspaceRole
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
@@ -108,10 +108,15 @@ async def _asset_role(
     file_asset_id: UUID,
     user: User,
     session: AsyncSession,
-) -> tuple[UUID, UUID, WorkspaceRole]:
+) -> tuple[UUID, UUID, WorkspaceRole, FileAssetStatus]:
     row = (
         await session.execute(
-            select(FileAsset.project_id, Project.workspace_id, WorkspaceMembership.role)
+            select(
+                FileAsset.project_id,
+                Project.workspace_id,
+                WorkspaceMembership.role,
+                FileAsset.status,
+            )
             .join(Project, Project.id == FileAsset.project_id)
             .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Project.workspace_id)
             .where(FileAsset.id == file_asset_id, WorkspaceMembership.user_id == user.id)
@@ -119,13 +124,13 @@ async def _asset_role(
     ).one_or_none()
     if row is None:
         raise _not_found()
-    project_id, workspace_id, role = row
+    project_id, workspace_id, role, asset_status = row
     set_log_context(
         workspace_id=str(workspace_id),
         project_id=str(project_id),
         file_asset_id=str(file_asset_id),
     )
-    return project_id, workspace_id, role
+    return project_id, workspace_id, role, asset_status
 
 
 async def require_file_asset_reader(
@@ -133,7 +138,21 @@ async def require_file_asset_reader(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
 ) -> WorkspaceRole:
-    _, _, role = await _asset_role(file_asset_id, user, session)
+    _, _, role, asset_status = await _asset_role(file_asset_id, user, session)
+    _check_read(role)
+    if asset_status == FileAssetStatus.DELETED:
+        raise _not_found()
+    return role
+
+
+async def require_file_asset_activity_reader(
+    file_asset_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    """Authorize file activity without exposing tombstoned content."""
+
+    _, _, role, _asset_status = await _asset_role(file_asset_id, user, session)
     _check_read(role)
     return role
 
@@ -143,7 +162,7 @@ async def require_file_asset_writer(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
 ) -> WorkspaceRole:
-    _, _, role = await _asset_role(file_asset_id, user, session)
+    _, _, role, _asset_status = await _asset_role(file_asset_id, user, session)
     _check_write(role)
     return role
 

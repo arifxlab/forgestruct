@@ -5,6 +5,7 @@ import { ProtectedRoute } from "@/auth/protected-route";
 import { ProjectFilesPage } from "@/features/files/project-files-page";
 import { FileActivityPage } from "@/features/files/file-activity-page";
 import { ExtractionResultsPage } from "@/features/files/extraction-results-page";
+import { FilePurgeStatusPage } from "@/features/files/file-purge-status-page";
 import { RegistrationStatusPage } from "@/features/files/registration-status-page";
 import { TransformationStatusPage } from "@/features/csv-export/transformation-status-page";
 import { LoginPage } from "@/features/login/login-page";
@@ -26,6 +27,10 @@ export function AppRoutes() {
         <Route path="/" element={<WorkspaceListPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/file-purges/:operationId"
+          element={<FilePurgeStatusPage />}
+        />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/activity"
           element={<FileActivityPage />}

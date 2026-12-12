@@ -1,6 +1,9 @@
+import asyncio
+import threading
 from pathlib import Path
 
 import pytest
+from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import (
     InvalidStorageKeyError,
     LocalStorageBackend,
@@ -119,6 +122,263 @@ async def test_delete_is_idempotent(storage) -> None:
 
     await storage.delete(storage_key)
     await storage.delete(storage_key)
+
+
+@pytest.mark.asyncio
+async def test_delete_cleans_deterministic_interrupted_write_temp(storage, tmp_path) -> None:
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    storage_root = tmp_path / "storage"
+    storage_root.mkdir()
+    temporary_path = storage_root / f".upload-{storage_key}.tmp"
+    temporary_path.write_bytes(b"interrupted write")
+
+    await storage.delete(storage_key)
+
+    assert not temporary_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_closed_intent_callback_prevents_storage_creation(storage, tmp_path) -> None:
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"must not be published")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+
+    async def reject_write() -> None:
+        raise RuntimeError("Intent is closed.")
+
+    async def unexpected_completion() -> None:
+        pytest.fail("The completion callback must not run when intent validation fails.")
+
+    with pytest.raises(RuntimeError, match="Intent is closed"):
+        await storage.store_with_intent(
+            source,
+            storage_key,
+            before_write=reject_write,
+            after_write=unexpected_completion,
+        )
+
+    assert not (tmp_path / "storage" / storage_key).exists()
+    assert not (tmp_path / "storage" / f".upload-{storage_key}.tmp").exists()
+
+
+@pytest.mark.asyncio
+async def test_intent_delete_retry_recovers_after_physical_delete(storage, tmp_path) -> None:
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"purge retry")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    state = "published"
+    fail_after_delete = True
+
+    await storage.store(source, storage_key)
+
+    async def before_delete() -> bool:
+        nonlocal state
+        if state == "purged":
+            return False
+        state = "purge_pending"
+        return True
+
+    async def after_delete() -> None:
+        nonlocal fail_after_delete, state
+        if fail_after_delete:
+            fail_after_delete = False
+            raise RuntimeError("Simulated database commit failure.")
+        state = "purged"
+
+    with pytest.raises(RuntimeError, match="database commit failure"):
+        await storage.delete_with_intent(
+            storage_key,
+            before_delete=before_delete,
+            after_delete=after_delete,
+        )
+    assert state == "purge_pending"
+    assert not await storage.exists(storage_key)
+
+    await storage.delete_with_intent(
+        storage_key,
+        before_delete=before_delete,
+        after_delete=after_delete,
+    )
+    assert state == "purged"
+    assert not await storage.exists(storage_key)
+
+    async def refuse_stale_write() -> None:
+        if state == "purged":
+            raise RuntimeError("Intent is purged.")
+
+    with pytest.raises(RuntimeError, match="Intent is purged"):
+        await storage.store_with_intent(
+            source,
+            storage_key,
+            before_write=refuse_stale_write,
+            after_write=unexpected_completion,
+        )
+    assert not (tmp_path / "storage" / storage_key).exists()
+
+
+async def unexpected_completion() -> None:
+    pytest.fail("The completion callback must not run when intent validation fails.")
+
+
+@pytest.mark.asyncio
+async def test_delete_waits_for_active_store_then_removes_object(
+    storage,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"complete contents")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    write_started = threading.Event()
+    release_write = threading.Event()
+    original_store = storage._store_sync
+
+    def blocked_store(source_path: Path, key: str) -> None:
+        write_started.set()
+        if not release_write.wait(5):
+            raise TimeoutError("Test did not release the storage write.")
+        original_store(source_path, key)
+
+    monkeypatch.setattr(storage, "_store_sync", blocked_store)
+    writer = asyncio.create_task(storage.store(source, storage_key))
+
+    try:
+        assert await asyncio.to_thread(write_started.wait, 5)
+        deleter = asyncio.create_task(storage.delete(storage_key))
+        await asyncio.sleep(0.05)
+        assert not deleter.done()
+    finally:
+        release_write.set()
+
+    await writer
+    await deleter
+
+    assert not await storage.exists(storage_key)
+    assert not (tmp_path / "storage" / f".upload-{storage_key}.tmp").exists()
+
+
+@pytest.mark.asyncio
+async def test_cancellation_does_not_release_storage_gate_before_thread_finishes(
+    storage,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"complete contents")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    write_started = threading.Event()
+    release_write = threading.Event()
+    original_store = storage._store_sync
+
+    def blocked_store(source_path: Path, key: str) -> None:
+        write_started.set()
+        if not release_write.wait(5):
+            raise TimeoutError("Test did not release the storage write.")
+        original_store(source_path, key)
+
+    monkeypatch.setattr(storage, "_store_sync", blocked_store)
+    writer = asyncio.create_task(storage.store(source, storage_key))
+
+    try:
+        assert await asyncio.to_thread(write_started.wait, 5)
+        writer.cancel()
+        await asyncio.sleep(0.05)
+        assert not writer.done()
+        deleter = asyncio.create_task(storage.delete(storage_key))
+        await asyncio.sleep(0.05)
+        assert not deleter.done()
+    finally:
+        release_write.set()
+
+    with pytest.raises(asyncio.CancelledError):
+        await writer
+    await deleter
+
+    assert not await storage.exists(storage_key)
+
+
+@pytest.mark.asyncio
+async def test_copy_holds_source_gate_until_copy_task_finishes(
+    storage,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    source = tmp_path / "source.txt"
+    source.write_bytes(b"copy contents")
+    destination = tmp_path / "destination.txt"
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    await storage.store(source, storage_key)
+
+    copy_started = threading.Event()
+    release_copy = threading.Event()
+    original_copy = storage._copy_to_sync
+
+    def blocked_copy(key: str, destination_path: Path) -> None:
+        copy_started.set()
+        if not release_copy.wait(5):
+            raise TimeoutError("Test did not release the storage copy.")
+        original_copy(key, destination_path)
+
+    monkeypatch.setattr(storage, "_copy_to_sync", blocked_copy)
+    copier = asyncio.create_task(storage.copy_to(storage_key, destination))
+
+    try:
+        assert await asyncio.to_thread(copy_started.wait, 5)
+        deleter = asyncio.create_task(storage.delete(storage_key))
+        await asyncio.sleep(0.05)
+        assert not deleter.done()
+    finally:
+        release_copy.set()
+
+    await copier
+    await deleter
+
+    assert destination.read_bytes() == b"copy contents"
+    assert not await storage.exists(storage_key)
+    assert not list(tmp_path.glob(".forgestruct-copy-*.tmp"))
+
+
+@pytest.mark.asyncio
+async def test_staged_transfer_serializes_both_staging_and_storage_deletion(
+    storage,
+    tmp_path,
+    monkeypatch,
+) -> None:
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staging_key = "12345678-1234-5678-1234-567812345678"
+    storage_key = "87654321-4321-8765-4321-876543218765"
+
+    async def chunks():
+        yield b"coordinated transfer"
+
+    await staging.stage(chunks(), staging_key, 1024)
+    write_started = threading.Event()
+    release_write = threading.Event()
+    original_store = storage._store_sync
+
+    def blocked_store(source_path: Path, key: str) -> None:
+        write_started.set()
+        if not release_write.wait(5):
+            raise TimeoutError("Test did not release the staged transfer.")
+        original_store(source_path, key)
+
+    monkeypatch.setattr(storage, "_store_sync", blocked_store)
+    transfer = asyncio.create_task(storage.store_from_staging(staging, staging_key, storage_key))
+
+    try:
+        assert await asyncio.to_thread(write_started.wait, 5)
+        remove_ready = asyncio.create_task(staging.delete_ready(staging_key))
+        remove_storage = asyncio.create_task(storage.delete(storage_key))
+        await asyncio.sleep(0.05)
+        assert not remove_ready.done()
+        assert not remove_storage.done()
+    finally:
+        release_write.set()
+
+    await transfer
+    await asyncio.gather(remove_ready, remove_storage)
+    assert not (staging._ready / staging_key).exists()
+    assert not await storage.exists(storage_key)
 
 
 @pytest.mark.asyncio

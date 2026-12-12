@@ -6,15 +6,25 @@ import pytest
 import pytest_asyncio
 from backend.app.core.config import get_settings
 from backend.app.db.session import dispose_database_engine
-from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
+from backend.app.models.enums import (
+    FileAssetStatus,
+    FileRegistrationStatus,
+    StorageWriteIntentObjectKind,
+)
 from backend.app.models.file_asset import FileAsset  # noqa: F401
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch  # noqa: F401
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
+)
+from backend.app.services.storage_write_intents import (
+    mark_registration_staging_published,
+    mark_registration_staging_writing,
+    reserve_registration_staging_intents,
 )
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
@@ -66,12 +76,55 @@ async def create_pending_operation(
     )
     session.add(operation)
     await session.flush()
+    staging_intents = (
+        await session.scalars(
+            select(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.backend == "local",
+                StorageWriteIntent.object_key == staging_key,
+                StorageWriteIntent.object_kind.in_(
+                    (
+                        StorageWriteIntentObjectKind.STAGING_INCOMING,
+                        StorageWriteIntentObjectKind.STAGING_READY,
+                    )
+                ),
+            )
+            .with_for_update()
+        )
+    ).all()
+    for intent in staging_intents:
+        intent.registration_operation_id = operation.id
+    session.add(
+        StorageWriteIntent(
+            backend="local",
+            object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+            object_key=storage_key,
+            registration_operation_id=operation.id,
+        )
+    )
     await session.commit()
     return operation
 
 
 async def make_chunks(content: bytes) -> AsyncGenerator[bytes, None]:
     yield content
+
+
+async def stage_with_intents(
+    session: AsyncSession,
+    staging: LocalDurableStaging,
+    staging_key: str,
+    content: bytes,
+):
+    await reserve_registration_staging_intents(session, staging_key)
+    await mark_registration_staging_writing(session, staging_key)
+    staged = await staging.stage(
+        make_chunks(content),
+        staging_key=staging_key,
+        max_size_bytes=1024,
+    )
+    await mark_registration_staging_published(session, staging_key)
+    return staged
 
 
 def create_worker_session_factory(
@@ -118,11 +171,7 @@ async def test_worker_registers_staged_file_and_completes_operation(
     project = await create_project(db_session)
     worker, staging, storage = create_worker(db_session, tmp_path)
 
-    staged = await staging.stage(
-        make_chunks(content),
-        staging_key=staging_key,
-        max_size_bytes=1024,
-    )
+    staged = await stage_with_intents(db_session, staging, staging_key, content)
 
     operation = await create_pending_operation(
         db_session,
@@ -176,11 +225,7 @@ async def test_worker_reuses_existing_matching_permanent_object(
     project = await create_project(db_session)
     worker, staging, storage = create_worker(db_session, tmp_path)
 
-    staged = await staging.stage(
-        make_chunks(content),
-        staging_key=staging_key,
-        max_size_bytes=1024,
-    )
+    staged = await stage_with_intents(db_session, staging, staging_key, content)
 
     operation = await create_pending_operation(
         db_session,
@@ -191,7 +236,7 @@ async def test_worker_reuses_existing_matching_permanent_object(
     )
 
     # Simulate publication succeeding before a worker interruption.
-    await storage.store(staged.path, storage_key)
+    await storage.store(staging._ready / staged.staging_key, storage_key)
 
     result = await worker.run_once()
 
@@ -226,11 +271,7 @@ async def test_worker_marks_missing_staging_object_as_needs_attention(
     project = await create_project(db_session)
     worker, staging, storage = create_worker(db_session, tmp_path)
 
-    staged = await staging.stage(
-        make_chunks(content),
-        staging_key=staging_key,
-        max_size_bytes=1024,
-    )
+    staged = await stage_with_intents(db_session, staging, staging_key, content)
 
     operation = await create_pending_operation(
         db_session,

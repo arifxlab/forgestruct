@@ -4,18 +4,26 @@ import stat
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.logging import get_logger
+from backend.app.filesystem_gates import (
+    FileSystemGate,
+    hold_filesystem_gate,
+    run_blocking_to_completion,
+)
 from backend.app.models.enums import (
     FileAssetStatus,
     IngestionStatus,
     ProjectStatus,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.file_staging import StagedFile
 from backend.app.storage.protocols import StorageBackend
 
@@ -78,23 +86,17 @@ def _verify_staged_file_sync(staged_file: StagedFile) -> None:
 async def _verify_staged_file(staged_file: StagedFile) -> None:
     """Verify a staged file without blocking the event loop."""
 
-    verification_task = asyncio.create_task(
-        asyncio.to_thread(_verify_staged_file_sync, staged_file)
-    )
-    cancellation_requested = False
-
-    while not verification_task.done():
-        try:
-            await asyncio.shield(verification_task)
-        except asyncio.CancelledError:
-            cancellation_requested = True
-        except BaseException:
-            break
-
-    verification_task.result()
-
-    if cancellation_requested:
-        raise asyncio.CancelledError
+    source_path = staged_file.path.expanduser().resolve()
+    if source_path.name.startswith("forgestruct-") and source_path.suffix == ".stage":
+        gate = FileSystemGate(
+            source_path.parent,
+            "local-upload-temporary-source",
+            str(source_path),
+        )
+        async with hold_filesystem_gate(gate):
+            await run_blocking_to_completion(_verify_staged_file_sync, staged_file)
+    else:
+        await run_blocking_to_completion(_verify_staged_file_sync, staged_file)
 
 
 def _validate_metadata(
@@ -130,37 +132,11 @@ def _validate_metadata(
     return filename, extension, media_type, backend
 
 
-async def _store_without_abandoning(
-    storage: StorageBackend,
-    source: Path,
-    storage_key: str,
-) -> bool:
-    """Wait for storage completion even if the caller is cancelled.
-
-    Returns whether cancellation was requested while storage was running.
-    Propagates storage failures after the operation has finished.
-    """
-
-    store_task = asyncio.create_task(storage.store(source, storage_key))
-    cancellation_requested = False
-
-    while not store_task.done():
-        try:
-            await asyncio.shield(store_task)
-        except asyncio.CancelledError:
-            cancellation_requested = True
-        except BaseException:
-            break
-
-    store_task.result()
-    return cancellation_requested
-
-
 async def _compensate_storage_write(
     storage: StorageBackend,
     storage_key: str,
     project_id: UUID,
-) -> None:
+) -> bool:
     """Attempt storage cleanup without abandoning it on task cancellation."""
 
     cleanup_task = asyncio.create_task(storage.delete(storage_key))
@@ -175,6 +151,7 @@ async def _compensate_storage_write(
 
     try:
         cleanup_task.result()
+        return True
     except BaseException:
         logger.exception(
             "Failed to compensate for file registration failure",
@@ -185,6 +162,40 @@ async def _compensate_storage_write(
                 "project_id": str(project_id),
             },
         )
+        return False
+
+
+async def _update_unassociated_storage_intent(
+    session: AsyncSession,
+    *,
+    storage_backend: str,
+    storage_key: str,
+    state: StorageWriteIntentState,
+) -> None:
+    async with session.begin():
+        intent = await session.scalar(
+            select(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.backend == storage_backend,
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                StorageWriteIntent.object_key == storage_key,
+            )
+            .with_for_update()
+        )
+        if intent is None:
+            raise RuntimeError("Registration storage intent disappeared.")
+        if intent.state in (
+            StorageWriteIntentState.PURGE_PENDING,
+            StorageWriteIntentState.PURGED,
+        ):
+            raise RuntimeError("Registration storage intent is already closed.")
+        intent.state = state
+        if state == StorageWriteIntentState.WRITING:
+            intent.write_started_at = func.clock_timestamp()
+        elif state == StorageWriteIntentState.PUBLISHED:
+            intent.published_at = func.clock_timestamp()
+        elif state == StorageWriteIntentState.PURGED:
+            intent.purged_at = func.clock_timestamp()
 
 
 async def register_staged_file(
@@ -221,9 +232,71 @@ async def register_staged_file(
     await _verify_staged_file(staged_file)
 
     storage_key = str(uuid4())
-    object_stored = False
+    async with session.begin():
+        project = await session.scalar(
+            select(Project).where(Project.id == project_id).with_for_update()
+        )
+        if project is None:
+            raise ProjectNotFoundError("The requested project does not exist.")
+        if project.status != ProjectStatus.ACTIVE:
+            raise ProjectArchivedError("Files cannot be registered in an archived project.")
+        if ingestion_batch_id is not None:
+            batch = await session.scalar(
+                select(IngestionBatch)
+                .where(
+                    IngestionBatch.id == ingestion_batch_id,
+                    IngestionBatch.project_id == project_id,
+                )
+                .with_for_update()
+            )
+            if batch is None:
+                raise IngestionBatchNotFoundError(
+                    "The ingestion batch does not belong to the requested project."
+                )
+            if batch.status not in (IngestionStatus.PENDING, IngestionStatus.PROCESSING):
+                raise IngestionBatchNotWritableError(
+                    "The ingestion batch cannot accept additional files."
+                )
+        session.add(
+            StorageWriteIntent(
+                backend=backend,
+                object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                object_key=storage_key,
+                is_orphan_cleanup=True,
+            )
+        )
 
     try:
+
+        async def begin_intent_write() -> None:
+            await _update_unassociated_storage_intent(
+                session,
+                storage_backend=backend,
+                storage_key=storage_key,
+                state=StorageWriteIntentState.WRITING,
+            )
+
+        async def mark_intent_published() -> None:
+            await _update_unassociated_storage_intent(
+                session,
+                storage_backend=backend,
+                storage_key=storage_key,
+                state=StorageWriteIntentState.PUBLISHED,
+            )
+
+        stored = await storage.store_with_intent(
+            staged_file.path,
+            storage_key,
+            before_write=begin_intent_write,
+            after_write=mark_intent_published,
+        )
+        if (
+            stored.storage_key != storage_key
+            or stored.size_bytes != staged_file.size_bytes
+            or stored.sha256 != staged_file.sha256
+        ):
+            raise InvalidFileMetadataError("Published storage metadata does not match the source.")
+
         async with session.begin():
             project = await session.scalar(
                 select(Project).where(Project.id == project_id).with_for_update()
@@ -258,15 +331,18 @@ async def register_staged_file(
                         "The ingestion batch cannot accept additional files."
                     )
 
-            cancellation_requested = await _store_without_abandoning(
-                storage,
-                staged_file.path,
-                storage_key,
+            intent = await session.scalar(
+                select(StorageWriteIntent)
+                .where(
+                    StorageWriteIntent.backend == backend,
+                    StorageWriteIntent.object_kind
+                    == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    StorageWriteIntent.object_key == storage_key,
+                )
+                .with_for_update()
             )
-            object_stored = True
-
-            if cancellation_requested:
-                raise asyncio.CancelledError
+            if intent is None or intent.state != StorageWriteIntentState.PUBLISHED:
+                raise RuntimeError("Registration storage intent was not published.")
 
             asset = FileAsset(
                 project_id=project_id,
@@ -283,15 +359,49 @@ async def register_staged_file(
 
             session.add(asset)
             await session.flush()
+            intent.file_asset_id = asset.id
+            intent.is_orphan_cleanup = False
 
         return asset
 
     except BaseException:
-        if object_stored:
-            await _compensate_storage_write(
-                storage,
-                storage_key,
-                project_id,
-            )
+        cleanup_succeeded = await _compensate_storage_write(
+            storage,
+            storage_key,
+            project_id,
+        )
+        if cleanup_succeeded:
+            try:
+                await _update_unassociated_storage_intent(
+                    session,
+                    storage_backend=backend,
+                    storage_key=storage_key,
+                    state=StorageWriteIntentState.PURGED,
+                )
+            except Exception:
+                logger.exception(
+                    "Unable to close compensated registration storage intent",
+                    extra={"event": "registration_storage_intent_cleanup_failed"},
+                )
+        else:
+            try:
+                async with session.begin():
+                    intent = await session.scalar(
+                        select(StorageWriteIntent)
+                        .where(
+                            StorageWriteIntent.backend == backend,
+                            StorageWriteIntent.object_kind
+                            == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                            StorageWriteIntent.object_key == storage_key,
+                        )
+                        .with_for_update()
+                    )
+                    if intent is not None:
+                        intent.is_orphan_cleanup = True
+            except Exception:
+                logger.exception(
+                    "Unable to retain failed registration storage cleanup intent",
+                    extra={"event": "registration_storage_intent_cleanup_failed"},
+                )
 
         raise

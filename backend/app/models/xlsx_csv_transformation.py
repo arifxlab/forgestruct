@@ -13,6 +13,7 @@ if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
     from backend.app.models.processing_operation import ProcessingOperation
     from backend.app.models.project import Project
+    from backend.app.models.storage_write_intent import StorageWriteIntent
     from backend.app.models.xlsx_extraction import XlsxExtractionWorksheet
 
 
@@ -23,7 +24,7 @@ class XlsxCsvTransformation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint(
-            "length(trim(idempotency_key)) > 0",
+            "idempotency_key IS NULL OR length(trim(idempotency_key)) > 0",
             name="idempotency_key_not_blank",
         ),
         CheckConstraint(
@@ -54,16 +55,16 @@ class XlsxCsvTransformation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         index=True,
     )
-    worksheet_id: Mapped[UUID] = mapped_column(
+    worksheet_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("xlsx_extraction_worksheets.id", ondelete="RESTRICT"),
-        nullable=False,
+        nullable=True,
         index=True,
     )
     processing_operation_id: Mapped[UUID] = mapped_column(
         ForeignKey("processing_operations.id", ondelete="RESTRICT"),
         nullable=False,
     )
-    idempotency_key: Mapped[str] = mapped_column(String(128), nullable=False)
+    idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
     output_file_asset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("file_assets.id", ondelete="RESTRICT"),
         nullable=True,
@@ -74,9 +75,13 @@ class XlsxCsvTransformation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         foreign_keys=[source_file_asset_id],
     )
     project: Mapped[Project] = relationship("Project")
-    worksheet: Mapped[XlsxExtractionWorksheet] = relationship("XlsxExtractionWorksheet")
+    worksheet: Mapped[XlsxExtractionWorksheet | None] = relationship("XlsxExtractionWorksheet")
     processing_operation: Mapped[ProcessingOperation] = relationship("ProcessingOperation")
     output_file_asset: Mapped[FileAsset | None] = relationship(
         "FileAsset",
         foreign_keys=[output_file_asset_id],
+    )
+    storage_write_intents: Mapped[list[StorageWriteIntent]] = relationship(
+        "StorageWriteIntent",
+        back_populates="transformation",
     )

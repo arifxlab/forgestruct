@@ -1,0 +1,540 @@
+from dataclasses import dataclass
+from uuid import UUID
+
+from sqlalchemy import delete, func, or_, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from backend.app.core.config import Settings
+from backend.app.models.csv_extraction import CsvExtraction
+from backend.app.models.docx_extraction import DocxExtraction
+from backend.app.models.enums import (
+    FileAssetStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
+)
+from backend.app.models.file_asset import FileAsset
+from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.pdf_extraction import PdfExtraction
+from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.models.xlsx_extraction import XlsxExtraction
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.staging.factory import create_staging_backend
+from backend.app.storage.factory import create_storage_backend_for
+
+
+class FilePurgeError(RuntimeError):
+    """Base exception for durable file purge failures."""
+
+
+class FilePurgeLeaseLostError(FilePurgeError):
+    """Raised when a purge attempt no longer owns its processing lease."""
+
+
+class UnsupportedFilePurgeObjectError(FilePurgeError):
+    """Raised when an intent names an object kind without a local cleanup path."""
+
+
+@dataclass(frozen=True, slots=True)
+class _IntentSnapshot:
+    id: UUID
+    backend: str
+    object_kind: StorageWriteIntentObjectKind
+    object_key: str
+    state: StorageWriteIntentState
+
+
+_INTENT_KIND_ORDER = {
+    StorageWriteIntentObjectKind.PERSISTENT_STORAGE: 0,
+    StorageWriteIntentObjectKind.STORAGE_TEMPORARY: 1,
+    StorageWriteIntentObjectKind.STAGING_INCOMING: 2,
+    StorageWriteIntentObjectKind.STAGING_READY: 3,
+    StorageWriteIntentObjectKind.STAGING_TEMPORARY: 4,
+}
+
+
+def _intent_order(intent: _IntentSnapshot) -> tuple[str, int, str, str]:
+    return (
+        intent.backend,
+        _INTENT_KIND_ORDER[intent.object_kind],
+        intent.object_key,
+        str(intent.id),
+    )
+
+
+async def _purge_targets(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> tuple[set[UUID], set[UUID], set[UUID], set[UUID]]:
+    target_ids = set(
+        (
+            await session.scalars(
+                select(FileAsset.id)
+                .where(
+                    FileAsset.deletion_operation_id == claim.operation_id,
+                    FileAsset.status == FileAssetStatus.DELETED,
+                )
+                .order_by(FileAsset.id)
+            )
+        ).all()
+    )
+    if claim.file_asset_id not in target_ids:
+        raise FilePurgeLeaseLostError("The purge root is no longer assigned to this operation.")
+    transformations = list(
+        (
+            await session.scalars(
+                select(XlsxCsvTransformation).where(
+                    (XlsxCsvTransformation.source_file_asset_id.in_(target_ids))
+                    | (XlsxCsvTransformation.output_file_asset_id.in_(target_ids))
+                )
+            )
+        ).all()
+    )
+    transformation_ids = {item.id for item in transformations}
+    output_ids = {
+        item.output_file_asset_id
+        for item in transformations
+        if item.output_file_asset_id is not None
+    }
+    output_rows = (
+        await session.execute(
+            select(FileAsset.id, FileAsset.status, FileAsset.deletion_operation_id).where(
+                FileAsset.id.in_(output_ids)
+            )
+        )
+    ).all()
+    output_owners = {
+        asset_id: (status, operation_id) for asset_id, status, operation_id in output_rows
+    }
+    purge_transformation_ids: set[UUID] = set()
+    for transformation in transformations:
+        output_id = transformation.output_file_asset_id
+        if output_id is None or output_id in target_ids:
+            purge_transformation_ids.add(transformation.id)
+            continue
+        output_state = output_owners.get(output_id)
+        if output_state is None:
+            raise FilePurgeError("A linked generated output disappeared during purge.")
+        output_status, output_operation_id = output_state
+        if output_status != FileAssetStatus.DELETED:
+            raise FilePurgeError("A linked generated output was not tombstoned with its source.")
+        if output_operation_id == claim.operation_id:
+            purge_transformation_ids.add(transformation.id)
+
+    related = list(
+        (
+            await session.scalars(
+                select(StorageWriteIntent).where(
+                    or_(
+                        StorageWriteIntent.file_asset_id.in_(target_ids),
+                        StorageWriteIntent.transformation_id.in_(purge_transformation_ids),
+                    )
+                )
+            )
+        ).all()
+    )
+    registration_ids = {
+        intent.registration_operation_id
+        for intent in related
+        if intent.registration_operation_id is not None
+    }
+    if registration_ids:
+        registration_intents = (
+            await session.scalars(
+                select(StorageWriteIntent).where(
+                    StorageWriteIntent.registration_operation_id.in_(registration_ids)
+                )
+            )
+        ).all()
+        related.extend(registration_intents)
+
+    persistent_keys = {
+        intent.object_key
+        for intent in related
+        if intent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+    }
+    if persistent_keys:
+        temporary_intents = (
+            await session.scalars(
+                select(StorageWriteIntent).where(
+                    StorageWriteIntent.backend == "local",
+                    StorageWriteIntent.object_kind
+                    == StorageWriteIntentObjectKind.STORAGE_TEMPORARY,
+                    StorageWriteIntent.object_key.in_(
+                        [f".upload-{key}.tmp" for key in persistent_keys]
+                    ),
+                )
+            )
+        ).all()
+        related.extend(temporary_intents)
+
+    unique_intents = {intent.id: intent for intent in related}
+    return target_ids, transformation_ids, purge_transformation_ids, set(unique_intents)
+
+
+async def _current_purge_claim(session: AsyncSession, claim: ProcessingClaim) -> bool:
+    operation_id = await session.scalar(
+        select(ProcessingOperation.id).where(
+            ProcessingOperation.id == claim.operation_id,
+            ProcessingOperation.file_asset_id == claim.file_asset_id,
+            ProcessingOperation.operation_type == ProcessingOperationType.FILE_PURGE,
+            ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+            ProcessingOperation.lease_generation == claim.lease_generation,
+            ProcessingOperation.lease_owner == claim.lease_owner,
+            ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+        )
+    )
+    root_is_tombstoned = await session.scalar(
+        select(FileAsset.id).where(
+            FileAsset.id == claim.file_asset_id,
+            FileAsset.status == FileAssetStatus.DELETED,
+            FileAsset.deletion_operation_id == claim.operation_id,
+        )
+    )
+    return operation_id is not None and root_is_tombstoned is not None
+
+
+async def _set_intent_purge_pending(
+    session_factory: async_sessionmaker[AsyncSession],
+    claim: ProcessingClaim,
+    intent_id: UUID,
+) -> bool:
+    async with session_factory() as session, session.begin():
+        intent = await session.scalar(
+            select(StorageWriteIntent).where(StorageWriteIntent.id == intent_id).with_for_update()
+        )
+        if intent is None:
+            raise FilePurgeError("A required storage intent disappeared during purge.")
+        if not await _current_purge_claim(session, claim):
+            raise FilePurgeLeaseLostError("The purge lease is no longer current.")
+        if intent.state == StorageWriteIntentState.PURGED:
+            return False
+        intent.state = StorageWriteIntentState.PURGE_PENDING
+        if intent.purge_started_at is None:
+            intent.purge_started_at = func.clock_timestamp()
+        return True
+
+
+async def _mark_intent_purged(
+    session_factory: async_sessionmaker[AsyncSession],
+    claim: ProcessingClaim,
+    intent_id: UUID,
+) -> None:
+    async with session_factory() as session, session.begin():
+        intent = await session.scalar(
+            select(StorageWriteIntent).where(StorageWriteIntent.id == intent_id).with_for_update()
+        )
+        if intent is None:
+            raise FilePurgeError("A required storage intent disappeared during purge.")
+        if not await _current_purge_claim(session, claim):
+            raise FilePurgeLeaseLostError("The purge lease is no longer current.")
+        if intent.state != StorageWriteIntentState.PURGE_PENDING:
+            if intent.state == StorageWriteIntentState.PURGED:
+                return
+            raise FilePurgeError("Storage intent was not closed before physical deletion.")
+        intent.state = StorageWriteIntentState.PURGED
+        intent.purged_at = func.clock_timestamp()
+
+
+async def _delete_intent_object(
+    intent: _IntentSnapshot,
+    claim: ProcessingClaim,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    if intent.state == StorageWriteIntentState.PURGED:
+        return
+
+    async def before_delete() -> bool:
+        return await _set_intent_purge_pending(session_factory, claim, intent.id)
+
+    async def after_delete() -> None:
+        await _mark_intent_purged(session_factory, claim, intent.id)
+
+    if intent.object_kind in {
+        StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        StorageWriteIntentObjectKind.STORAGE_TEMPORARY,
+    }:
+        storage = create_storage_backend_for(intent.backend, settings)
+        if intent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE:
+            await storage.delete_with_intent(
+                intent.object_key,
+                before_delete=before_delete,
+                after_delete=after_delete,
+            )
+        else:
+            await storage.delete_temporary_with_intent(
+                intent.object_key,
+                before_delete=before_delete,
+                after_delete=after_delete,
+            )
+        return
+
+    if intent.backend != "local":
+        raise UnsupportedFilePurgeObjectError(
+            "Only local staging objects are supported by the purge worker."
+        )
+    staging = create_staging_backend(settings)
+    if intent.object_kind == StorageWriteIntentObjectKind.STAGING_READY:
+        await staging.delete_ready_with_intent(
+            intent.object_key,
+            before_delete,
+            after_delete,
+        )
+    elif intent.object_kind == StorageWriteIntentObjectKind.STAGING_INCOMING:
+        await staging.delete_incoming_with_intent(
+            intent.object_key,
+            before_delete,
+            after_delete,
+        )
+    else:
+        raise UnsupportedFilePurgeObjectError(
+            "The staging temporary object kind has no configured cleanup implementation."
+        )
+
+
+async def _finalize_purge(
+    claim: ProcessingClaim,
+    session_factory: async_sessionmaker[AsyncSession],
+    target_ids: set[UUID],
+    transformation_ids: set[UUID],
+    purge_transformation_ids: set[UUID],
+    intent_ids: set[UUID],
+) -> None:
+    async with session_factory() as session, session.begin():
+        assets = list(
+            (
+                await session.scalars(
+                    select(FileAsset)
+                    .where(FileAsset.id.in_(target_ids))
+                    .order_by(FileAsset.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        if {asset.id for asset in assets} != target_ids or any(
+            asset.status != FileAssetStatus.DELETED
+            or asset.deletion_operation_id != claim.operation_id
+            for asset in assets
+        ):
+            raise FilePurgeLeaseLostError("A tombstone changed before purge finalization.")
+
+        operations = list(
+            (
+                await session.scalars(
+                    select(ProcessingOperation)
+                    .where(ProcessingOperation.file_asset_id.in_(target_ids))
+                    .order_by(ProcessingOperation.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        operation = next(
+            (item for item in operations if item.id == claim.operation_id),
+            None,
+        )
+        if operation is None or not await _current_purge_claim(session, claim):
+            raise FilePurgeLeaseLostError("The purge lease is no longer current.")
+
+        transformations = list(
+            (
+                await session.scalars(
+                    select(XlsxCsvTransformation)
+                    .where(XlsxCsvTransformation.id.in_(transformation_ids))
+                    .order_by(XlsxCsvTransformation.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        linked_operation_ids = {item.processing_operation_id for item in transformations}
+
+        pending_linked_output = await session.scalar(
+            select(FileAsset.id)
+            .join(
+                XlsxCsvTransformation,
+                XlsxCsvTransformation.output_file_asset_id == FileAsset.id,
+            )
+            .where(
+                XlsxCsvTransformation.source_file_asset_id.in_(target_ids),
+                FileAsset.id.not_in(target_ids),
+                FileAsset.status == FileAssetStatus.DELETED,
+                FileAsset.deletion_operation_id != claim.operation_id,
+                select(ProcessingOperation.id)
+                .where(
+                    ProcessingOperation.id == FileAsset.deletion_operation_id,
+                    ProcessingOperation.status != ProcessingOperationStatus.COMPLETED,
+                )
+                .exists(),
+            )
+        )
+        if pending_linked_output is not None:
+            raise FilePurgeError("A linked output's purge operation is not complete yet.")
+
+        related_intent_ids = set(
+            (
+                await session.scalars(
+                    select(StorageWriteIntent.id).where(
+                        or_(
+                            StorageWriteIntent.file_asset_id.in_(target_ids),
+                            StorageWriteIntent.transformation_id.in_(purge_transformation_ids),
+                        )
+                    )
+                )
+            ).all()
+        )
+        registration_ids = set(
+            (
+                await session.scalars(
+                    select(StorageWriteIntent.registration_operation_id).where(
+                        StorageWriteIntent.id.in_(related_intent_ids),
+                        StorageWriteIntent.registration_operation_id.is_not(None),
+                    )
+                )
+            ).all()
+        )
+        registrations = list(
+            (
+                await session.scalars(
+                    select(FileRegistrationOperation)
+                    .where(FileRegistrationOperation.id.in_(registration_ids))
+                    .order_by(FileRegistrationOperation.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+
+        related_intent_ids.update(
+            (
+                await session.scalars(
+                    select(StorageWriteIntent.id).where(
+                        StorageWriteIntent.registration_operation_id.in_(registration_ids)
+                    )
+                )
+            ).all()
+        )
+        persistent_keys = set(
+            (
+                await session.scalars(
+                    select(StorageWriteIntent.object_key).where(
+                        StorageWriteIntent.id.in_(related_intent_ids),
+                        StorageWriteIntent.object_kind
+                        == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    )
+                )
+            ).all()
+        )
+        if persistent_keys:
+            related_intent_ids.update(
+                (
+                    await session.scalars(
+                        select(StorageWriteIntent.id).where(
+                            StorageWriteIntent.backend == "local",
+                            StorageWriteIntent.object_kind
+                            == StorageWriteIntentObjectKind.STORAGE_TEMPORARY,
+                            StorageWriteIntent.object_key.in_(
+                                [f".upload-{key}.tmp" for key in persistent_keys]
+                            ),
+                        )
+                    )
+                ).all()
+            )
+        intent_ids.update(related_intent_ids)
+
+        locked_intents = list(
+            (
+                await session.scalars(
+                    select(StorageWriteIntent)
+                    .where(StorageWriteIntent.id.in_(intent_ids))
+                    .order_by(StorageWriteIntent.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        if {intent.id for intent in locked_intents} != intent_ids or any(
+            intent.state != StorageWriteIntentState.PURGED for intent in locked_intents
+        ):
+            raise FilePurgeError("Not every physical-object intent is conclusively purged.")
+
+        for transformation in transformations:
+            transformation.worksheet_id = None
+            transformation.idempotency_key = None
+        await session.flush()
+
+        for extraction_model in (PdfExtraction, DocxExtraction, XlsxExtraction, CsvExtraction):
+            await session.execute(
+                delete(extraction_model).where(extraction_model.file_asset_id.in_(target_ids))
+            )
+
+        await session.execute(
+            delete(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))
+        )
+        if registrations:
+            await session.execute(
+                delete(FileRegistrationOperation).where(
+                    FileRegistrationOperation.id.in_(registration_ids)
+                )
+            )
+        await session.execute(
+            delete(ProcessingOperation).where(
+                ProcessingOperation.file_asset_id.in_(target_ids),
+                ProcessingOperation.id != claim.operation_id,
+                ProcessingOperation.id.not_in(linked_operation_ids),
+            )
+        )
+
+        operation.status = ProcessingOperationStatus.COMPLETED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = None
+        operation.last_error = None
+        operation.last_attempt_finished_at = func.clock_timestamp()
+
+
+async def purge_file_asset(
+    claim: ProcessingClaim,
+    session_factory: async_sessionmaker[AsyncSession],
+    settings: Settings,
+) -> None:
+    """Purge all physical objects and derived records for one tombstone operation."""
+
+    if claim.operation_type != ProcessingOperationType.FILE_PURGE.value:
+        raise ValueError("File purge requires a FILE_PURGE processing claim.")
+
+    async with session_factory() as session:
+        (
+            target_ids,
+            transformation_ids,
+            _purge_transformation_ids,
+            intent_ids,
+        ) = await _purge_targets(session, claim)
+        intent_rows = (
+            await session.scalars(
+                select(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))
+            )
+        ).all()
+        intents = [
+            _IntentSnapshot(
+                id=intent.id,
+                backend=intent.backend,
+                object_kind=intent.object_kind,
+                object_key=intent.object_key,
+                state=intent.state,
+            )
+            for intent in intent_rows
+        ]
+
+    for intent in sorted(intents, key=_intent_order):
+        await _delete_intent_object(intent, claim, session_factory, settings)
+
+    await _finalize_purge(
+        claim,
+        session_factory,
+        target_ids,
+        transformation_ids,
+        _purge_transformation_ids,
+        intent_ids,
+    )

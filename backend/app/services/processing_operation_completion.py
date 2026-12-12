@@ -94,6 +94,11 @@ async def complete_processing_operation(
         raise ValueError("The processing completion service does not support this operation type.")
 
     async with session.begin():
+        asset = await session.scalar(
+            select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
+        )
+        _validate_asset(asset, claim.file_asset_id)
+
         statement = (
             update(ProcessingOperation)
             .where(
@@ -122,11 +127,6 @@ async def complete_processing_operation(
             raise ProcessingCompletionLeaseLostError(
                 "Processing lease is expired or no longer owned by this worker."
             )
-
-        asset = await session.scalar(
-            select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
-        )
-        _validate_asset(asset, claim.file_asset_id)
 
         if operation_type == ProcessingOperationType.PDF_EXTRACTION:
             existing_extraction_id = await session.scalar(

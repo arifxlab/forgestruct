@@ -7,6 +7,9 @@ from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
+from uuid import uuid4
+
+from backend.app.filesystem_gates import FileSystemGate, hold_filesystem_gate
 
 
 class FileStagingError(Exception):
@@ -84,40 +87,44 @@ async def stage_upload(
     if max_size_bytes <= 0:
         raise ValueError("Maximum upload size must be greater than zero.")
 
-    descriptor, temporary_name = tempfile.mkstemp(
-        prefix="forgestruct-",
-        suffix=".stage",
+    temporary_path = Path(tempfile.gettempdir()) / f"forgestruct-{uuid4()}.stage"
+    temporary_gate = FileSystemGate(
+        temporary_path.parent,
+        "local-upload-temporary-source",
+        str(temporary_path.resolve()),
     )
-
-    temporary_path = Path(temporary_name)
     output_file: BinaryIO | None = None
+    descriptor = -1
 
     try:
-        output_file = os.fdopen(descriptor, "wb")
-        descriptor = -1
+        async with hold_filesystem_gate(temporary_gate):
+            flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+            descriptor = os.open(temporary_path, flags, 0o600)
+            output_file = os.fdopen(descriptor, "wb")
+            descriptor = -1
 
-        digest = hashlib.sha256()
-        total_bytes = 0
+            digest = hashlib.sha256()
+            total_bytes = 0
 
-        async for chunk in chunks:
-            if not isinstance(chunk, bytes):
-                raise InvalidUploadChunkError("Upload streams must contain bytes.")
+            async for chunk in chunks:
+                if not isinstance(chunk, bytes):
+                    raise InvalidUploadChunkError("Upload streams must contain bytes.")
 
-            if not chunk:
-                continue
+                if not chunk:
+                    continue
 
-            next_total = total_bytes + len(chunk)
+                next_total = total_bytes + len(chunk)
 
-            if next_total > max_size_bytes:
-                raise UploadTooLargeError("Upload exceeds the configured maximum size.")
+                if next_total > max_size_bytes:
+                    raise UploadTooLargeError("Upload exceeds the configured maximum size.")
 
-            await _run_blocking(_write_chunk, output_file, chunk)
+                await _run_blocking(_write_chunk, output_file, chunk)
 
-            digest.update(chunk)
-            total_bytes = next_total
+                digest.update(chunk)
+                total_bytes = next_total
 
-        await _run_blocking(_flush_and_close, output_file)
-        output_file = None
+            await _run_blocking(_flush_and_close, output_file)
+            output_file = None
 
         yield StagedFile(
             path=temporary_path,
@@ -126,15 +133,16 @@ async def stage_upload(
         )
 
     finally:
-        try:
-            if output_file is not None:
-                await _run_blocking(output_file.close)
-        finally:
+        async with hold_filesystem_gate(temporary_gate):
             try:
-                if descriptor >= 0:
-                    await _run_blocking(os.close, descriptor)
+                if output_file is not None:
+                    await _run_blocking(_flush_and_close, output_file)
             finally:
-                await _run_blocking(
-                    temporary_path.unlink,
-                    missing_ok=True,
-                )
+                try:
+                    if descriptor >= 0:
+                        await _run_blocking(os.close, descriptor)
+                finally:
+                    await _run_blocking(
+                        temporary_path.unlink,
+                        missing_ok=True,
+                    )

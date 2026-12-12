@@ -2,12 +2,17 @@
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
-from backend.app.models.enums import ProcessingOperationStatus
+from backend.app.models.enums import (
+    FileAssetStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+)
+from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.services.processing_claim import ProcessingClaim
 
@@ -85,11 +90,22 @@ async def claim_next_processing_operation(
                 & (ProcessingOperation.lease_expires_at <= current_time)
             ),
         )
+        asset_status_eligibility = or_(
+            and_(
+                ProcessingOperation.operation_type == ProcessingOperationType.FILE_PURGE,
+                FileAsset.status == FileAssetStatus.DELETED,
+            ),
+            and_(
+                ProcessingOperation.operation_type != ProcessingOperationType.FILE_PURGE,
+                FileAsset.status != FileAssetStatus.DELETED,
+            ),
+        )
 
         while True:
             statement = (
                 select(ProcessingOperation)
-                .where(eligibility)
+                .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+                .where(eligibility, asset_status_eligibility)
                 .order_by(
                     ProcessingOperation.created_at,
                     ProcessingOperation.id,

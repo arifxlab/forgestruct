@@ -26,6 +26,11 @@ from backend.app.services.docx_extraction import (
     InvalidDocxError,
     UnsupportedDocxError,
 )
+from backend.app.services.file_purge import (
+    FilePurgeLeaseLostError,
+    UnsupportedFilePurgeObjectError,
+    purge_file_asset,
+)
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
     FileAssetNotFoundError,
@@ -94,6 +99,24 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.FILE_PURGE:
+        if isinstance(error, UnsupportedFilePurgeObjectError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "FILE_PURGE_UNSUPPORTED_OBJECT",
+                "The purge operation contains an unsupported storage object.",
+            )
+        if isinstance(error, IntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "FILE_PURGE_INTEGRITY_ERROR",
+                "The purge operation could not safely finalize retained data.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "FILE_PURGE_FAILED",
+            "File purge processing failed and will be retried.",
+        )
     if operation_type == ProcessingOperationType.CSV_EXTRACTION:
         if isinstance(error, CsvResourceLimitError):
             return (
@@ -347,6 +370,9 @@ class ProcessingOperationExecutor:
     async def process_claim(self, claim: ProcessingClaim) -> ProcessingExecutionResult:
         """Extract and persist one claimed operation using fenced services."""
 
+        if claim.operation_type == ProcessingOperationType.FILE_PURGE.value:
+            return await self._process_file_purge_claim(claim)
+
         if claim.operation_type not in {
             ProcessingOperationType.PDF_EXTRACTION.value,
             ProcessingOperationType.DOCX_EXTRACTION.value,
@@ -413,6 +439,49 @@ class ProcessingOperationExecutor:
 
             with suppress(asyncio.CancelledError, Exception):
                 await extraction_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _process_file_purge_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        lease_lost = asyncio.Event()
+        purge_task = asyncio.create_task(
+            purge_file_asset(claim, self._session_factory, self._settings)
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (purge_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                purge_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await purge_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                await purge_task
+            except FilePurgeLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (purge_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await purge_task
             with suppress(asyncio.CancelledError):
                 await renewal_task
 

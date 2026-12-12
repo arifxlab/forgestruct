@@ -294,6 +294,9 @@ async def get_xlsx_csv_transformation_content_endpoint(
         or output_asset.project_id != source_asset.project_id
         or output_asset.status != FileAssetStatus.AVAILABLE
         or output_asset.declared_media_type != "text/csv"
+        or output_asset.storage_backend is None
+        or output_asset.storage_key is None
+        or output_asset.original_filename is None
     ):
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,

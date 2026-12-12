@@ -12,6 +12,8 @@ from backend.app.services.file_staging import (
     UploadTooLargeError,
     stage_upload,
 )
+from backend.app.storage.local import LocalStorageBackend
+from backend.app.storage.types import StoredObjectMetadata
 
 
 async def make_chunks(*chunks: bytes) -> AsyncIterator[bytes]:
@@ -110,6 +112,60 @@ async def test_stage_upload_cleans_up_when_consumer_fails(
             raise RuntimeError("Registration failed.")
 
     assert list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_temporary_upload_cleanup_waits_for_storage_consumer(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("tempfile.tempdir", str(tmp_path))
+    storage = LocalStorageBackend(tmp_path / "storage")
+    storage_key = "12345678-1234-5678-1234-567812345678"
+    write_started = threading.Event()
+    release_write = threading.Event()
+    original_store = storage._store_sync
+    transfers: list[asyncio.Task[StoredObjectMetadata]] = []
+
+    def blocked_store(source: Path, key: str) -> None:
+        write_started.set()
+        if not release_write.wait(5):
+            raise TimeoutError("Test did not release temporary-source consumption.")
+        original_store(source, key)
+
+    monkeypatch.setattr(storage, "_store_sync", blocked_store)
+
+    async def before_write() -> None:
+        return None
+
+    async def after_write() -> None:
+        return None
+
+    async def consume_then_exit() -> Path:
+        async with stage_upload(make_chunks(b"temporary source"), 1024) as staged:
+            transfers.append(
+                asyncio.create_task(
+                    storage.store_with_intent(
+                        staged.path,
+                        storage_key,
+                        before_write=before_write,
+                        after_write=after_write,
+                    )
+                )
+            )
+            assert await asyncio.to_thread(write_started.wait, 5)
+            return staged.path
+
+    consumer = asyncio.create_task(consume_then_exit())
+    try:
+        await asyncio.sleep(0.05)
+        assert not consumer.done()
+    finally:
+        release_write.set()
+
+    staged_path = await consumer
+    await transfers[0]
+    assert not staged_path.exists()
 
 
 @pytest.mark.asyncio

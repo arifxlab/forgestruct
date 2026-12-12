@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
@@ -28,6 +29,7 @@ if TYPE_CHECKING:
     )
     from backend.app.models.pdf_extraction import PdfExtraction
     from backend.app.models.processing_operation import ProcessingOperation
+    from backend.app.models.storage_write_intent import StorageWriteIntent
     from backend.app.models.xlsx_extraction import XlsxExtraction
 
 
@@ -38,7 +40,7 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint(
-            "length(trim(original_filename)) > 0",
+            "status = 'deleted' OR length(trim(original_filename)) > 0",
             name="original_filename_not_blank",
         ),
         CheckConstraint(
@@ -46,12 +48,24 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="size_bytes_non_negative",
         ),
         CheckConstraint(
-            "length(sha256) = 64",
+            "status = 'deleted' OR length(sha256) = 64",
             name="sha256_length_valid",
         ),
         CheckConstraint(
-            "length(trim(storage_key)) > 0",
+            "status = 'deleted' OR length(trim(storage_key)) > 0",
             name="storage_key_not_blank",
+        ),
+        CheckConstraint(
+            "(status = 'deleted' AND deleted_at IS NOT NULL "
+            "AND deletion_operation_id IS NOT NULL AND original_filename IS NULL "
+            "AND original_extension IS NULL AND declared_media_type IS NULL "
+            "AND sha256 IS NULL AND storage_backend IS NULL AND storage_key IS NULL "
+            "AND size_bytes = 0 AND ingestion_batch_id IS NULL "
+            "AND registration_operation_id IS NULL) OR "
+            "(status <> 'deleted' AND deleted_at IS NULL AND deletion_operation_id IS NULL "
+            "AND original_filename IS NOT NULL AND sha256 IS NOT NULL "
+            "AND storage_backend IS NOT NULL AND storage_key IS NOT NULL)",
+            name="deleted_metadata_consistent",
         ),
         UniqueConstraint(
             "storage_backend",
@@ -90,9 +104,17 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
     )
 
-    original_filename: Mapped[str] = mapped_column(
+    deletion_operation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("processing_operations.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
+    deleted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+
+    original_filename: Mapped[str | None] = mapped_column(
         String(255),
-        nullable=False,
+        nullable=True,
     )
 
     original_extension: Mapped[str | None] = mapped_column(
@@ -110,21 +132,21 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
 
-    sha256: Mapped[str] = mapped_column(
+    sha256: Mapped[str | None] = mapped_column(
         String(64),
-        nullable=False,
+        nullable=True,
     )
 
-    storage_backend: Mapped[str] = mapped_column(
+    storage_backend: Mapped[str | None] = mapped_column(
         String(30),
-        nullable=False,
+        nullable=True,
         default="local",
         server_default="local",
     )
 
-    storage_key: Mapped[str] = mapped_column(
+    storage_key: Mapped[str | None] = mapped_column(
         String(1024),
-        nullable=False,
+        nullable=True,
     )
 
     status: Mapped[FileAssetStatus] = mapped_column(
@@ -186,6 +208,12 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     processing_operations: Mapped[list[ProcessingOperation]] = relationship(
         "ProcessingOperation",
         back_populates="file_asset",
+        foreign_keys="ProcessingOperation.file_asset_id",
         cascade="all, delete-orphan",
         passive_deletes=True,
+    )
+
+    storage_write_intents: Mapped[list[StorageWriteIntent]] = relationship(
+        "StorageWriteIntent",
+        back_populates="file_asset",
     )

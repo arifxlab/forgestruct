@@ -1,25 +1,62 @@
-import { useRef, useState } from "react";
-import { useMutation, useQuery } from "@tanstack/react-query";
+import { useEffect, useRef, useState } from "react";
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link, useNavigate, useParams } from "react-router-dom";
 
-import { catalogApi, type FileCursor } from "@/api/catalog";
-import { filesApi, type ExtractionKind } from "@/api/files";
+import { ApiError } from "@/api/client";
+import { catalogApi, type FileCursor, type ProjectFilePageResponse } from "@/api/catalog";
+import { filesApi, type ExtractionKind, type FileAsset } from "@/api/files";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
+import {
+  getStoredFilePurgeOperations,
+  rememberFilePurgeOperation,
+} from "@/features/files/file-purge-tracking";
 import { useProjectAccess } from "@/features/projects/use-project-access";
 import { ProjectSearchPanel } from "@/features/search/project-search-panel";
+
+function getDeletionErrorMessage(error: unknown): string {
+  if (!(error instanceof ApiError)) {
+    return "We couldn't confirm whether deletion was accepted. The file may already be tombstoned; retrying is safe and returns the same purge operation.";
+  }
+
+  if (error.status === 401) {
+    return "Your session has expired. Sign in again, then retry the deletion request.";
+  }
+  if (error.status === 403) {
+    return "You don't have permission to delete this file.";
+  }
+  if (error.status === 404) {
+    return "This file could not be found or is no longer available.";
+  }
+  if (error.status === 409) {
+    return `The deletion request conflicted with the current file state. ${error.message}`;
+  }
+  if (error.status === 503) {
+    return `Deletion could not be accepted because cleanup coverage is incomplete. ${error.message}`;
+  }
+  return `The deletion request failed (HTTP ${error.status}). ${error.message}`;
+}
 
 export function ProjectFilesPage() {
   const { workspaceId = "", projectId = "" } = useParams();
   const navigate = useNavigate();
+  const queryClient = useQueryClient();
   const fileInputRef = useRef<HTMLInputElement>(null);
   const [cursorStack, setCursorStack] = useState<(FileCursor | null)[]>([null]);
   const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [filePendingDeletion, setFilePendingDeletion] = useState<FileAsset | null>(null);
+  const [recentPurgeOperations, setRecentPurgeOperations] = useState(() =>
+    getStoredFilePurgeOperations(projectId),
+  );
+  const [searchPanelVersion, setSearchPanelVersion] = useState(0);
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ loaded: number; total: number | null } | null>(null);
   const cursor = cursorStack[cursorStack.length - 1] ?? null;
   const { project, canWrite, isViewer, isArchived, hasError: accessError } =
     useProjectAccess(workspaceId, projectId);
+  useEffect(() => {
+    setRecentPurgeOperations(getStoredFilePurgeOperations(projectId));
+  }, [projectId]);
   const files = useQuery({
     queryKey: ["project-files", projectId, cursor],
     queryFn: () => catalogApi.projectFiles(projectId, 100, cursor),
@@ -47,6 +84,49 @@ export function ProjectFilesPage() {
       navigate(
         `/workspaces/${workspaceId}/projects/${projectId}/files/${variables.fileAssetId}/operations/${operation.id}`,
       );
+    },
+  });
+  function invalidateFileViews(fileAssetId: string) {
+    setSearchPanelVersion((version) => version + 1);
+    for (const queryKey of [
+      ["project-files", projectId],
+      ["project-search", projectId],
+      ["file-asset", fileAssetId],
+      ["file-details", fileAssetId],
+      ["file-activity", fileAssetId],
+      ["pdf-extraction", fileAssetId],
+      ["docx-extraction", fileAssetId],
+      ["xlsx-extraction", fileAssetId],
+      ["xlsx-cells", fileAssetId],
+      ["csv-extraction", fileAssetId],
+      ["xlsx-csv-transformation", fileAssetId],
+      ["processing-operation"],
+    ]) {
+      void queryClient.invalidateQueries({ queryKey });
+    }
+  }
+  const deletion = useMutation({
+    mutationFn: (fileAssetId: string) => filesApi.delete(fileAssetId),
+    onSuccess: (accepted, fileAssetId) => {
+      const tracking = rememberFilePurgeOperation(projectId, accepted.operation_id);
+      setRecentPurgeOperations(tracking.operations);
+      setFilePendingDeletion(null);
+      setCursorStack([null]);
+      queryClient.setQueriesData<ProjectFilePageResponse>(
+        { queryKey: ["project-files", projectId] },
+        (current) => current
+          ? { ...current, items: current.items.filter((file) => file.id !== fileAssetId) }
+          : current,
+      );
+      invalidateFileViews(fileAssetId);
+      navigate(
+        `/workspaces/${workspaceId}/projects/${projectId}/file-purges/${accepted.operation_id}`,
+        { state: { trackingPersisted: tracking.persisted } },
+      );
+    },
+    onError: (_error, fileAssetId) => {
+      setCursorStack([null]);
+      invalidateFileViews(fileAssetId);
     },
   });
 
@@ -127,7 +207,34 @@ export function ProjectFilesPage() {
           Workspace permissions could not be verified; write actions are unavailable.
         </p>
       )}
-      <ProjectSearchPanel key={projectId} projectId={projectId} workspaceId={workspaceId} />
+      <ProjectSearchPanel
+        key={`${projectId}:${searchPanelVersion}`}
+        projectId={projectId}
+        workspaceId={workspaceId}
+      />
+      {recentPurgeOperations.length > 0 && (
+        <section
+          aria-labelledby="recent-file-deletions-heading"
+          className="space-y-3 rounded-lg border border-slate-200 bg-white p-5"
+        >
+          <h2 className="font-semibold" id="recent-file-deletions-heading">Recent file deletions</h2>
+          <ul className="space-y-2">
+            {recentPurgeOperations.map((operation) => (
+              <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={operation.operationId}>
+                <span className="text-slate-600">
+                  Requested {new Date(operation.requestedAt).toLocaleString()}
+                </span>
+                <Link
+                  className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                  to={`/workspaces/${workspaceId}/projects/${projectId}/file-purges/${operation.operationId}`}
+                >
+                  View purge status {operation.operationId.slice(0, 8)}
+                </Link>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
       {canWrite && (
         <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="upload-heading">
           <div>
@@ -230,6 +337,19 @@ export function ProjectFilesPage() {
                         ) : (
                           <span className="text-slate-500">Read only</span>
                         )}
+                        {canWrite && (
+                          <Button
+                            aria-label={`Delete ${file.original_filename}`}
+                            onClick={() => {
+                              deletion.reset();
+                              setFilePendingDeletion(file);
+                            }}
+                            type="button"
+                            variant="outline"
+                          >
+                            Delete
+                          </Button>
+                        )}
                       </div>
                     </td>
                   </tr>
@@ -252,6 +372,56 @@ export function ProjectFilesPage() {
             </Button>
           </nav>
         </>
+      )}
+      {filePendingDeletion && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+          <section
+            aria-describedby="delete-file-description"
+            aria-labelledby="delete-file-heading"
+            aria-modal="true"
+            className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-xl"
+            role="alertdialog"
+          >
+            <div>
+              <h2 className="text-lg font-semibold" id="delete-file-heading">
+                Delete {filePendingDeletion.original_filename}?
+              </h2>
+              <p className="mt-2 text-sm text-slate-600" id="delete-file-description">
+                This immediately removes access to the file and starts permanent cleanup of its stored content and derived data.
+              </p>
+            </div>
+            {deletion.isError && (
+              <p className="rounded-md bg-red-50 p-3 text-sm text-red-900" role="alert">
+                {getDeletionErrorMessage(deletion.error)}
+              </p>
+            )}
+            <div className="flex flex-wrap justify-end gap-3">
+              <Button
+                disabled={deletion.isPending}
+                onClick={() => {
+                  setFilePendingDeletion(null);
+                  deletion.reset();
+                }}
+                type="button"
+                variant="outline"
+              >
+                Cancel
+              </Button>
+              <Button
+                className="bg-red-700 hover:bg-red-800"
+                disabled={deletion.isPending}
+                onClick={() => deletion.mutate(filePendingDeletion.id)}
+                type="button"
+              >
+                {deletion.isPending
+                  ? "Submitting deletion…"
+                  : deletion.isError
+                    ? "Retry deletion request"
+                    : "Delete file"}
+              </Button>
+            </div>
+          </section>
+        </div>
       )}
     </section>
   );

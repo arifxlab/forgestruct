@@ -50,6 +50,7 @@ class ProcessingOperationType(StrEnum):
     XLSX_EXTRACTION = "xlsx_extraction"
     XLSX_CSV_TRANSFORMATION = "xlsx_csv_transformation"
     CSV_EXTRACTION = "csv_extraction"
+    FILE_PURGE = "file_purge"
 
 
 class ProcessingOperationStatus(StrEnum):
@@ -59,6 +60,23 @@ class ProcessingOperationStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     NEEDS_ATTENTION = "needs_attention"
+    CANCELLED = "cancelled"
+
+
+class StorageWriteIntentObjectKind(StrEnum):
+    PERSISTENT_STORAGE = "persistent_storage"
+    STAGING_READY = "staging_ready"
+    STAGING_INCOMING = "staging_incoming"
+    STORAGE_TEMPORARY = "storage_temporary"
+    STAGING_TEMPORARY = "staging_temporary"
+
+
+class StorageWriteIntentState(StrEnum):
+    RESERVED = "reserved"
+    WRITING = "writing"
+    PUBLISHED = "published"
+    PURGE_PENDING = "purge_pending"
+    PURGED = "purged"
 
 
 def database_enum(enum_class: type[StrEnum], name: str) -> SQLAlchemyEnum:

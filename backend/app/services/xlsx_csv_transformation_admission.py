@@ -8,9 +8,11 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    StorageWriteIntentObjectKind,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import (
     XlsxExtraction,
@@ -180,6 +182,14 @@ async def admit_xlsx_csv_transformation(
             )
             session.add_all([operation, transformation])
             await session.flush()
+            session.add(
+                StorageWriteIntent(
+                    backend=source_asset.storage_backend,
+                    object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    object_key=str(transformation_id),
+                    transformation_id=transformation_id,
+                )
+            )
 
         return transformation
     except IntegrityError:

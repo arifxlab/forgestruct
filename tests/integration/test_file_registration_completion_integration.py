@@ -5,11 +5,17 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from backend.app.db.session import dispose_database_engine
-from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
+from backend.app.models.enums import (
+    FileAssetStatus,
+    FileRegistrationStatus,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
+)
 from backend.app.models.file_asset import FileAsset  # noqa: F401
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch  # noqa: F401
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration_completion import (
     RegistrationCompletionIntegrityError,
@@ -73,6 +79,34 @@ async def create_operation(
     )
     session.add(operation)
     await session.flush()
+    session.add_all(
+        (
+            StorageWriteIntent(
+                backend="local",
+                object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+                object_key=operation.staging_key,
+                registration_operation_id=operation.id,
+                state=StorageWriteIntentState.PURGED,
+                purged_at=datetime.now(UTC),
+            ),
+            StorageWriteIntent(
+                backend="local",
+                object_kind=StorageWriteIntentObjectKind.STAGING_READY,
+                object_key=operation.staging_key,
+                registration_operation_id=operation.id,
+                state=StorageWriteIntentState.PUBLISHED,
+                published_at=datetime.now(UTC),
+            ),
+            StorageWriteIntent(
+                backend=operation.storage_backend,
+                object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                object_key=operation.storage_key,
+                registration_operation_id=operation.id,
+                state=StorageWriteIntentState.PUBLISHED,
+                published_at=datetime.now(UTC),
+            ),
+        )
+    )
     await session.commit()
     return operation
 

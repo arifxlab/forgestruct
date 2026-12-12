@@ -5,7 +5,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import get_auth_db_session
-from backend.app.core.authorization import require_file_asset_reader
+from backend.app.core.authorization import require_file_asset_activity_reader
 from backend.app.models.enums import WorkspaceRole
 from backend.app.schemas.file_activity import FileActivityPageResponse
 from backend.app.services.file_activity import InvalidFileActivityCursor, list_file_activity
@@ -20,7 +20,7 @@ router = APIRouter(tags=["File Activity"])
 )
 async def get_file_activity(
     file_asset_id: UUID,
-    _reader_role: Annotated[WorkspaceRole, Depends(require_file_asset_reader)],
+    _reader_role: Annotated[WorkspaceRole, Depends(require_file_asset_activity_reader)],
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
     limit: Annotated[int, Query(ge=1, le=100)] = 50,
     cursor: Annotated[str | None, Query(max_length=512)] = None,

@@ -109,6 +109,10 @@ async def admit_pdf_extraction(
             raise ProcessingAssetNotAvailableError(
                 f"File asset '{file_asset_id}' is not available for processing."
             )
+        if asset.storage_backend is None or asset.storage_key is None:
+            raise ProcessingAssetNotAvailableError(
+                "The available file asset has no storage locator."
+            )
 
         existing_extraction = await session.scalar(
             select(PdfExtraction.id).where(PdfExtraction.file_asset_id == file_asset_id)
@@ -219,6 +223,10 @@ async def admit_xlsx_extraction(
             raise ProcessingAssetNotAvailableError(
                 f"File asset '{file_asset_id}' is not available for processing."
             )
+        if asset.storage_backend is None or asset.storage_key is None:
+            raise ProcessingAssetNotAvailableError(
+                "The available file asset has no storage locator."
+            )
 
         existing_extraction = await session.scalar(
             select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == file_asset_id)
@@ -239,8 +247,8 @@ async def admit_xlsx_extraction(
                 f"File asset '{file_asset_id}' already has an XLSX extraction operation."
             )
 
-        storage_backend_name = asset.storage_backend
-        storage_key = asset.storage_key
+        storage_backend_name: str = asset.storage_backend
+        storage_key: str = asset.storage_key
         asset_size_bytes = asset.size_bytes
 
     if asset_size_bytes > effective_settings.processing_xlsx_max_input_bytes:

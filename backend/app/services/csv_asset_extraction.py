@@ -59,6 +59,8 @@ async def extract_file_asset_csv(
         storage_backend_name = asset.storage_backend
         storage_key = asset.storage_key
         asset_size_bytes = asset.size_bytes
+        if storage_backend_name is None or storage_key is None:
+            raise FileAssetNotAvailableError("The available file asset has no storage locator.")
 
     effective_settings = settings or get_settings()
     if asset_size_bytes > effective_settings.processing_csv_max_input_bytes:

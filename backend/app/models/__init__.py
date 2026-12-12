@@ -13,6 +13,7 @@ from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
@@ -34,6 +35,7 @@ __all__ = [
     "PdfExtraction",
     "ProcessingOperation",
     "Project",
+    "StorageWriteIntent",
     "User",
     "Workspace",
     "WorkspaceMembership",

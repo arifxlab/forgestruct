@@ -9,6 +9,7 @@ from sqlalchemy.sql.selectable import FromClause, Select
 
 from backend.app.models.csv_extraction import CsvExtraction, CsvExtractionRow
 from backend.app.models.docx_extraction import DocxExtraction, DocxExtractionBlock
+from backend.app.models.enums import FileAssetStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.search_indexes import (
@@ -68,6 +69,7 @@ def _source_query(
         .select_from(from_clause)
         .where(
             FileAsset.project_id == project_id,
+            FileAsset.status != FileAssetStatus.DELETED,
             vector.op("@@")(query),
         )
     )
@@ -85,19 +87,14 @@ async def search_project_content(
     bounded_limit = min(max(limit, 1), MAX_SEARCH_RESULTS)
     tsquery = func.websearch_to_tsquery(SEARCH_CONFIG, query_text)
 
-    pdf_from = (
-        PdfExtractionPage.__table__
-        .join(PdfExtraction.__table__, PdfExtractionPage.extraction_id == PdfExtraction.id)
-        .join(FileAsset.__table__, PdfExtraction.file_asset_id == FileAsset.id)
-    )
-    docx_from = (
-        DocxExtractionBlock.__table__
-        .join(DocxExtraction.__table__, DocxExtractionBlock.extraction_id == DocxExtraction.id)
-        .join(FileAsset.__table__, DocxExtraction.file_asset_id == FileAsset.id)
-    )
+    pdf_from = PdfExtractionPage.__table__.join(
+        PdfExtraction.__table__, PdfExtractionPage.extraction_id == PdfExtraction.id
+    ).join(FileAsset.__table__, PdfExtraction.file_asset_id == FileAsset.id)
+    docx_from = DocxExtractionBlock.__table__.join(
+        DocxExtraction.__table__, DocxExtractionBlock.extraction_id == DocxExtraction.id
+    ).join(FileAsset.__table__, DocxExtraction.file_asset_id == FileAsset.id)
     xlsx_from = (
-        XlsxExtractionCell.__table__
-        .join(
+        XlsxExtractionCell.__table__.join(
             XlsxExtractionWorksheet.__table__,
             XlsxExtractionCell.worksheet_id == XlsxExtractionWorksheet.id,
         )
@@ -107,11 +104,9 @@ async def search_project_content(
         )
         .join(FileAsset.__table__, XlsxExtraction.file_asset_id == FileAsset.id)
     )
-    csv_from = (
-        CsvExtractionRow.__table__
-        .join(CsvExtraction.__table__, CsvExtractionRow.extraction_id == CsvExtraction.id)
-        .join(FileAsset.__table__, CsvExtraction.file_asset_id == FileAsset.id)
-    )
+    csv_from = CsvExtractionRow.__table__.join(
+        CsvExtraction.__table__, CsvExtractionRow.extraction_id == CsvExtraction.id
+    ).join(FileAsset.__table__, CsvExtraction.file_asset_id == FileAsset.id)
 
     source_queries: list[tuple[SearchFormat, Select[Any]]] = [
         (

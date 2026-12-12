@@ -11,6 +11,7 @@ from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration import register_staged_file
 from backend.app.services.file_staging import StagedFile
 from backend.app.storage.local import LocalStorageBackend
+from backend.app.storage.types import StoredObjectMetadata
 from sqlalchemy import event, select
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -31,6 +32,35 @@ class BlockingStorage:
         await self.allow_store_completion.wait()
         self.objects[storage_key] = source.read_bytes()
         self.store_finished.set()
+
+    async def store_with_intent(
+        self,
+        source: Path,
+        storage_key: str,
+        *,
+        before_write,
+        after_write,
+    ) -> StoredObjectMetadata:
+        await before_write()
+        operation = asyncio.create_task(self.store(source, storage_key))
+        cancellation_requested = False
+        while not operation.done():
+            try:
+                await asyncio.shield(operation)
+            except asyncio.CancelledError:
+                cancellation_requested = True
+            except BaseException:
+                break
+        operation.result()
+        await after_write()
+        if cancellation_requested:
+            raise asyncio.CancelledError
+        content = self.objects[storage_key]
+        return StoredObjectMetadata(
+            storage_key=storage_key,
+            size_bytes=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+        )
 
     async def delete(self, storage_key: str) -> None:
         self.delete_called.set()

@@ -28,6 +28,11 @@ from backend.app.services.file_registration_admission import (
     StagingObjectAlreadyClaimedError,
     admit_file_registration,
 )
+from backend.app.services.storage_write_intents import (
+    mark_registration_staging_published,
+    mark_registration_staging_writing,
+    reserve_registration_staging_intents,
+)
 from backend.app.staging.local import LocalDurableStaging
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -87,11 +92,18 @@ async def make_staged_object(
     async def chunks() -> AsyncIterable[bytes]:
         yield content
 
-    return await staging.stage(
+    staging_key = str(uuid4())
+    async with AsyncSessionFactory() as session:
+        await reserve_registration_staging_intents(session, staging_key)
+        await mark_registration_staging_writing(session, staging_key)
+    staged_object = await staging.stage(
         chunks(),
-        staging_key=str(uuid4()),
+        staging_key=staging_key,
         max_size_bytes=1024 * 1024,
     )
+    async with AsyncSessionFactory() as session:
+        await mark_registration_staging_published(session, staging_key)
+    return staged_object
 
 
 async def create_committed_projects(count: int) -> tuple[UUID, list[UUID]]:

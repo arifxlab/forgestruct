@@ -1,13 +1,19 @@
-import asyncio
 import hashlib
 import os
 import stat
-from collections.abc import AsyncIterable, Callable
+from collections.abc import AsyncIterable, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TypeVar
 from uuid import UUID
 
 from backend.app.core.logging import get_logger
+from backend.app.filesystem_gates import (
+    FileSystemGate,
+    acquire_filesystem_gates,
+    hold_filesystem_gate,
+    run_blocking_to_completion,
+)
 from backend.app.staging.exceptions import (
     InvalidStagingChunkError,
     InvalidStagingKeyError,
@@ -114,6 +120,10 @@ class LocalDurableStaging:
         canonical_key = self._validate_staging_key(staging_key)
         return self._ready / canonical_key
 
+    def gate_for_key(self, staging_key: str) -> FileSystemGate:
+        canonical_key = self._validate_staging_key(staging_key)
+        return FileSystemGate(self._root, "local-staging-object", canonical_key)
+
     def _create_incoming_sync(self, staging_key: str) -> tuple[int, Path]:
         """Create an incoming file without overwriting an existing path."""
 
@@ -196,6 +206,9 @@ class LocalDurableStaging:
                     exc.__traceback__,
                 ),
             )
+            raise StagingBackendError(
+                "Unable to remove the incoming staging link after publication."
+            ) from exc
 
         return ready_path
 
@@ -350,22 +363,13 @@ class LocalDurableStaging:
             raise StagingBackendError(f"Unable to delete {description}.") from exc
 
     @staticmethod
-    async def _run_blocking(
+    def _run_gated_sync(
+        gate: FileSystemGate,
         function: Callable[..., _T],
         *args: object,
     ) -> _T:
-        """Run filesystem work without abandoning it after cancellation."""
-
-        task = asyncio.create_task(asyncio.to_thread(function, *args))
-
-        try:
-            return await asyncio.shield(task)
-        except asyncio.CancelledError:
-            try:
-                await task
-            except Exception:
-                logger.exception("Filesystem operation failed while handling cancellation")
-            raise
+        with acquire_filesystem_gates((gate,)):
+            return function(*args)
 
     async def stage(
         self,
@@ -376,11 +380,23 @@ class LocalDurableStaging:
         """Stream, synchronize, and atomically publish a ready staging object."""
 
         canonical_key = self._validate_staging_key(staging_key)
+        async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
+            return await self._stage_under_gate(chunks, canonical_key, max_size_bytes)
+
+    async def _stage_under_gate(
+        self,
+        chunks: AsyncIterable[bytes],
+        canonical_key: str,
+        max_size_bytes: int,
+    ) -> StagedObject:
 
         if max_size_bytes <= 0:
             raise ValueError("Maximum staging size must be positive.")
 
-        descriptor, incoming_path = self._create_incoming_sync(canonical_key)
+        descriptor, incoming_path = await run_blocking_to_completion(
+            self._create_incoming_sync,
+            canonical_key,
+        )
 
         digest = hashlib.sha256()
         size_bytes = 0
@@ -397,7 +413,7 @@ class LocalDurableStaging:
                     )
 
                 if chunk:
-                    await self._run_blocking(
+                    await run_blocking_to_completion(
                         self._write_sync,
                         descriptor,
                         chunk,
@@ -406,14 +422,14 @@ class LocalDurableStaging:
                     size_bytes += len(chunk)
 
             try:
-                await self._run_blocking(
+                await run_blocking_to_completion(
                     self._sync_and_close_sync,
                     descriptor,
                 )
             finally:
                 descriptor = -1
 
-            ready_path: Path = await self._run_blocking(
+            await run_blocking_to_completion(
                 self._publish_sync,
                 incoming_path,
                 canonical_key,
@@ -422,7 +438,6 @@ class LocalDurableStaging:
 
             return StagedObject(
                 staging_key=canonical_key,
-                path=ready_path,
                 size_bytes=size_bytes,
                 sha256=digest.hexdigest(),
             )
@@ -430,7 +445,7 @@ class LocalDurableStaging:
         finally:
             if descriptor >= 0:
                 try:
-                    await self._run_blocking(
+                    await run_blocking_to_completion(
                         self._close_sync,
                         descriptor,
                     )
@@ -442,7 +457,7 @@ class LocalDurableStaging:
 
             if not published:
                 try:
-                    await self._run_blocking(
+                    await run_blocking_to_completion(
                         self._cleanup_incoming_sync,
                         incoming_path,
                         canonical_key,
@@ -457,20 +472,43 @@ class LocalDurableStaging:
         """Verify a ready object's actual size and SHA-256 digest."""
 
         canonical_key = self._validate_staging_key(staging_key)
-        return await self._run_blocking(
+        return await run_blocking_to_completion(
+            self._run_gated_sync,
+            self.gate_for_key(canonical_key),
             self._inspect_sync,
             canonical_key,
         )
 
-    async def get_ready_path(self, staging_key: str) -> Path:
-        """Resolve a safe path to an existing ready staging object."""
+    async def inspect_with_intent(
+        self,
+        staging_key: str,
+        after_inspect: Callable[[], Awaitable[None]],
+        after_missing: Callable[[], Awaitable[None]] | None = None,
+    ) -> StagingObjectMetadata:
+        """Inspect and reconcile the ready intent without releasing its gate."""
 
         canonical_key = self._validate_staging_key(staging_key)
+        async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
+            try:
+                metadata = await run_blocking_to_completion(self._inspect_sync, canonical_key)
+            except StagingObjectNotFoundError:
+                if after_missing is not None:
+                    await after_missing()
+                raise
+            await after_inspect()
+            return metadata
 
-        return await self._run_blocking(
-            self._get_ready_path_sync,
-            canonical_key,
-        )
+    @asynccontextmanager
+    async def consume_ready(self, staging_key: str) -> AsyncIterator[Path]:
+        """Yield the ready path while preventing concurrent staging cleanup."""
+
+        canonical_key = self._validate_staging_key(staging_key)
+        async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
+            ready_path = await run_blocking_to_completion(
+                self._get_ready_path_sync,
+                canonical_key,
+            )
+            yield ready_path
 
     async def delete_ready(self, staging_key: str) -> None:
         """Delete a ready object idempotently."""
@@ -478,7 +516,9 @@ class LocalDurableStaging:
         canonical_key = self._validate_staging_key(staging_key)
         ready_path = self._get_ready_path(canonical_key)
 
-        await self._run_blocking(
+        await run_blocking_to_completion(
+            self._run_gated_sync,
+            self.gate_for_key(canonical_key),
             self._delete_sync,
             ready_path,
             "ready staging object",
@@ -486,16 +526,58 @@ class LocalDurableStaging:
             True,
         )
 
+    async def delete_ready_with_intent(
+        self,
+        staging_key: str,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        canonical_key = self._validate_staging_key(staging_key)
+        async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
+            if not await before_delete():
+                return False
+            await run_blocking_to_completion(
+                self._delete_sync,
+                self._get_ready_path(canonical_key),
+                "ready staging object",
+                False,
+                True,
+            )
+            await after_delete()
+            return True
+
     async def delete_incoming(self, staging_key: str) -> None:
         """Delete an incomplete incoming upload idempotently."""
 
         canonical_key = self._validate_staging_key(staging_key)
         incoming_path = self._get_incoming_path(canonical_key)
 
-        await self._run_blocking(
+        await run_blocking_to_completion(
+            self._run_gated_sync,
+            self.gate_for_key(canonical_key),
             self._delete_sync,
             incoming_path,
             "incoming staging file",
             True,
             False,
         )
+
+    async def delete_incoming_with_intent(
+        self,
+        staging_key: str,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        canonical_key = self._validate_staging_key(staging_key)
+        async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
+            if not await before_delete():
+                return False
+            await run_blocking_to_completion(
+                self._delete_sync,
+                self._get_incoming_path(canonical_key),
+                "incoming staging file",
+                True,
+                False,
+            )
+            await after_delete()
+            return True

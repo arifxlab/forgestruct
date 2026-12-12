@@ -34,6 +34,12 @@ from backend.app.services.file_registration_admission import (
     StagingObjectAlreadyClaimedError,
     admit_file_registration,
 )
+from backend.app.services.storage_write_intents import (
+    mark_registration_staging_published,
+    mark_registration_staging_writing,
+    reserve_registration_staging_intents,
+    settle_registration_staging_cleanup,
+)
 from backend.app.staging.exceptions import StagingUploadTooLargeError
 from backend.app.staging.factory import create_staging_backend
 from backend.app.staging.protocols import DurableStagingBackend
@@ -95,19 +101,24 @@ async def _upload_chunks(upload: UploadFile) -> AsyncIterator[bytes]:
 async def _cleanup_staged_object(
     staging: DurableStagingBackend,
     staging_key: str,
-) -> None:
+) -> bool:
     """Best-effort cleanup for a staged object not owned by an operation."""
 
-    try:
-        await staging.delete_ready(staging_key)
-    except Exception:
-        logger.exception(
-            "Unable to clean up unused staged object",
-            extra={
-                "event": "staging_cleanup_failed",
-                "error_code": "staging_cleanup_failed",
-            },
-        )
+    cleanup_succeeded = True
+    for cleanup in (staging.delete_ready, staging.delete_incoming):
+        try:
+            await cleanup(staging_key)
+        except Exception:
+            cleanup_succeeded = False
+            logger.exception(
+                "Unable to clean up unused staged object",
+                extra={
+                    "event": "staging_cleanup_failed",
+                    "error_code": "staging_cleanup_failed",
+                    "staging_key": staging_key,
+                },
+            )
+    return cleanup_succeeded
 
 
 @router.post(
@@ -129,12 +140,24 @@ async def register_project_file_endpoint(
 
     staged_object: StagedObject | None = None
     operation_owns_staging = False
+    staging_key = str(uuid4())
+    staging_intent_reserved = False
 
     try:
+        await reserve_registration_staging_intents(session, staging_key)
+        staging_intent_reserved = True
+        await mark_registration_staging_writing(session, staging_key)
         staged_object = await staging.stage(
             _upload_chunks(upload),
-            str(uuid4()),
+            staging_key,
             settings.max_upload_size_bytes,
+        )
+        await staging.inspect_with_intent(
+            staging_key,
+            after_inspect=lambda: mark_registration_staging_published(
+                session,
+                staging_key,
+            ),
         )
         operation = await admit_file_registration(
             session,
@@ -187,8 +210,22 @@ async def register_project_file_endpoint(
         ) from None
     finally:
         try:
-            if staged_object is not None and not operation_owns_staging:
-                await _cleanup_staged_object(staging, staged_object.staging_key)
+            if staging_intent_reserved and not operation_owns_staging:
+                cleanup_succeeded = await _cleanup_staged_object(staging, staging_key)
+                try:
+                    await settle_registration_staging_cleanup(
+                        session,
+                        staging_key,
+                        cleanup_succeeded=cleanup_succeeded,
+                    )
+                except Exception:
+                    logger.exception(
+                        "Unable to update staging write intents after request cleanup",
+                        extra={
+                            "event": "staging_intent_cleanup_failed",
+                            "staging_key": staging_key,
+                        },
+                    )
         finally:
             await upload.close()
 

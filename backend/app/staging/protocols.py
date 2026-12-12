@@ -1,4 +1,5 @@
-from collections.abc import AsyncIterable
+from collections.abc import AsyncIterable, Awaitable, Callable
+from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from typing import Protocol
 
@@ -34,12 +35,18 @@ class DurableStagingBackend(Protocol):
 
         ...
 
-    async def get_ready_path(self, staging_key: str) -> Path:
-        """Resolve a local path to an existing ready object.
+    async def inspect_with_intent(
+        self,
+        staging_key: str,
+        after_inspect: Callable[[], Awaitable[None]],
+        after_missing: Callable[[], Awaitable[None]] | None = None,
+    ) -> StagingObjectMetadata:
+        """Inspect a ready object and reconcile its intent under the staging gate."""
 
-        The returned path is a convenience for local filesystem consumers.
-        It is not the durable identity of the staging object.
-        """
+        ...
+
+    def consume_ready(self, staging_key: str) -> AbstractAsyncContextManager[Path]:
+        """Keep the ready-object gate held for the complete scoped read."""
 
         ...
 
@@ -52,12 +59,29 @@ class DurableStagingBackend(Protocol):
 
         ...
 
+    async def delete_ready_with_intent(
+        self,
+        staging_key: str,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        """Close the ready intent and delete while retaining its staging gate."""
+        ...
+
     async def delete_incoming(self, staging_key: str) -> None:
         """Delete an incomplete incoming upload idempotently.
 
-        Callers must coordinate cleanup with active uploads and staging
-        admission. Implementations do not guarantee cross-process lifecycle
-        coordination by themselves.
+        Staging implementations must coordinate cleanup with active uploads and
+        staging admission using their cross-process object gate.
         """
 
+        ...
+
+    async def delete_incoming_with_intent(
+        self,
+        staging_key: str,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        """Close the incoming intent and delete while retaining its staging gate."""
         ...

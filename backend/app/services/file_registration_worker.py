@@ -2,7 +2,6 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
-from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -25,9 +24,14 @@ from backend.app.services.file_registration_lease import (
     renew_registration_lease,
 )
 from backend.app.services.registration_claim import RegistrationClaim
+from backend.app.services.storage_write_intents import (
+    begin_registration_storage_write,
+    mark_registration_staging_missing,
+    mark_registration_staging_published,
+    mark_registration_storage_published,
+)
 from backend.app.staging.exceptions import StagingObjectNotFoundError
 from backend.app.staging.protocols import DurableStagingBackend
-from backend.app.storage.local import StorageObjectNotFoundError
 from backend.app.storage.protocols import StorageBackend
 from backend.app.storage.types import StoredObjectMetadata
 
@@ -185,16 +189,32 @@ class FileRegistrationWorker:
         lease_lost: asyncio.Event,
     ) -> StoredObjectMetadata:
         self._ensure_lease(lease_lost)
-        existing = await self._inspect_existing_storage(claim, lease_lost)
+        staging_error: _RegistrationProcessingError | None = None
+        try:
+            await self._verify_staged_object(claim, lease_lost)
+        except _RegistrationProcessingError as error:
+            staging_error = error
 
+        existing = await self._inspect_existing_storage(
+            claim,
+            lease_lost,
+            require_staging_ready=False,
+        )
         if existing is not None:
             return existing
 
-        staged_path = await self._verify_staged_object(claim, lease_lost)
+        if staging_error is not None:
+            raise staging_error
         self._ensure_lease(lease_lost)
 
         try:
-            await self._storage.store(staged_path, claim.storage_key)
+            verified = await self._storage.store_from_staging(
+                self._staging,
+                claim.staging_key,
+                claim.storage_key,
+                before_write=lambda: self._begin_storage_intent(claim, lease_lost),
+                after_write=lambda: self._mark_storage_intent_published(claim),
+            )
         except Exception:
             self._ensure_lease(lease_lost)
             recovered = await self._recover_publication(claim, lease_lost)
@@ -208,55 +228,56 @@ class FileRegistrationWorker:
             ) from None
 
         self._ensure_lease(lease_lost)
-
-        try:
-            verified = await self._storage.inspect(claim.storage_key)
-        except Exception:
-            self._ensure_lease(lease_lost)
-            raise _RegistrationProcessingError(
-                RegistrationFailureDisposition.RETRYABLE,
-                "storage_verification_failed",
-                "Published storage content could not be verified.",
-            ) from None
-
-        self._ensure_lease(lease_lost)
         self._verify_storage_metadata(claim, verified)
         return verified
+
+    async def _begin_storage_intent(
+        self,
+        claim: RegistrationClaim,
+        lease_lost: asyncio.Event,
+        *,
+        require_staging_ready: bool = True,
+    ) -> None:
+        self._ensure_lease(lease_lost)
+        async with self._session_factory() as session:
+            await begin_registration_storage_write(
+                session,
+                claim,
+                require_staging_ready=require_staging_ready,
+            )
+
+    async def _mark_storage_intent_published(self, claim: RegistrationClaim) -> None:
+        async with self._session_factory() as session:
+            await mark_registration_storage_published(session, claim)
 
     async def _inspect_existing_storage(
         self,
         claim: RegistrationClaim,
         lease_lost: asyncio.Event,
+        *,
+        require_staging_ready: bool = True,
     ) -> StoredObjectMetadata | None:
         try:
-            exists = await self._storage.exists(claim.storage_key)
+            verified = await self._storage.inspect_with_intent(
+                claim.storage_key,
+                before_write=lambda: self._begin_storage_intent(
+                    claim,
+                    lease_lost,
+                    require_staging_ready=require_staging_ready,
+                ),
+                after_write=lambda: self._mark_storage_intent_published(claim),
+            )
         except Exception:
             self._ensure_lease(lease_lost)
             raise _RegistrationProcessingError(
                 RegistrationFailureDisposition.RETRYABLE,
                 "storage_inspection_failed",
-                "Permanent storage availability could not be determined.",
+                "Permanent storage content could not be verified.",
             ) from None
 
         self._ensure_lease(lease_lost)
-
-        if not exists:
+        if verified is None:
             return None
-
-        try:
-            verified = await self._storage.inspect(claim.storage_key)
-        except StorageObjectNotFoundError:
-            self._ensure_lease(lease_lost)
-            return None
-        except Exception:
-            self._ensure_lease(lease_lost)
-            raise _RegistrationProcessingError(
-                RegistrationFailureDisposition.RETRYABLE,
-                "storage_inspection_failed",
-                "Existing permanent storage content could not be verified.",
-            ) from None
-
-        self._ensure_lease(lease_lost)
         self._verify_storage_metadata(claim, verified)
         return verified
 
@@ -264,9 +285,13 @@ class FileRegistrationWorker:
         self,
         claim: RegistrationClaim,
         lease_lost: asyncio.Event,
-    ) -> Path:
+    ) -> None:
         try:
-            metadata = await self._staging.inspect(claim.staging_key)
+            metadata = await self._staging.inspect_with_intent(
+                claim.staging_key,
+                after_inspect=lambda: self._mark_staging_intent_published(claim.staging_key),
+                after_missing=lambda: self._mark_staging_intent_missing(claim.staging_key),
+            )
         except StagingObjectNotFoundError:
             self._ensure_lease(lease_lost)
             raise _RegistrationProcessingError(
@@ -295,25 +320,13 @@ class FileRegistrationWorker:
                 "Staged content does not match the registration metadata.",
             )
 
-        try:
-            staged_path = await self._staging.get_ready_path(claim.staging_key)
-        except StagingObjectNotFoundError:
-            self._ensure_lease(lease_lost)
-            raise _RegistrationProcessingError(
-                RegistrationFailureDisposition.INTEGRITY,
-                "staging_object_missing",
-                "The staged object required by this registration is missing.",
-            ) from None
-        except Exception:
-            self._ensure_lease(lease_lost)
-            raise _RegistrationProcessingError(
-                RegistrationFailureDisposition.RETRYABLE,
-                "staging_access_failed",
-                "Staged content could not be accessed.",
-            ) from None
+    async def _mark_staging_intent_published(self, staging_key: str) -> None:
+        async with self._session_factory() as session:
+            await mark_registration_staging_published(session, staging_key)
 
-        self._ensure_lease(lease_lost)
-        return staged_path
+    async def _mark_staging_intent_missing(self, staging_key: str) -> None:
+        async with self._session_factory() as session:
+            await mark_registration_staging_missing(session, staging_key)
 
     async def _recover_publication(
         self,
@@ -321,17 +334,10 @@ class FileRegistrationWorker:
         lease_lost: asyncio.Event,
     ) -> StoredObjectMetadata | None:
         try:
-            recovered = await self._storage.inspect(claim.storage_key)
-        except StorageObjectNotFoundError:
-            self._ensure_lease(lease_lost)
-            return None
+            return await self._inspect_existing_storage(claim, lease_lost)
         except Exception:
             self._ensure_lease(lease_lost)
             return None
-
-        self._ensure_lease(lease_lost)
-        self._verify_storage_metadata(claim, recovered)
-        return recovered
 
     @staticmethod
     def _verify_storage_metadata(

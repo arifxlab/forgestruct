@@ -205,3 +205,37 @@ Downgrading revision `3e7268d45f91` removes DOCX result tables. It also restores
 Downgrading revision `a11c5c7e902d` removes XLSX result tables and restores the PDF/DOCX-only operation constraint. Its preflight refuses downgrade while any XLSX operation history or extraction result exists; it does not delete durable rows. Before rollback, export required XLSX results/history and follow an approved retention procedure. An offline SQL-only downgrade is refused because it cannot perform the data-loss preflight.
 
 Downgrading revision `4d91c73a8ef2` removes the project-scoped XLSX-to-CSV idempotency column and restores globally unique idempotency keys. Its preflight refuses the downgrade if any idempotency key is used by more than one project, because global uniqueness could not be restored; the refused downgrade leaves transformation records and generated assets intact. Do not remove transformation or output-asset records merely to make this rollback pass without an approved data-retention procedure.
+
+## Durable storage-intent cutover and inventory
+
+Revision `d04e2bc597a1` backfills only objects discoverable from PostgreSQL rows: every `file_assets` storage location, every file-registration persistent key and ready-staging key regardless of operation status, and every XLSX-to-CSV deterministic output key (`str(transformation.id)`), including transformations without an output asset. Transformation output backfill uses the source asset's recorded storage backend. Registration-only and not-yet-produced transformation objects are marked `reserved`; an asset-backed object is marked `published`. These states describe relational intent and do not verify that bytes exist.
+
+The stable logical identity is `(backend, object_kind, object_key)`. A retry reuses that logical identity; lease generations/attempt counters are not encoded into the key. If a later design requires attempt-specific physical keys, each attempt must receive its own immutable intent rather than overwriting the key on this row.
+
+The Alembic migration does **not** inspect local storage or staging directories. Physical inventory is a separate, operator-run census. For the current local adapters, the durable namespaces are `<storage-root>/<uuid>`, `<storage-root>/.upload-<uuid>.tmp`, `<staging-root>/incoming/<uuid>.part`, and `<staging-root>/ready/<uuid>`; staging publication hard-links incoming to ready under one staging-key gate. Storage `copy_to()` uses a deterministic `.forgestruct-copy-<digest>.tmp` beside its caller-supplied destination. The inventory recognizes persistent UUID files, ready/incoming staging objects, and temporary files found directly under the storage root; it takes the corresponding object gate while inspecting each recognized entry. Recognized untracked paths can be represented as `is_orphan_cleanup` intents while holding that gate. Unknown paths and published intents whose object is absent are reported for manual classification; the command never deletes filesystem objects.
+
+The inventory scans only the configured storage and staging roots. It does not scan arbitrary directories used by `copy_to()` or the system temp directory; `services/file_staging.py` creates `forgestruct-*.stage` there and has no production call site in the inspected repository. Copy temporary files outside the configured roots remain scoped to their destination gate and caller lifetime, not durable purge intents.
+
+Before enabling any later deletion or cleanup feature, perform this cutover in a maintenance window:
+
+1. Disable new uploads and stop every API process, registration worker, processing worker, and any administrative process that can write to storage/staging. Wait for process exit; lease expiry alone does not prove a writer has stopped. Keep deletion/cleanup endpoints disabled until a separately reviewed purge implementation is deployed.
+2. Apply the schema migration after the old writers are drained. Review the migration's relational conflict preflight and confirm the three relational source sets were backfilled. Resolve any incompatible key claims rather than merging them by hand.
+3. Run a dry-run physical inventory using the same configured local storage/staging roots as the application:
+
+   ```powershell
+   uv run python -m scripts.storage_write_intent_inventory
+   ```
+
+   The command is read-only by default. Review all unclassified paths and missing published objects; do not treat absent reserved registration/transformation objects as proof of data loss because those writes may never have completed.
+4. After classifying every path, record recognized untracked physical artifacts as orphan-cleanup intents:
+
+   ```powershell
+   uv run python -m scripts.storage_write_intent_inventory --record-orphans
+   ```
+
+   This inserts intent rows only; it performs no physical cleanup. Re-run the dry-run census and require zero unclassified paths and zero missing published objects. Preserve the inventory output with the deployment/change record.
+5. Keep all old binaries stopped until every API and worker process runs the instrumented writer release. The Stage 1 migration and inventory command alone do not prevent old binaries from writing without intents or gates. Keep deletion/cleanup endpoints disabled until a separately reviewed purge implementation is deployed. Network/shared filesystems and non-local storage are unsupported.
+
+Local filesystem gates use a persistent lock file under the sibling `.forgestruct-gates` directory. Windows uses a `msvcrt` byte-range lock; POSIX uses `flock`. Lock files must not be deleted or replaced while any application process is running. The contract is limited to same-host local filesystems with lock semantics validated for the deployed platform; NFS, SMB/CIFS, and other shared/network filesystems are unsupported. The inventory does not follow symlinked roots or entries. Temporary files with unrecognized names, unexpected directories, and non-regular entries are intentionally left unclassified rather than removed. A failed or interrupted inventory may be rerun: physical object identity is unique by backend, object kind, and key, and existing intents are not duplicated.
+
+Downgrade of `d04e2bc597a1` requires an online preflight and refuses while any `DELETED` asset, purge/cancelled operation history, orphan-cleanup intent, unassociated reservation, incoming/temporary object intent, in-progress/purge state, or published object without a reconstructable `FileAsset` remains. Relationally backfilled persistent/ready-staging intents in baseline `reserved`/`published` states can be recreated from their source rows, so they do not by themselves block rollback.

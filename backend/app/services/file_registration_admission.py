@@ -7,10 +7,13 @@ from backend.app.models.enums import (
     FileRegistrationStatus,
     IngestionStatus,
     ProjectStatus,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
 )
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.file_registration import (
     FileRegistrationError,
     IngestionBatchNotFoundError,
@@ -235,6 +238,38 @@ async def admit_file_registration(
                 "Staged object content does not match its supplied metadata."
             )
 
+        staging_intents = (
+            await session.scalars(
+                select(StorageWriteIntent)
+                .where(
+                    StorageWriteIntent.backend == "local",
+                    StorageWriteIntent.object_key == staged_object.staging_key,
+                    StorageWriteIntent.object_kind.in_(
+                        (
+                            StorageWriteIntentObjectKind.STAGING_INCOMING,
+                            StorageWriteIntentObjectKind.STAGING_READY,
+                        )
+                    ),
+                )
+                .order_by(StorageWriteIntent.id)
+                .with_for_update()
+            )
+        ).all()
+        staging_intents_by_kind = {intent.object_kind: intent for intent in staging_intents}
+        incoming_intent = staging_intents_by_kind.get(StorageWriteIntentObjectKind.STAGING_INCOMING)
+        ready_intent = staging_intents_by_kind.get(StorageWriteIntentObjectKind.STAGING_READY)
+        if (
+            incoming_intent is None
+            or ready_intent is None
+            or incoming_intent.state != StorageWriteIntentState.PURGED
+            or ready_intent.state != StorageWriteIntentState.PUBLISHED
+            or incoming_intent.registration_operation_id is not None
+            or ready_intent.registration_operation_id is not None
+        ):
+            raise StagingObjectAlreadyClaimedError(
+                "Staging object has no available durable write intents."
+            )
+
         operation_id = uuid4()
 
         operation = FileRegistrationOperation(
@@ -256,5 +291,18 @@ async def admit_file_registration(
 
         session.add(operation)
         await session.flush()
+
+        incoming_intent.registration_operation_id = operation.id
+        ready_intent.registration_operation_id = operation.id
+        incoming_intent.is_orphan_cleanup = False
+        ready_intent.is_orphan_cleanup = False
+        session.add(
+            StorageWriteIntent(
+                backend=backend,
+                object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                object_key=operation.storage_key,
+                registration_operation_id=operation.id,
+            )
+        )
 
         return operation

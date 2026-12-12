@@ -8,7 +8,6 @@ from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings
-from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
@@ -19,13 +18,14 @@ from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction, XlsxExtractionWorksheet
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.storage_write_intents import (
+    attach_transformation_output_intent,
+    begin_transformation_storage_write,
+    mark_transformation_storage_published,
+)
 from backend.app.services.xlsx_csv_transformer import XlsxCsvTransformationResult
 from backend.app.storage.factory import create_storage_backend_for
-from backend.app.storage.local import StorageObjectAlreadyExistsError
-from backend.app.storage.protocols import StorageBackend
 from backend.app.storage.types import StoredObjectMetadata
-
-logger = get_logger(__name__)
 
 
 class XlsxCsvTransformationCompletionError(RuntimeError):
@@ -62,22 +62,6 @@ def _validate_stored_object(
         )
 
 
-async def _verify_stored_csv(
-    storage: StorageBackend,
-    *,
-    storage_key: str,
-    size_bytes: int,
-    sha256: str,
-) -> None:
-    metadata = await storage.inspect(storage_key)
-    _validate_stored_object(
-        metadata,
-        storage_key=storage_key,
-        size_bytes=size_bytes,
-        sha256=sha256,
-    )
-
-
 def _output_filename(source_filename: str, worksheet_name: str) -> str:
     source_stem = Path(source_filename).stem or "workbook"
     safe_worksheet_name = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", worksheet_name).strip(" .")
@@ -87,56 +71,6 @@ def _output_filename(source_filename: str, worksheet_name: str) -> str:
     if len(filename) > 255:
         filename = f"{filename[:251].rstrip(' .')}.csv"
     return filename
-
-
-async def _compensate_unreferenced_object(
-    session: AsyncSession,
-    storage: StorageBackend,
-    *,
-    claim: ProcessingClaim,
-    transformation_id: UUID,
-    storage_backend: str,
-    storage_key: str,
-) -> None:
-    try:
-        async with session.begin():
-            live_operation_id = await session.scalar(
-                select(ProcessingOperation.id)
-                .where(
-                    ProcessingOperation.id == claim.operation_id,
-                    ProcessingOperation.file_asset_id == claim.file_asset_id,
-                    ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
-                    ProcessingOperation.lease_generation == claim.lease_generation,
-                    ProcessingOperation.lease_owner == claim.lease_owner,
-                    ProcessingOperation.lease_expires_at > func.clock_timestamp(),
-                )
-                .with_for_update()
-            )
-            if live_operation_id is None:
-                return
-            await session.scalar(
-                select(XlsxCsvTransformation.id)
-                .where(XlsxCsvTransformation.id == transformation_id)
-                .with_for_update()
-            )
-            asset_id = await session.scalar(
-                select(FileAsset.id).where(
-                    FileAsset.storage_backend == storage_backend,
-                    FileAsset.storage_key == storage_key,
-                )
-            )
-            if asset_id is None:
-                await storage.delete(storage_key)
-    except Exception as error:
-        logger.warning(
-            "Unable to compensate an unreferenced XLSX CSV object",
-            extra={
-                "event": "xlsx_csv_transformation_storage_compensation_failed",
-                "transformation_id": str(transformation_id),
-                "storage_key": storage_key,
-            },
-            exc_info=(type(error), error, error.__traceback__),
-        )
 
 
 async def complete_xlsx_csv_transformation(
@@ -192,6 +126,14 @@ async def complete_xlsx_csv_transformation(
             raise XlsxCsvTransformationCompletionAssetNotAvailableError(
                 "The source file asset is unavailable during transformation completion."
             )
+        if (
+            source_asset.original_filename is None
+            or source_asset.storage_backend is None
+            or source_asset.storage_key is None
+        ):
+            raise XlsxCsvTransformationCompletionIntegrityError(
+                "The available source asset is missing required file metadata."
+            )
         source_project_id = source_asset.project_id
         source_filename = source_asset.original_filename
         storage_backend_name = source_asset.storage_backend
@@ -202,12 +144,34 @@ async def complete_xlsx_csv_transformation(
     size_bytes = len(csv_bytes)
     sha256 = hashlib.sha256(csv_bytes).hexdigest()
     storage = create_storage_backend_for(storage_backend_name, settings)
-    object_published_here = False
 
     try:
-        if await storage.exists(storage_key):
-            await _verify_stored_csv(
-                storage,
+
+        async def begin_intent_write() -> None:
+            await begin_transformation_storage_write(
+                session,
+                claim,
+                transformation_id=result.transformation_id,
+                storage_backend=storage_backend_name,
+                storage_key=storage_key,
+            )
+
+        async def mark_intent_published() -> None:
+            await mark_transformation_storage_published(
+                session,
+                transformation_id=result.transformation_id,
+                storage_backend=storage_backend_name,
+                storage_key=storage_key,
+            )
+
+        existing = await storage.inspect_with_intent(
+            storage_key,
+            before_write=begin_intent_write,
+            after_write=mark_intent_published,
+        )
+        if existing is not None:
+            _validate_stored_object(
+                existing,
                 storage_key=storage_key,
                 size_bytes=size_bytes,
                 sha256=sha256,
@@ -216,25 +180,32 @@ async def complete_xlsx_csv_transformation(
             with TemporaryDirectory(prefix="forgestruct-xlsx-csv-") as temporary_directory:
                 source = Path(temporary_directory) / "worksheet.csv"
                 source.write_bytes(csv_bytes)
-                try:
-                    await storage.store(source, storage_key)
-                except StorageObjectAlreadyExistsError:
-                    await _verify_stored_csv(
-                        storage,
-                        storage_key=storage_key,
-                        size_bytes=size_bytes,
-                        sha256=sha256,
-                    )
-                else:
-                    object_published_here = True
-                    await _verify_stored_csv(
-                        storage,
-                        storage_key=storage_key,
-                        size_bytes=size_bytes,
-                        sha256=sha256,
-                    )
+                stored = await storage.store_with_intent(
+                    source,
+                    storage_key,
+                    before_write=begin_intent_write,
+                    after_write=mark_intent_published,
+                )
+                _validate_stored_object(
+                    stored,
+                    storage_key=storage_key,
+                    size_bytes=size_bytes,
+                    sha256=sha256,
+                )
 
         async with session.begin():
+            locked_source_asset = await session.scalar(
+                select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
+            )
+            if locked_source_asset is None:
+                raise XlsxCsvTransformationCompletionIntegrityError(
+                    "Transformation source disappeared before completion."
+                )
+            if locked_source_asset.status != FileAssetStatus.AVAILABLE:
+                raise XlsxCsvTransformationCompletionAssetNotAvailableError(
+                    "The source file asset is unavailable during transformation completion."
+                )
+
             operation_update = (
                 update(ProcessingOperation)
                 .where(
@@ -306,16 +277,9 @@ async def complete_xlsx_csv_transformation(
                 )
                 .with_for_update()
             )
-            locked_source_asset = await session.scalar(
-                select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
-            )
-            if locked_transformation is None or locked_source_asset is None:
+            if locked_transformation is None:
                 raise XlsxCsvTransformationCompletionIntegrityError(
                     "Transformation provenance disappeared before completion."
-                )
-            if locked_source_asset.status != FileAssetStatus.AVAILABLE:
-                raise XlsxCsvTransformationCompletionAssetNotAvailableError(
-                    "The source file asset is unavailable during transformation completion."
                 )
             if locked_source_asset.project_id != source_project_id:
                 raise XlsxCsvTransformationCompletionIntegrityError(
@@ -368,21 +332,17 @@ async def complete_xlsx_csv_transformation(
             session.add(asset)
             await session.flush()
             locked_transformation.output_file_asset_id = asset.id
+            await attach_transformation_output_intent(
+                session,
+                transformation_id=locked_transformation.id,
+                storage_backend=storage_backend_name,
+                storage_key=storage_key,
+                asset_id=asset.id,
+            )
             await session.flush()
 
             return asset
     except XlsxCsvTransformationLeaseLostError:
-        raise
-    except Exception:
-        if object_published_here:
-            await _compensate_unreferenced_object(
-                session,
-                storage,
-                claim=claim,
-                transformation_id=result.transformation_id,
-                storage_backend=storage_backend_name,
-                storage_key=storage_key,
-            )
         raise
 
 

@@ -60,13 +60,17 @@ async def extract_file_asset_docx(
             raise FileAssetNotAvailableError(
                 f"File asset '{file_asset_id}' is not available for extraction."
             )
+        if asset.storage_backend is None or asset.storage_key is None:
+            raise FileAssetNotAvailableError("The available file asset has no storage locator.")
+        storage_backend_name = asset.storage_backend
+        storage_key = asset.storage_key
 
     effective_settings = settings if settings is not None else get_settings()
-    storage = create_storage_backend_for(asset.storage_backend, effective_settings)
+    storage = create_storage_backend_for(storage_backend_name, effective_settings)
     input_directory = DocxInputDirectory()
     try:
         temporary_docx = input_directory.path / "asset.docx"
-        await _copy_asset_to_input_directory(storage, asset.storage_key, temporary_docx)
+        await _copy_asset_to_input_directory(storage, storage_key, temporary_docx)
         return await extract_docx(
             temporary_docx,
             effective_settings,

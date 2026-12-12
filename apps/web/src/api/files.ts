@@ -1,5 +1,5 @@
 import type { components } from "@/api/generated/schema";
-import { apiGet, apiPost, apiUpload, type UploadProgress } from "@/api/client";
+import { apiGet, apiPost, apiRequest, apiUpload, type UploadProgress } from "@/api/client";
 
 export type FileAsset = components["schemas"]["FileAssetResponse"];
 export type FileRegistrationResponse = components["schemas"]["FileRegistrationResponse"];
@@ -7,6 +7,23 @@ export type FileRegistrationStatusResponse = components["schemas"]["FileRegistra
 export type ProcessingOperationResponse = components["schemas"]["ProcessingOperationResponse"];
 export type FileActivityItem = components["schemas"]["FileActivityItem"];
 export type FileActivityPageResponse = components["schemas"]["FileActivityPageResponse"];
+
+export interface FileDeletionResponse {
+  operation_id: string;
+  status: ProcessingOperationResponse["status"];
+  attempt_count: number;
+}
+
+export interface FilePurgeStatusResponse {
+  id: string;
+  file_asset_id: string;
+  operation_type: "file_purge";
+  status: ProcessingOperationResponse["status"];
+  attempt_count: number;
+  last_error_code: string | null;
+  created_at: string;
+  updated_at: string;
+}
 
 export type ExtractionKind = "pdf" | "docx" | "xlsx" | "csv";
 
@@ -35,6 +52,12 @@ export const filesApi = {
     return apiPost(`/files/${encodeURIComponent(fileAssetId)}/${kind}-extraction`);
   },
   processingStatus(operationId: string): Promise<ProcessingOperationResponse> {
+    return apiGet(`/processing-operations/${encodeURIComponent(operationId)}`);
+  },
+  delete(fileAssetId: string): Promise<FileDeletionResponse> {
+    return apiRequest(`/files/${encodeURIComponent(fileAssetId)}`, { method: "DELETE" });
+  },
+  filePurgeStatus(operationId: string): Promise<FilePurgeStatusResponse> {
     return apiGet(`/processing-operations/${encodeURIComponent(operationId)}`);
   },
   activity(

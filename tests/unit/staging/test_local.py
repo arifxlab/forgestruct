@@ -1,7 +1,5 @@
 import asyncio
-import threading
 from collections.abc import AsyncIterable
-from pathlib import Path
 
 import pytest
 from backend.app.staging.exceptions import (
@@ -38,9 +36,10 @@ async def test_stage_publishes_complete_object(staging, tmp_path) -> None:
 
     assert result.staging_key == STAGING_KEY
     assert result.size_bytes == len(CONTENT)
-    assert result.path.is_file()
-    assert result.path.read_bytes() == CONTENT
-    assert result.path.parent.name == "ready"
+    ready_path = staging._ready / STAGING_KEY
+    assert ready_path.is_file()
+    assert ready_path.read_bytes() == CONTENT
+    assert not hasattr(result, "path")
 
 
 @pytest.mark.asyncio
@@ -240,7 +239,7 @@ async def test_inspect_detects_modified_content(staging) -> None:
         1024,
     )
 
-    result.path.write_bytes(b"modified content")
+    (staging._ready / STAGING_KEY).write_bytes(b"modified content")
 
     metadata = await staging.inspect(STAGING_KEY)
 
@@ -255,27 +254,28 @@ async def test_inspect_rejects_missing_object(staging) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_ready_path_returns_existing_object(staging) -> None:
+async def test_consume_ready_scopes_ready_path_access(staging) -> None:
     result = await staging.stage(
         byte_chunks(CONTENT),
         STAGING_KEY,
         1024,
     )
 
-    ready_path = await staging.get_ready_path(STAGING_KEY)
-
-    assert ready_path == result.path
+    async with staging.consume_ready(STAGING_KEY) as ready_path:
+        assert ready_path == staging._ready / result.staging_key
+        assert ready_path.read_bytes() == CONTENT
 
 
 @pytest.mark.asyncio
-async def test_get_ready_path_rejects_missing_object(staging) -> None:
+async def test_consume_ready_rejects_missing_object(staging) -> None:
     with pytest.raises(StagingObjectNotFoundError):
-        await staging.get_ready_path(STAGING_KEY)
+        async with staging.consume_ready(STAGING_KEY):
+            pytest.fail("Missing ready objects must not be yielded.")
 
 
 @pytest.mark.asyncio
 async def test_delete_ready_removes_object(staging) -> None:
-    result = await staging.stage(
+    await staging.stage(
         byte_chunks(CONTENT),
         STAGING_KEY,
         1024,
@@ -283,7 +283,7 @@ async def test_delete_ready_removes_object(staging) -> None:
 
     await staging.delete_ready(STAGING_KEY)
 
-    assert not result.path.exists()
+    assert not (staging._ready / STAGING_KEY).exists()
 
 
 @pytest.mark.asyncio
@@ -293,29 +293,33 @@ async def test_delete_ready_is_idempotent(staging) -> None:
 
 
 @pytest.mark.asyncio
+async def test_ready_deletion_waits_for_scoped_consumption(staging) -> None:
+    await staging.stage(byte_chunks(CONTENT), STAGING_KEY, 1024)
+
+    async with staging.consume_ready(STAGING_KEY) as ready_path:
+        deletion = asyncio.create_task(staging.delete_ready(STAGING_KEY))
+        await asyncio.sleep(0.05)
+        assert not deletion.done()
+        assert ready_path.read_bytes() == CONTENT
+
+    await deletion
+    assert not (staging._ready / STAGING_KEY).exists()
+
+
+@pytest.mark.asyncio
 async def test_concurrent_delete_ready_is_idempotent(
     staging,
-    monkeypatch,
 ) -> None:
-    result = await staging.stage(
+    await staging.stage(
         byte_chunks(CONTENT),
         STAGING_KEY,
         1024,
     )
-    unlink_barrier = threading.Barrier(2)
-    original_unlink = Path.unlink
-
-    def synchronized_unlink(path: Path, missing_ok: bool = False) -> None:
-        if path == result.path:
-            unlink_barrier.wait(timeout=5)
-        original_unlink(path, missing_ok=missing_ok)
-
-    monkeypatch.setattr(Path, "unlink", synchronized_unlink)
     await asyncio.gather(
         staging.delete_ready(STAGING_KEY),
         staging.delete_ready(STAGING_KEY),
     )
-    assert not result.path.exists()
+    assert not (staging._ready / STAGING_KEY).exists()
 
 
 @pytest.mark.asyncio
@@ -336,7 +340,7 @@ async def test_delete_incoming_is_idempotent(staging) -> None:
 
 
 @pytest.mark.asyncio
-async def test_get_ready_path_rejects_symlink(staging, tmp_path) -> None:
+async def test_consume_ready_rejects_symlink(staging, tmp_path) -> None:
     ready = staging._ready / STAGING_KEY
     ready.parent.mkdir(parents=True)
 
@@ -349,7 +353,8 @@ async def test_get_ready_path_rejects_symlink(staging, tmp_path) -> None:
         pytest.skip("Symbolic link creation is unavailable.")
 
     with pytest.raises(StagingBackendError, match="regular file"):
-        await staging.get_ready_path(STAGING_KEY)
+        async with staging.consume_ready(STAGING_KEY):
+            pytest.fail("A symlink must not be yielded as a ready object.")
 
 
 @pytest.mark.asyncio
@@ -374,7 +379,7 @@ async def test_delete_ready_rejects_symlink(staging, tmp_path) -> None:
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "operation",
-    ["inspect", "get_ready_path", "delete_ready", "delete_incoming"],
+    ["inspect", "delete_ready", "delete_incoming"],
 )
 async def test_lifecycle_operations_reject_replaced_root_symlink(
     staging,
@@ -416,7 +421,7 @@ async def test_lifecycle_operations_reject_replaced_root_symlink(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("operation", ["inspect", "get_ready_path", "delete_ready"])
+@pytest.mark.parametrize("operation", ["inspect", "consume_ready", "delete_ready"])
 async def test_ready_directory_symlink_is_rejected(
     staging,
     tmp_path,
@@ -435,7 +440,11 @@ async def test_ready_directory_symlink_is_rejected(
         pytest.skip("Symbolic link creation is unavailable.")
 
     with pytest.raises(StagingBackendError, match="Ready staging path must be a real directory"):
-        await getattr(staging, operation)(STAGING_KEY)
+        if operation == "consume_ready":
+            async with staging.consume_ready(STAGING_KEY):
+                pytest.fail("A replaced ready directory must not be consumed.")
+        else:
+            await getattr(staging, operation)(STAGING_KEY)
 
     assert external_ready.read_bytes() == CONTENT
 
@@ -484,16 +493,21 @@ async def test_concurrent_uploads_cannot_claim_the_same_staging_key(
     )
     await upload_started.wait()
 
-    with pytest.raises(StagingObjectAlreadyExistsError):
-        await staging.stage(
+    competing_upload = asyncio.create_task(
+        staging.stage(
             byte_chunks(b"competing content"),
             STAGING_KEY,
             1024,
         )
+    )
+    await asyncio.sleep(0.05)
+    assert not competing_upload.done()
 
     release_upload.set()
     result = await first_upload
-    assert result.path.read_bytes() == CONTENT
+    with pytest.raises(StagingObjectAlreadyExistsError):
+        await competing_upload
+    assert (staging._ready / result.staging_key).read_bytes() == CONTENT
     assert result.size_bytes == len(CONTENT)
 
     metadata = await staging.inspect(STAGING_KEY)

@@ -5,7 +5,7 @@ from uuid import UUID
 from sqlalchemy import and_, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.models.enums import WorkspaceRole
+from backend.app.models.enums import FileAssetStatus, WorkspaceRole
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.project import Project
 from backend.app.models.workspace import Workspace
@@ -52,7 +52,10 @@ async def list_project_files(
     after_created_at: datetime | None = None,
     after_id: UUID | None = None,
 ) -> ProjectFilePage:
-    statement = select(FileAsset).where(FileAsset.project_id == project_id)
+    statement = select(FileAsset).where(
+        FileAsset.project_id == project_id,
+        FileAsset.status != FileAssetStatus.DELETED,
+    )
     if after_created_at is not None and after_id is not None:
         statement = statement.where(
             or_(

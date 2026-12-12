@@ -5,6 +5,7 @@ from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
+from backend.app.services.storage_write_intents import attach_registration_intents
 from backend.app.storage.types import StoredObjectMetadata
 
 
@@ -182,5 +183,6 @@ async def complete_file_registration(
 
         session.add(asset)
         await session.flush()
+        await attach_registration_intents(session, created_operation, asset.id)
 
         return asset

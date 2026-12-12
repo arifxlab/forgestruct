@@ -268,6 +268,22 @@ async def test_csv_operation_dispatches_csv_extractor_and_completes(
 
 
 @pytest.mark.asyncio
+async def test_file_purge_operation_dispatches_purge_worker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = replace(build_claim(), operation_type=ProcessingOperationType.FILE_PURGE.value)
+    purge = AsyncMock()
+    monkeypatch.setattr(executor_module, "purge_file_asset", purge)
+    executor, session_factory, _ = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    assert result.operation_id == claim.operation_id
+    purge.assert_awaited_once_with(claim, session_factory, executor._settings)
+
+
+@pytest.mark.asyncio
 async def test_successful_execution_extracts_then_completes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

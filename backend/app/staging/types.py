@@ -1,5 +1,4 @@
 from dataclasses import dataclass
-from pathlib import Path
 
 
 @dataclass(frozen=True, slots=True)
@@ -7,7 +6,6 @@ class StagedObject:
     """Immutable metadata for a durably published staging object."""
 
     staging_key: str
-    path: Path
     size_bytes: int
     sha256: str
 

@@ -1,16 +1,25 @@
-import asyncio
 import hashlib
 import os
 import shutil
 import stat
-import tempfile
+from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from pathlib import Path
+from typing import TypeVar
 from uuid import UUID
 
 from backend.app.core.logging import get_logger
+from backend.app.filesystem_gates import (
+    FileSystemGate,
+    acquire_filesystem_gates,
+    hold_filesystem_gate,
+    hold_filesystem_gates,
+    run_blocking_to_completion,
+)
 from backend.app.storage.types import StoredObjectMetadata
 
 logger = get_logger(__name__)
+_T = TypeVar("_T")
 
 
 class StorageError(Exception):
@@ -82,6 +91,47 @@ class LocalStorageBackend:
 
         return object_path
 
+    def gate_for_key(self, storage_key: str) -> FileSystemGate:
+        canonical_key = self._validate_storage_key(storage_key)
+        return FileSystemGate(self._root, "local-storage-object", canonical_key)
+
+    def gate_for_destination(self, destination: str | Path) -> FileSystemGate:
+        canonical_destination = os.path.normcase(
+            os.path.normpath(str(Path(destination).expanduser().resolve()))
+        )
+        return FileSystemGate(
+            self._root,
+            "local-storage-copy-destination",
+            canonical_destination,
+        )
+
+    def _copy_temporary_path(self, destination: Path) -> Path:
+        canonical_destination = os.path.normcase(
+            os.path.normpath(str(Path(destination).expanduser().resolve()))
+        )
+        temporary_name = hashlib.sha256(canonical_destination.encode("utf-8")).hexdigest()
+        return Path(destination).parent / f".forgestruct-copy-{temporary_name}.tmp"
+
+    @staticmethod
+    def gate_for_temporary_source(source: str | Path) -> FileSystemGate | None:
+        canonical_source = Path(source).expanduser().resolve()
+        if not (
+            canonical_source.name.startswith("forgestruct-") and canonical_source.suffix == ".stage"
+        ):
+            return None
+        return FileSystemGate(
+            canonical_source.parent,
+            "local-upload-temporary-source",
+            str(canonical_source),
+        )
+
+    def gate_for_copy_temporary(self, temporary_path: str | Path) -> FileSystemGate:
+        return FileSystemGate(
+            self._root,
+            "local-storage-copy-temporary",
+            Path(temporary_path).name,
+        )
+
     @staticmethod
     def _validate_source(source: Path) -> None:
         """Require a regular, non-symlink staged source file."""
@@ -101,19 +151,23 @@ class LocalStorageBackend:
 
         source = Path(source)
         destination = self._get_object_path(storage_key)
-        temporary_path: Path | None = None
+        temporary_path = self._root / f".upload-{storage_key}.tmp"
 
         self._ensure_root()
         self._validate_source(source)
 
         try:
             try:
-                descriptor, temporary_name = tempfile.mkstemp(
-                    prefix=".upload-",
-                    suffix=".tmp",
-                    dir=self._root,
-                )
-                temporary_path = Path(temporary_name)
+                try:
+                    temporary_stat = temporary_path.lstat()
+                except FileNotFoundError:
+                    temporary_stat = None
+                if temporary_stat is not None:
+                    if not stat.S_ISREG(temporary_stat.st_mode):
+                        raise StorageBackendError("Temporary storage path is not a regular file.")
+                    temporary_path.unlink()
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+                descriptor = os.open(temporary_path, flags, 0o600)
 
                 with os.fdopen(descriptor, "wb") as temporary_file:
                     with source.open("rb") as source_file:
@@ -135,31 +189,30 @@ class LocalStorageBackend:
                 raise StorageBackendError("Unable to persist the staged file.") from exc
 
         finally:
-            if temporary_path is not None:
-                cleanup_error: Exception | None = None
+            cleanup_error: Exception | None = None
 
-                for _ in range(2):
-                    try:
-                        temporary_path.unlink(missing_ok=True)
-                        cleanup_error = None
-                        break
-                    except Exception as exc:
-                        cleanup_error = exc
+            for _ in range(2):
+                try:
+                    temporary_path.unlink(missing_ok=True)
+                    cleanup_error = None
+                    break
+                except Exception as exc:
+                    cleanup_error = exc
 
-                if cleanup_error is not None:
-                    logger.warning(
-                        "Unable to clean up temporary storage file",
-                        extra={
-                            "event": "storage_temporary_file_cleanup_failed",
-                            "storage_key": storage_key,
-                            "temporary_path": str(temporary_path),
-                        },
-                        exc_info=(
-                            type(cleanup_error),
-                            cleanup_error,
-                            cleanup_error.__traceback__,
-                        ),
-                    )
+            if cleanup_error is not None:
+                logger.warning(
+                    "Unable to clean up temporary storage file",
+                    extra={
+                        "event": "storage_temporary_file_cleanup_failed",
+                        "storage_key": storage_key,
+                        "temporary_path": str(temporary_path),
+                    },
+                    exc_info=(
+                        type(cleanup_error),
+                        cleanup_error,
+                        cleanup_error.__traceback__,
+                    ),
+                )
 
     def _copy_to_sync(self, storage_key: str, destination: Path) -> None:
         """Copy a stored object without following symlinks or overwriting files."""
@@ -210,15 +263,12 @@ class LocalStorageBackend:
                 raise StorageBackendError("Stored object is not a regular file.")
 
             try:
-                temporary_descriptor, temporary_name = tempfile.mkstemp(
-                    prefix=".forgestruct-copy-",
-                    suffix=".tmp",
-                    dir=destination.parent,
-                )
+                temporary_path = self._copy_temporary_path(destination)
+                temporary_path.unlink(missing_ok=True)
+                flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
+                temporary_descriptor = os.open(temporary_path, flags, 0o600)
             except OSError as exc:
                 raise StorageBackendError("Unable to create a temporary destination file.") from exc
-
-            temporary_path = Path(temporary_name)
 
             source_file = os.fdopen(source_descriptor, "rb")
             source_descriptor = None
@@ -313,25 +363,29 @@ class LocalStorageBackend:
         )
 
     def _delete_sync(self, storage_key: str) -> None:
-        """Delete a stored object without following symlinks."""
+        """Delete the final object and deterministic write temp without following links."""
 
         destination = self._get_object_path(storage_key)
         self._ensure_root()
+        temporary_path = self._root / f".upload-{storage_key}.tmp"
 
-        try:
-            object_stat = destination.lstat()
-        except FileNotFoundError:
-            return
-        except OSError as exc:
-            raise StorageBackendError("Unable to inspect stored object.") from exc
+        for path in (destination, temporary_path):
+            try:
+                object_stat = path.lstat()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StorageBackendError("Unable to inspect stored object.") from exc
 
-        if not stat.S_ISREG(object_stat.st_mode):
-            raise StorageBackendError("Stored object is not a regular file.")
+            if not stat.S_ISREG(object_stat.st_mode):
+                raise StorageBackendError("Stored object is not a regular file.")
 
-        try:
-            destination.unlink()
-        except OSError as exc:
-            raise StorageBackendError("Unable to delete stored object.") from exc
+            try:
+                path.unlink()
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                raise StorageBackendError("Unable to delete stored object.") from exc
 
     def _exists_sync(self, storage_key: str) -> bool:
         """Check for a regular stored object without following symlinks."""
@@ -351,27 +405,201 @@ class LocalStorageBackend:
 
         return True
 
+    def _delete_temporary_sync(self, temporary_key: str) -> None:
+        if Path(temporary_key).name != temporary_key or not temporary_key.endswith(".tmp"):
+            raise StorageBackendError("Storage temporary key is invalid.")
+        self._ensure_root()
+        temporary_path = self._root / temporary_key
+        try:
+            temporary_stat = temporary_path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise StorageBackendError("Unable to inspect storage temporary file.") from exc
+        if not stat.S_ISREG(temporary_stat.st_mode):
+            raise StorageBackendError("Storage temporary path is not a regular file.")
+        try:
+            temporary_path.unlink()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise StorageBackendError("Unable to delete storage temporary file.") from exc
+
+    def _store_with_gates_sync(
+        self,
+        source: Path,
+        storage_key: str,
+    ) -> None:
+        gates = [self.gate_for_key(storage_key)]
+        source_gate = self.gate_for_temporary_source(source)
+        if source_gate is not None:
+            gates.append(source_gate)
+        with acquire_filesystem_gates(gates):
+            self._store_sync(source, storage_key)
+
+    def _copy_with_gates_sync(self, storage_key: str, destination: Path) -> None:
+        temporary_path = self._copy_temporary_path(destination)
+        with acquire_filesystem_gates(
+            (
+                self.gate_for_key(storage_key),
+                self.gate_for_destination(destination),
+                self.gate_for_copy_temporary(temporary_path),
+            )
+        ):
+            self._copy_to_sync(storage_key, destination)
+
+    def _run_key_operation_sync(self, storage_key: str, operation: Callable[..., _T]) -> _T:
+        with acquire_filesystem_gates((self.gate_for_key(storage_key),)):
+            return operation(storage_key)
+
     async def store(self, source: Path, storage_key: str) -> None:
         """Persist a staged file under a platform-generated key."""
 
-        await asyncio.to_thread(self._store_sync, source, storage_key)
+        await run_blocking_to_completion(self._store_with_gates_sync, source, storage_key)
+
+    async def store_from_staging(
+        self,
+        staging: object,
+        staging_key: str,
+        storage_key: str,
+        *,
+        before_write: Callable[[], Awaitable[None]] | None = None,
+        after_write: Callable[[], Awaitable[None]] | None = None,
+    ) -> StoredObjectMetadata:
+        """Consume a ready staging object while holding both object gates."""
+
+        gate_for_key = getattr(staging, "gate_for_key", None)
+        ready_path_sync = getattr(staging, "_get_ready_path_sync", None)
+        if not callable(gate_for_key) or not callable(ready_path_sync):
+            raise TypeError("Staging backend does not support coordinated local consumption.")
+
+        async with hold_filesystem_gates(
+            (self.gate_for_key(storage_key), gate_for_key(staging_key))
+        ):
+            source = await run_blocking_to_completion(ready_path_sync, staging_key)
+            if before_write is not None:
+                await before_write()
+            with suppress(StorageObjectAlreadyExistsError):
+                await run_blocking_to_completion(self._store_sync, source, storage_key)
+            metadata = await run_blocking_to_completion(self._inspect_sync, storage_key)
+            if after_write is not None:
+                await after_write()
+            return metadata
+
+    async def inspect_with_intent(
+        self,
+        storage_key: str,
+        *,
+        before_write: Callable[[], Awaitable[None]],
+        after_write: Callable[[], Awaitable[None]],
+    ) -> StoredObjectMetadata | None:
+        """Inspect an existing object and validate its intent under the object gate."""
+
+        async with hold_filesystem_gates((self.gate_for_key(storage_key),)):
+            try:
+                metadata = await run_blocking_to_completion(self._inspect_sync, storage_key)
+            except StorageObjectNotFoundError:
+                return None
+            await before_write()
+            await after_write()
+            return metadata
+
+    async def store_with_intent(
+        self,
+        source: Path,
+        storage_key: str,
+        *,
+        before_write: Callable[[], Awaitable[None]],
+        after_write: Callable[[], Awaitable[None]],
+    ) -> StoredObjectMetadata:
+        """Validate and record a durable intent while its object gate is held."""
+
+        gates = [self.gate_for_key(storage_key)]
+        source_gate = self.gate_for_temporary_source(source)
+        if source_gate is not None:
+            gates.append(source_gate)
+        async with hold_filesystem_gates(gates):
+            await before_write()
+            with suppress(StorageObjectAlreadyExistsError):
+                await run_blocking_to_completion(self._store_sync, source, storage_key)
+            metadata = await run_blocking_to_completion(self._inspect_sync, storage_key)
+            await after_write()
+            return metadata
 
     async def copy_to(self, storage_key: str, destination: Path) -> None:
         """Copy a stored object to a local destination without overwriting it."""
 
-        await asyncio.to_thread(self._copy_to_sync, storage_key, destination)
+        await run_blocking_to_completion(self._copy_with_gates_sync, storage_key, destination)
 
     async def inspect(self, storage_key: str) -> StoredObjectMetadata:
         """Verify actual stored-object content metadata."""
 
-        return await asyncio.to_thread(self._inspect_sync, storage_key)
+        return await run_blocking_to_completion(
+            self._run_key_operation_sync,
+            storage_key,
+            self._inspect_sync,
+        )
 
     async def delete(self, storage_key: str) -> None:
         """Delete a stored object by its storage key."""
 
-        await asyncio.to_thread(self._delete_sync, storage_key)
+        await run_blocking_to_completion(
+            self._run_key_operation_sync,
+            storage_key,
+            self._delete_sync,
+        )
+
+    async def delete_with_intent(
+        self,
+        storage_key: str,
+        *,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        async with hold_filesystem_gate(self.gate_for_key(storage_key)):
+            if not await before_delete():
+                return False
+            await run_blocking_to_completion(self._delete_sync, storage_key)
+            await after_delete()
+            return True
+
+    async def delete_temporary_with_intent(
+        self,
+        temporary_key: str,
+        *,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        if Path(temporary_key).name != temporary_key or not temporary_key.endswith(".tmp"):
+            raise StorageBackendError("Storage temporary key is invalid.")
+        if temporary_key.startswith(".upload-"):
+            object_key = temporary_key[len(".upload-") : -len(".tmp")]
+            try:
+                normalized_key = str(UUID(object_key))
+            except ValueError:
+                normalized_key = ""
+            gate = (
+                self.gate_for_key(normalized_key)
+                if normalized_key == object_key
+                else FileSystemGate(self._root, "local-storage-legacy-temporary", temporary_key)
+            )
+        elif temporary_key.startswith(".forgestruct-copy-"):
+            gate = self.gate_for_copy_temporary(self._root / temporary_key)
+        else:
+            gate = FileSystemGate(self._root, "local-storage-legacy-temporary", temporary_key)
+
+        async with hold_filesystem_gate(gate):
+            if not await before_delete():
+                return False
+            await run_blocking_to_completion(self._delete_temporary_sync, temporary_key)
+            await after_delete()
+            return True
 
     async def exists(self, storage_key: str) -> bool:
         """Check whether a stored object exists."""
 
-        return await asyncio.to_thread(self._exists_sync, storage_key)
+        return await run_blocking_to_completion(
+            self._run_key_operation_sync,
+            storage_key,
+            self._exists_sync,
+        )

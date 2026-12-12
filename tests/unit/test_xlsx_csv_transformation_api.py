@@ -272,7 +272,12 @@ def test_reader_cannot_submit_transformation(
     user = SimpleNamespace(id=uuid4())
     auth_session = AsyncMock(spec=AsyncSession)
     auth_session.execute.return_value.one_or_none = Mock(
-        return_value=(source.project_id, uuid4(), WorkspaceRole.VIEWER)
+        return_value=(
+            source.project_id,
+            uuid4(),
+            WorkspaceRole.VIEWER,
+            FileAssetStatus.AVAILABLE,
+        )
     )
 
     async def override_auth_db_session() -> AsyncGenerator[AsyncSession, None]:
