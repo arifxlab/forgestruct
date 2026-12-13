@@ -13,6 +13,7 @@ class FileActivityItem(BaseModel):
         "processing_operation",
         "xlsx_csv_transformation",
     ]
+    transformation_identifier: str | None = None
     source_id: UUID
     file_asset_id: UUID
     status: str

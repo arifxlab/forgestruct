@@ -177,6 +177,19 @@ describe("extraction results", () => {
           }],
         }));
       }
+      if (url === "/api/projects/project-1/transformation-capabilities?source_format=xlsx") {
+        return Promise.resolve(jsonResponse({
+          items: [{
+            identifier: "xlsx-to-csv",
+            source_format: "xlsx",
+            target_format: "csv",
+            output_extension: ".csv",
+            output_media_type: "text/csv",
+          }],
+          source_formats: ["xlsx"],
+          target_formats: ["csv"],
+        }));
+      }
       if (url.startsWith("/api/files/asset-1/xlsx-extraction/worksheets/")) {
         const path = new URL(url, "http://test").pathname;
         const worksheetId = path.split("/")[6];
@@ -259,6 +272,19 @@ describe("extraction results", () => {
             created_at: "2026-01-01T00:00:00Z",
             updated_at: "2026-01-01T00:00:00Z",
           }],
+        }));
+      }
+      if (url === "/api/projects/project-1/transformation-capabilities?source_format=xlsx") {
+        return Promise.resolve(jsonResponse({
+          items: [{
+            identifier: "xlsx-to-csv",
+            source_format: "xlsx",
+            target_format: "csv",
+            output_extension: ".csv",
+            output_media_type: "text/csv",
+          }],
+          source_formats: ["xlsx"],
+          target_formats: ["csv"],
         }));
       }
       if (url.startsWith("/api/files/asset-1/xlsx-extraction/worksheets/")) {

@@ -17,12 +17,21 @@ from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction, XlsxExtractionWorksheet
+from backend.app.services.csv_json_transformer import (
+    CSV_TO_JSON_TRANSFORMATION_ID,
+    CsvJsonTransformationResult,
+)
+from backend.app.services.json_csv_transformer import (
+    JSON_TO_CSV_TRANSFORMATION_ID,
+    JsonCsvTransformationResult,
+)
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.storage_write_intents import (
     attach_transformation_output_intent,
     begin_transformation_storage_write,
     mark_transformation_storage_published,
 )
+from backend.app.services.transformation_engine import TransformationExecutionResult
 from backend.app.services.xlsx_csv_transformer import XlsxCsvTransformationResult
 from backend.app.storage.factory import create_storage_backend_for
 from backend.app.storage.types import StoredObjectMetadata
@@ -73,47 +82,127 @@ def _output_filename(source_filename: str, worksheet_name: str) -> str:
     return filename
 
 
+def _transformation_output_filename(
+    source_filename: str,
+    output_extension: str,
+    *,
+    worksheet_name: str | None,
+) -> str:
+    if worksheet_name is not None:
+        return _output_filename(source_filename, worksheet_name)
+    source_stem = re.sub(
+        r'[<>:"/\\|?*\x00-\x1f]',
+        "_",
+        Path(source_filename).stem,
+    ).strip(" .") or "file"
+    filename = f"{source_stem}{output_extension}"
+    if len(filename) > 255:
+        filename = f"{filename[:255 - len(output_extension)]}{output_extension}"
+    return filename
+
+
+def _validate_transformation_output(
+    result: (
+        XlsxCsvTransformationResult | CsvJsonTransformationResult | JsonCsvTransformationResult
+    ),
+) -> tuple[str, str]:
+    if isinstance(result, CsvJsonTransformationResult):
+        content = result.json_bytes
+    else:
+        content = result.csv_bytes
+    if not isinstance(content, bytes):
+        raise XlsxCsvTransformationCompletionIntegrityError(
+            "Transformation output must contain serialized bytes."
+        )
+    transformation_output = result.transformation_output
+    if not isinstance(result, XlsxCsvTransformationResult) and transformation_output is None:
+        raise XlsxCsvTransformationCompletionIntegrityError(
+            "Transformation output is missing registry metadata."
+        )
+    if isinstance(result, XlsxCsvTransformationResult):
+        expected = ("xlsx-to-csv", "xlsx", "csv", ".csv", "text/csv")
+    elif isinstance(result, CsvJsonTransformationResult):
+        expected = (CSV_TO_JSON_TRANSFORMATION_ID, "csv", "json", ".json", "application/json")
+    else:
+        expected = (JSON_TO_CSV_TRANSFORMATION_ID, "json", "csv", ".csv", "text/csv")
+    transformation_id, source_format, target_format, output_extension, output_media_type = expected
+    if transformation_output is not None and (
+        transformation_output.transformation_id != transformation_id
+        or transformation_output.source_format.value != source_format
+        or transformation_output.target_format.value != target_format
+        or transformation_output.content != content
+        or transformation_output.output_extension != output_extension
+        or transformation_output.output_media_type != output_media_type
+        or transformation_output.size_bytes != len(content)
+        or transformation_output.sha256 != hashlib.sha256(content).hexdigest()
+    ):
+        raise XlsxCsvTransformationCompletionIntegrityError(
+            "Transformation output metadata does not match the generated content."
+        )
+    return output_extension, output_media_type
+
+
+def _validate_output_provenance(
+    transformation_output: TransformationExecutionResult | None,
+    *,
+    source_file_asset_id: UUID,
+    source_worksheet_id: UUID | None,
+) -> None:
+    if transformation_output is not None and (
+        transformation_output.provenance.get("source_file_asset_id")
+        != str(source_file_asset_id)
+        or (
+            source_worksheet_id is not None
+            and transformation_output.provenance.get("source_worksheet_id")
+            != str(source_worksheet_id)
+        )
+        or (
+            source_worksheet_id is None
+            and "source_worksheet_id" in transformation_output.provenance
+        )
+    ):
+        raise XlsxCsvTransformationCompletionIntegrityError(
+            "Transformation provenance does not match its source asset."
+        )
+
+
 async def complete_xlsx_csv_transformation(
     session: AsyncSession,
     claim: ProcessingClaim,
-    result: XlsxCsvTransformationResult,
+    result: (
+        XlsxCsvTransformationResult | CsvJsonTransformationResult | JsonCsvTransformationResult
+    ),
     *,
     settings: Settings,
 ) -> FileAsset:
-    """Publish and atomically register a transformed CSV under the worker lease."""
+    """Publish a transformation result under the existing fenced worker lease."""
 
     if session.in_transaction():
         raise RuntimeError(
             "XLSX CSV transformation completion requires ownership of the session transaction."
         )
-    if not isinstance(result, XlsxCsvTransformationResult) or not isinstance(
-        result.csv_bytes,
-        bytes,
+    if not isinstance(
+        result,
+        (XlsxCsvTransformationResult, CsvJsonTransformationResult, JsonCsvTransformationResult),
     ):
         raise XlsxCsvTransformationCompletionIntegrityError(
-            "Transformation output must contain serialized CSV bytes."
+            "Transformation output must contain serialized bytes."
         )
+    transformation_output = result.transformation_output
+    output_extension, output_media_type = _validate_transformation_output(result)
+    if isinstance(result, CsvJsonTransformationResult):
+        content = result.json_bytes
+    else:
+        content = result.csv_bytes
 
     async with session.begin():
         context = await session.execute(
-            select(XlsxCsvTransformation, FileAsset, XlsxExtractionWorksheet)
-            .join(
-                FileAsset,
-                FileAsset.id == XlsxCsvTransformation.source_file_asset_id,
-            )
-            .join(
-                XlsxExtractionWorksheet,
-                XlsxExtractionWorksheet.id == XlsxCsvTransformation.worksheet_id,
-            )
-            .join(
-                XlsxExtraction,
-                XlsxExtraction.id == XlsxExtractionWorksheet.extraction_id,
-            )
+            select(XlsxCsvTransformation, FileAsset)
+            .join(FileAsset, FileAsset.id == XlsxCsvTransformation.source_file_asset_id)
             .where(
                 XlsxCsvTransformation.id == result.transformation_id,
                 XlsxCsvTransformation.processing_operation_id == claim.operation_id,
                 XlsxCsvTransformation.source_file_asset_id == claim.file_asset_id,
-                XlsxExtraction.file_asset_id == claim.file_asset_id,
             )
         )
         row = context.one_or_none()
@@ -121,7 +210,37 @@ async def complete_xlsx_csv_transformation(
             raise XlsxCsvTransformationCompletionIntegrityError(
                 "The transformation request does not match the claimed source operation."
             )
-        transformation, source_asset, worksheet = row
+        transformation, source_asset = row
+        worksheet: XlsxExtractionWorksheet | None = None
+        if transformation.worksheet_id is not None:
+            worksheet = await session.scalar(
+                select(XlsxExtractionWorksheet)
+                .join(XlsxExtraction, XlsxExtraction.id == XlsxExtractionWorksheet.extraction_id)
+                .where(
+                    XlsxExtractionWorksheet.id == transformation.worksheet_id,
+                    XlsxExtraction.file_asset_id == claim.file_asset_id,
+                )
+            )
+            if worksheet is None:
+                raise XlsxCsvTransformationCompletionIntegrityError(
+                    "The selected worksheet no longer belongs to the source file."
+                )
+        expected_identifier = (
+            "xlsx-to-csv"
+            if isinstance(result, XlsxCsvTransformationResult)
+            else CSV_TO_JSON_TRANSFORMATION_ID
+            if isinstance(result, CsvJsonTransformationResult)
+            else JSON_TO_CSV_TRANSFORMATION_ID
+        )
+        if transformation.transformation_identifier != expected_identifier:
+            raise XlsxCsvTransformationCompletionIntegrityError(
+                "Transformation result does not match the admitted transformation."
+            )
+        _validate_output_provenance(
+            transformation_output,
+            source_file_asset_id=source_asset.id,
+            source_worksheet_id=worksheet.id if worksheet is not None else None,
+        )
         if source_asset.status != FileAssetStatus.AVAILABLE:
             raise XlsxCsvTransformationCompletionAssetNotAvailableError(
                 "The source file asset is unavailable during transformation completion."
@@ -137,12 +256,11 @@ async def complete_xlsx_csv_transformation(
         source_project_id = source_asset.project_id
         source_filename = source_asset.original_filename
         storage_backend_name = source_asset.storage_backend
-        worksheet_name = worksheet.name
+        worksheet_name = worksheet.name if worksheet is not None else None
         storage_key = str(transformation.id)
 
-    csv_bytes = result.csv_bytes
-    size_bytes = len(csv_bytes)
-    sha256 = hashlib.sha256(csv_bytes).hexdigest()
+    size_bytes = len(content)
+    sha256 = hashlib.sha256(content).hexdigest()
     storage = create_storage_backend_for(storage_backend_name, settings)
 
     try:
@@ -177,9 +295,9 @@ async def complete_xlsx_csv_transformation(
                 sha256=sha256,
             )
         else:
-            with TemporaryDirectory(prefix="forgestruct-xlsx-csv-") as temporary_directory:
-                source = Path(temporary_directory) / "worksheet.csv"
-                source.write_bytes(csv_bytes)
+            with TemporaryDirectory(prefix="forgestruct-transformation-") as temporary_directory:
+                source = Path(temporary_directory) / f"output{output_extension}"
+                source.write_bytes(content)
                 stored = await storage.store_with_intent(
                     source,
                     storage_key,
@@ -265,6 +383,8 @@ async def complete_xlsx_csv_transformation(
                     storage_key=storage_key,
                     size_bytes=size_bytes,
                     sha256=sha256,
+                    output_extension=output_extension,
+                    output_media_type=output_media_type,
                 )
                 return output_asset
 
@@ -286,20 +406,28 @@ async def complete_xlsx_csv_transformation(
                     "The source project changed during transformation completion."
                 )
 
-            locked_worksheet = await session.scalar(
-                select(XlsxExtractionWorksheet)
-                .join(
-                    XlsxExtraction,
-                    XlsxExtraction.id == XlsxExtractionWorksheet.extraction_id,
+            if locked_transformation.worksheet_id is not None:
+                locked_worksheet = await session.scalar(
+                    select(XlsxExtractionWorksheet)
+                    .join(
+                        XlsxExtraction,
+                        XlsxExtraction.id == XlsxExtractionWorksheet.extraction_id,
+                    )
+                    .where(
+                        XlsxExtractionWorksheet.id == locked_transformation.worksheet_id,
+                        XlsxExtraction.file_asset_id == claim.file_asset_id,
+                    )
                 )
-                .where(
-                    XlsxExtractionWorksheet.id == locked_transformation.worksheet_id,
-                    XlsxExtraction.file_asset_id == claim.file_asset_id,
-                )
-            )
-            if locked_worksheet is None or locked_worksheet.name != worksheet_name:
+                if locked_worksheet is None or locked_worksheet.name != worksheet_name:
+                    raise XlsxCsvTransformationCompletionIntegrityError(
+                        "The selected worksheet no longer belongs to the source extraction."
+                    )
+            elif locked_transformation.transformation_identifier not in {
+                CSV_TO_JSON_TRANSFORMATION_ID,
+                JSON_TO_CSV_TRANSFORMATION_ID,
+            }:
                 raise XlsxCsvTransformationCompletionIntegrityError(
-                    "The selected worksheet no longer belongs to the source extraction."
+                    "A transformation without a worksheet must be a registered file conversion."
                 )
             if locked_transformation.output_file_asset_id is not None:
                 raise XlsxCsvTransformationCompletionIntegrityError(
@@ -320,9 +448,13 @@ async def complete_xlsx_csv_transformation(
             asset = FileAsset(
                 id=uuid4(),
                 project_id=locked_source_asset.project_id,
-                original_filename=_output_filename(source_filename, locked_worksheet.name),
-                original_extension=".csv",
-                declared_media_type="text/csv",
+                original_filename=_transformation_output_filename(
+                    source_filename,
+                    output_extension,
+                    worksheet_name=worksheet_name,
+                ),
+                original_extension=output_extension,
+                declared_media_type=output_media_type,
                 size_bytes=size_bytes,
                 sha256=sha256,
                 storage_backend=storage_backend_name,
@@ -355,11 +487,13 @@ def _validate_completed_asset(
     storage_key: str,
     size_bytes: int,
     sha256: str,
+    output_extension: str,
+    output_media_type: str,
 ) -> None:
     expected_values = {
         "project_id": project_id,
-        "original_extension": ".csv",
-        "declared_media_type": "text/csv",
+        "original_extension": output_extension,
+        "declared_media_type": output_media_type,
         "size_bytes": size_bytes,
         "sha256": sha256,
         "storage_backend": storage_backend,

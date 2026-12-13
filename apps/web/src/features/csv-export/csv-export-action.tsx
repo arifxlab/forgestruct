@@ -1,7 +1,7 @@
 import { useMutation } from "@tanstack/react-query";
 import { useNavigate } from "react-router-dom";
 
-import { transformationsApi } from "@/api/transformations";
+import { transformationsApi, type TransformationCapability } from "@/api/transformations";
 import { ErrorState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 
@@ -10,6 +10,7 @@ interface CsvExportActionProps {
   projectId: string;
   fileAssetId: string;
   worksheetId: string;
+  capability: TransformationCapability;
 }
 
 export function CsvExportAction({
@@ -17,6 +18,7 @@ export function CsvExportAction({
   projectId,
   fileAssetId,
   worksheetId,
+  capability,
 }: CsvExportActionProps) {
   const navigate = useNavigate();
   const transformation = useMutation({
@@ -42,7 +44,9 @@ export function CsvExportAction({
   return (
     <div className="space-y-3">
       <Button disabled={transformation.isPending || transformation.isError} onClick={startTransformation} type="button">
-        {transformation.isPending ? "Starting CSV export…" : "Export worksheet to CSV"}
+        {transformation.isPending
+          ? `Starting ${capability.target_format.toUpperCase()} export…`
+          : `Export worksheet to ${capability.target_format.toUpperCase()}`}
       </Button>
       {transformation.isError && (
         <ErrorState error={transformation.error} onRetry={retryTransformation} />

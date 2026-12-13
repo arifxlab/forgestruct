@@ -15,7 +15,22 @@ from backend.app.models.xlsx_extraction import (
     XlsxExtractionCell,
     XlsxExtractionWorksheet,
 )
+from backend.app.services.csv_json_transformer import (
+    CSV_TO_JSON_TRANSFORMATION_ID,
+    _serialize_csv_to_json,
+)
+from backend.app.services.json_csv_transformer import (
+    JSON_TO_CSV_TRANSFORMATION_ID,
+    _serialize_json_to_csv,
+)
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.transformation_engine import (
+    TransformationDefinition,
+    TransformationExecutionResult,
+    TransformationFormat,
+    TransformationInput,
+    TransformationRegistry,
+)
 
 
 class XlsxCsvTransformationError(RuntimeError):
@@ -36,6 +51,13 @@ class XlsxCsvTransformationResult:
 
     transformation_id: UUID
     csv_bytes: bytes
+    transformation_output: TransformationExecutionResult | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PersistedXlsxWorksheet:
+    worksheet: XlsxExtractionWorksheet
+    cells: list[XlsxExtractionCell]
 
 
 def _is_formula_injection_candidate(value: str) -> bool:
@@ -161,6 +183,54 @@ def serialize_xlsx_worksheet_as_csv(
     return b"".join(output_rows)
 
 
+def _serialize_xlsx_to_csv(request: TransformationInput) -> bytes:
+    if not isinstance(request.payload, PersistedXlsxWorksheet):
+        raise XlsxCsvTransformationIntegrityError(
+            "XLSX to CSV transformation input must contain a persisted worksheet."
+        )
+    max_output_bytes = request.options.get("max_output_bytes")
+    if not isinstance(max_output_bytes, int) or isinstance(max_output_bytes, bool):
+        raise XlsxCsvTransformationIntegrityError(
+            "XLSX to CSV transformation requires an output size limit."
+        )
+    return serialize_xlsx_worksheet_as_csv(
+        request.payload.worksheet,
+        request.payload.cells,
+        max_output_bytes=max_output_bytes,
+    )
+
+
+XLSX_TO_CSV_TRANSFORMATION_ID = "xlsx-to-csv"
+XLSX_CSV_TRANSFORMATION_REGISTRY = TransformationRegistry(
+    (
+        TransformationDefinition(
+            identifier=XLSX_TO_CSV_TRANSFORMATION_ID,
+            source_format=TransformationFormat.XLSX,
+            target_format=TransformationFormat.CSV,
+            output_extension=".csv",
+            output_media_type="text/csv",
+            handler=_serialize_xlsx_to_csv,
+        ),
+        TransformationDefinition(
+            identifier=CSV_TO_JSON_TRANSFORMATION_ID,
+            source_format=TransformationFormat.CSV,
+            target_format=TransformationFormat.JSON,
+            output_extension=".json",
+            output_media_type="application/json",
+            handler=_serialize_csv_to_json,
+        ),
+        TransformationDefinition(
+            identifier=JSON_TO_CSV_TRANSFORMATION_ID,
+            source_format=TransformationFormat.JSON,
+            target_format=TransformationFormat.CSV,
+            output_extension=".csv",
+            output_media_type="text/csv",
+            handler=_serialize_json_to_csv,
+        ),
+    )
+)
+
+
 async def transform_persisted_xlsx_worksheet(
     session: AsyncSession,
     claim: ProcessingClaim,
@@ -217,13 +287,30 @@ async def transform_persisted_xlsx_worksheet(
             )
         )
         transformation_id = transformation.id
-        csv_bytes = serialize_xlsx_worksheet_as_csv(
-            worksheet,
-            cells,
-            max_output_bytes=max_output_bytes,
+        source_asset_id = source_asset.id
+        worksheet_id = worksheet.id
+        transformation_input = TransformationInput(
+            source_format=TransformationFormat.XLSX,
+            target_format=TransformationFormat.CSV,
+            payload=PersistedXlsxWorksheet(worksheet=worksheet, cells=cells),
+            options={"max_output_bytes": max_output_bytes},
+            provenance={
+                "source_file_asset_id": str(source_asset_id),
+                "source_worksheet_id": str(worksheet_id),
+            },
+        )
+        plan = XLSX_CSV_TRANSFORMATION_REGISTRY.plan(
+            source_format=TransformationFormat.XLSX,
+            target_format=TransformationFormat.CSV,
+            transformation_id=XLSX_TO_CSV_TRANSFORMATION_ID,
+        )
+        transformation_output = XLSX_CSV_TRANSFORMATION_REGISTRY.execute(
+            plan,
+            transformation_input,
         )
 
     return XlsxCsvTransformationResult(
         transformation_id=transformation_id,
-        csv_bytes=csv_bytes,
+        csv_bytes=transformation_output.content,
+        transformation_output=transformation_output,
     )

@@ -3,7 +3,7 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, ForeignKey, String, UniqueConstraint
+from sqlalchemy import JSON, CheckConstraint, ForeignKey, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 
 class XlsxCsvTransformation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
-    """A durable request to export one persisted XLSX worksheet as CSV."""
+    """A durable request to transform a source file into a generated output."""
 
     __tablename__ = "xlsx_csv_transformations"
 
@@ -65,6 +65,12 @@ class XlsxCsvTransformation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     idempotency_key: Mapped[str | None] = mapped_column(String(128), nullable=True)
+    transformation_identifier: Mapped[str] = mapped_column(
+        String(100),
+        nullable=False,
+        default="xlsx-to-csv",
+    )
+    transformation_options: Mapped[dict[str, object] | None] = mapped_column(JSON, nullable=True)
     output_file_asset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("file_assets.id", ondelete="RESTRICT"),
         nullable=True,

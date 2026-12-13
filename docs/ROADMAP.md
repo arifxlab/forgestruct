@@ -1,8 +1,8 @@
 # ForgeStruct — Product Roadmap
 
-**Document Version:** 0.5
+**Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-12
+**Last Updated:** 2026-12-13
 
 ## 1. Product Vision
 
@@ -58,7 +58,7 @@ ForgeStruct is organized into twelve product milestones.
 | M3 | File Intelligence and Format Detection | Implemented; closeout pending |
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
 | M5 | Document Processing and Extraction | In Progress; DOCX vertical slice delivered |
-| M6 | Transformation Engine | Planned |
+| M6 | Transformation Engine | Completed in Sprint 19 |
 | M7 | Asynchronous Processing Infrastructure | Implemented in Sprint 18; PostgreSQL integration verification pending |
 | M8 | AI Intelligence Integration | Planned |
 | M9 | Search and Retrieval | Planned |
@@ -296,21 +296,25 @@ Implementation should be driven by concrete use cases and complete vertical slic
 
 ## 11. M6 — Transformation Engine
 
-**Status: Planned**
+**Status: Completed in Sprint 19**
 
 ### Objectives
 
 Introduce controlled and verifiable file transformations.
 
-### Planned capabilities
+### Delivered in Sprint 19
 
-- Explicit transformation operations.
-- Input and output validation.
-- Transformation configuration.
-- Transformation history.
-- Output artifact registration.
-- Versioned transformation results.
-- Failure and retry handling.
+- Shared deterministic transformation contract with declared source/target formats, registry-backed capability discovery and planning, input/output validation, and common output metadata and provenance.
+- Three registry-backed transformations: XLSX → CSV, CSV → JSON, and JSON → CSV.
+- Project-scoped, authenticated capability discovery and transformation execution/status/output APIs.
+- React workflows for capability discovery, configuration where applicable, operation monitoring, output preview, and download.
+- Durable worker execution using existing operation leases, fencing, retries, authorization, storage abstractions, and output publication; source assets remain unchanged.
+- Focused unit, API, worker, integration, and frontend coverage, including isolated PostgreSQL and browser verification.
+
+### Remaining considerations
+
+- Additional format pairs and transformation chaining remain future work; the registry is extensible but does not imply support for unimplemented transformations.
+- The XLSX → CSV status page does not provide an inline preview; users can download and inspect the generated CSV.
 
 Transformations should be composable without creating unnecessary dependencies between format adapters.
 

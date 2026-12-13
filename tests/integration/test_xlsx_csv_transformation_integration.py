@@ -19,6 +19,7 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import (
@@ -590,6 +591,15 @@ async def test_concurrent_same_project_admissions_create_one_transformation_and_
         if identifiers:
             async with session_factory() as session:
                 await session.execute(
+                    delete(StorageWriteIntent).where(
+                        StorageWriteIntent.transformation_id.in_(
+                            select(XlsxCsvTransformation.id).where(
+                                XlsxCsvTransformation.project_id == identifiers["project_id"]
+                            )
+                        )
+                    )
+                )
+                await session.execute(
                     delete(XlsxCsvTransformation).where(
                         XlsxCsvTransformation.project_id == identifiers["project_id"]
                     )
@@ -817,6 +827,15 @@ async def test_concurrent_conflicting_requests_recover_project_idempotency_confl
             and worksheet_ids is not None
         ):
             async with session_factory() as session:
+                await session.execute(
+                    delete(StorageWriteIntent).where(
+                        StorageWriteIntent.transformation_id.in_(
+                            select(XlsxCsvTransformation.id).where(
+                                XlsxCsvTransformation.project_id == project_id
+                            )
+                        )
+                    )
+                )
                 await session.execute(
                     delete(XlsxCsvTransformation).where(
                         XlsxCsvTransformation.project_id == project_id

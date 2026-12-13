@@ -5,6 +5,8 @@ import { Link } from "react-router-dom";
 import { extractionApi } from "@/api/extractions";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
+import { TransformationCapabilityDiscovery } from "@/features/csv-export/transformation-capability-discovery";
+import { useProjectAccess } from "@/features/projects/use-project-access";
 
 export function CsvExtractionResults({
   fileAssetId,
@@ -22,6 +24,7 @@ export function CsvExtractionResults({
     queryFn: () => extractionApi.csv(fileAssetId, 100, afterSequence),
     enabled: Boolean(fileAssetId),
   });
+  const access = useProjectAccess(workspaceId, projectId);
 
   useEffect(() => {
     setCursorStack([0]);
@@ -144,6 +147,22 @@ export function CsvExtractionResults({
             </nav>
           )}
         </>
+      )}
+      {access.hasError && (
+        <p className="text-sm text-red-700" role="alert">
+          Project access could not be confirmed, so transformations are unavailable.
+        </p>
+      )}
+      {access.project && (
+        <TransformationCapabilityDiscovery
+          canWrite={access.canWrite}
+          fileAssetId={fileAssetId}
+          isArchived={access.isArchived}
+          isViewer={access.isViewer}
+          projectId={projectId}
+          sourceFormat="csv"
+          workspaceId={workspaceId}
+        />
       )}
     </section>
   );

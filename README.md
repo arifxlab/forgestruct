@@ -36,6 +36,13 @@ The following capabilities are implemented in the current codebase.
 - Detection based on file signatures rather than filenames alone.
 - Initial format recognition for PDF, ZIP, PNG, JPEG, GIF, and unknown content.
 
+### Transformations
+
+- Registry-backed, deterministic XLSX → CSV, CSV → JSON, and JSON → CSV transformations.
+- Project-scoped capability discovery and authorized execution through durable processing operations.
+- Configurable, bounded CSV/JSON parsing and serialization, with output validation, provenance, preview where supported, and download.
+- Original uploaded assets remain unchanged; generated outputs are published through the storage abstraction.
+
 ### PDF Intelligence
 
 - PDF content validation.

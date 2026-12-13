@@ -4,7 +4,11 @@ from uuid import uuid4
 
 import pytest
 from backend.app.models.xlsx_extraction import XlsxExtractionCell, XlsxExtractionWorksheet
+from backend.app.services.transformation_engine import TransformationInput
 from backend.app.services.xlsx_csv_transformer import (
+    XLSX_CSV_TRANSFORMATION_REGISTRY,
+    XLSX_TO_CSV_TRANSFORMATION_ID,
+    PersistedXlsxWorksheet,
     XlsxCsvTransformationIntegrityError,
     XlsxCsvTransformationResourceLimitError,
     serialize_xlsx_worksheet_as_csv,
@@ -215,3 +219,34 @@ def test_cell_outside_persisted_bounds_is_rejected() -> None:
 
     with pytest.raises(XlsxCsvTransformationIntegrityError):
         serialize_xlsx_worksheet_as_csv(worksheet, [cell], max_output_bytes=1024)
+
+
+def test_registered_xlsx_csv_transformation_uses_existing_serializer() -> None:
+    worksheet = build_worksheet()
+    cell = build_cell(worksheet, row=1, column=1, value_type="string", value="=SUM(A1:A2)")
+    expected = serialize_xlsx_worksheet_as_csv(worksheet, [cell], max_output_bytes=1024)
+    plan = XLSX_CSV_TRANSFORMATION_REGISTRY.plan(
+        source_format="xlsx",
+        target_format="csv",
+        transformation_id=XLSX_TO_CSV_TRANSFORMATION_ID,
+    )
+
+    result = XLSX_CSV_TRANSFORMATION_REGISTRY.execute(
+        plan,
+        TransformationInput(
+            source_format="xlsx",
+            target_format="csv",
+            payload=PersistedXlsxWorksheet(worksheet=worksheet, cells=[cell]),
+            options={"max_output_bytes": 1024},
+            provenance={
+                "source_file_asset_id": "source-1",
+                "source_worksheet_id": str(worksheet.id),
+            },
+        ),
+    )
+
+    assert result.content == expected == b"'=SUM(A1:A2)\r\n"
+    assert result.output_media_type == "text/csv"
+    assert result.output_extension == ".csv"
+    assert result.provenance["source_file_asset_id"] == "source-1"
+    assert result.provenance["source_worksheet_id"] == str(worksheet.id)

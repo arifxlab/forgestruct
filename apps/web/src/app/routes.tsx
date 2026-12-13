@@ -8,6 +8,9 @@ import { ExtractionResultsPage } from "@/features/files/extraction-results-page"
 import { FilePurgeStatusPage } from "@/features/files/file-purge-status-page";
 import { RegistrationStatusPage } from "@/features/files/registration-status-page";
 import { TransformationStatusPage } from "@/features/csv-export/transformation-status-page";
+import { CsvJsonTransformationStatusPage } from "@/features/csv-export/csv-json-transformation-status-page";
+import { JsonCsvTransformationStatusPage } from "@/features/csv-export/json-csv-transformation-status-page";
+import { JsonTransformationPage } from "@/features/files/json-transformation-page";
 import { LoginPage } from "@/features/login/login-page";
 import { ProcessingStatusPage } from "@/features/processing/processing-status-page";
 import { WorkspaceProjectsPage } from "@/features/projects/workspace-projects-page";
@@ -29,6 +32,10 @@ export function AppRoutes() {
         <Route path="/operations" element={<OperationsDashboardPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/json-transformations"
+          element={<JsonTransformationPage />}
+        />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/file-purges/:operationId"
           element={<FilePurgeStatusPage />}
@@ -52,6 +59,14 @@ export function AppRoutes() {
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/transformations/:transformationId"
           element={<TransformationStatusPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/csv-json-transformations/:transformationId"
+          element={<CsvJsonTransformationStatusPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/json-csv-transformations/:transformationId"
+          element={<JsonCsvTransformationStatusPage />}
         />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />

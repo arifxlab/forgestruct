@@ -689,6 +689,8 @@ export interface components {
              * @enum {string}
              */
             source_type: "registration" | "processing_operation" | "xlsx_csv_transformation";
+            /** Transformation Identifier */
+            transformation_identifier?: string | null;
             /**
              * Source Id
              * Format: uuid

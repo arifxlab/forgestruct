@@ -51,6 +51,14 @@ describe("project files page", () => {
               status: "available",
               created_at: "2026-01-03T03:04:05Z",
             },
+            {
+              id: "file-json",
+              original_filename: "records.json",
+              original_extension: ".json",
+              size_bytes: 789,
+              status: "available",
+              created_at: "2026-01-04T03:04:05Z",
+            },
           ],
           next_after_created_at: null,
           next_after_id: null,
@@ -97,7 +105,14 @@ describe("project files page", () => {
     expect(await screen.findByText("report.pdf")).toBeVisible();
     expect(await screen.findByText("data.csv")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Search extracted content" })).toBeVisible();
-    expect(screen.getByLabelText("Choose file")).toHaveAttribute("accept", ".pdf,.docx,.xlsx,.csv");
+    expect(screen.getByLabelText("Choose file")).toHaveAttribute(
+      "accept",
+      ".pdf,.docx,.xlsx,.csv,.json",
+    );
+    expect(screen.getByRole("link", { name: "Transform JSON" })).toHaveAttribute(
+      "href",
+      "/workspaces/workspace-1/projects/project-1/files/file-json/json-transformations",
+    );
     expect(screen.getAllByRole("link", { name: "Activity" })[0]).toHaveAttribute(
       "href",
       "/workspaces/workspace-1/projects/project-1/files/file-1/activity",

@@ -6,12 +6,20 @@ import { filesApi, type FileActivityItem } from "@/api/files";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 
+const transformationStatusRouteSegments: Record<string, string> = {
+  "xlsx-to-csv": "transformations",
+  "csv-to-json": "csv-json-transformations",
+  "json-to-csv": "json-csv-transformations",
+};
+
 function getActivityTitle(item: FileActivityItem): string {
   if (item.source_type === "registration") {
     return "File registration";
   }
   if (item.source_type === "xlsx_csv_transformation") {
-    return "XLSX-to-CSV transformation";
+    return item.transformation_identifier
+      ? `${item.transformation_identifier.replaceAll("-", " ")} transformation`
+      : "File transformation";
   }
   return item.operation_type?.replaceAll("_", " ") ?? "File processing";
 }
@@ -26,7 +34,13 @@ function getActivityHref(
     return `/workspaces/${workspaceId}/projects/${projectId}/registrations/${item.source_id}`;
   }
   if (item.source_type === "xlsx_csv_transformation") {
-    return `/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/transformations/${item.source_id}`;
+    const routeSegment = item.transformation_identifier
+      ? transformationStatusRouteSegments[item.transformation_identifier]
+      : undefined;
+    if (routeSegment) {
+      return `/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/${routeSegment}/${item.source_id}`;
+    }
+    return `/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/operations/${item.processing_operation_id ?? item.source_id}`;
   }
   return `/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/operations/${item.source_id}`;
 }

@@ -239,7 +239,7 @@ export function ProjectFilesPage() {
         <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="upload-heading">
           <div>
             <h2 className="font-semibold" id="upload-heading">Upload a file</h2>
-            <p className="mt-1 text-sm text-slate-600">PDF, DOCX, XLSX, and CSV files are supported.</p>
+            <p className="mt-1 text-sm text-slate-600">PDF, DOCX, XLSX, CSV, and JSON files are supported.</p>
           </div>
           <form
             className="flex flex-col items-start gap-3 sm:flex-row sm:items-end"
@@ -254,7 +254,7 @@ export function ProjectFilesPage() {
             <div className="w-full space-y-2">
               <label className="text-sm font-medium" htmlFor="project-file-upload">Choose file</label>
               <input
-                accept=".pdf,.docx,.xlsx,.csv"
+                accept=".pdf,.docx,.xlsx,.csv,.json"
                 className="block min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1"
                 id="project-file-upload"
                 onChange={(event) => {
@@ -336,6 +336,14 @@ export function ProjectFilesPage() {
                           <span className="text-slate-500">Not available</span>
                         ) : (
                           <span className="text-slate-500">Read only</span>
+                        )}
+                        {file.original_extension?.toLowerCase() === ".json" && file.status === "available" && (
+                          <Link
+                            className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                            to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/json-transformations`}
+                          >
+                            Transform JSON
+                          </Link>
                         )}
                         {canWrite && (
                           <Button

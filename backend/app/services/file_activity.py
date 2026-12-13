@@ -119,6 +119,7 @@ def _activity_query(file_asset_id: UUID) -> FromClause:
             cast(literal(None, type_=Uuid(as_uuid=True)), Uuid(as_uuid=True)).label(
                 "output_file_asset_id"
             ),
+            cast(literal(None), String).label("transformation_identifier"),
         )
         .join(
             FileAsset,
@@ -153,6 +154,7 @@ def _activity_query(file_asset_id: UUID) -> FromClause:
         cast(literal(None, type_=Uuid(as_uuid=True)), Uuid(as_uuid=True)).label(
             "output_file_asset_id"
         ),
+        cast(literal(None), String).label("transformation_identifier"),
     ).where(
         ProcessingOperation.file_asset_id == file_asset_id,
         ProcessingOperation.operation_type != ProcessingOperationType.XLSX_CSV_TRANSFORMATION,
@@ -177,6 +179,7 @@ def _activity_query(file_asset_id: UUID) -> FromClause:
             ProcessingOperation.updated_at.label("processing_updated_at"),
             XlsxCsvTransformation.worksheet_id.label("worksheet_id"),
             XlsxCsvTransformation.output_file_asset_id.label("output_file_asset_id"),
+            XlsxCsvTransformation.transformation_identifier.label("transformation_identifier"),
         )
         .join(
             ProcessingOperation,

@@ -46,6 +46,32 @@ function extractionPage(
   };
 }
 
+function csvApiFetch(extractionResponses: Response[]) {
+  return vi.fn((input: RequestInfo | URL) => {
+    const url = String(input);
+    if (url === "/api/workspaces") {
+      return Promise.resolve(jsonResponse({
+        items: [{ id: "workspace-1", role: "member" }],
+      }));
+    }
+    if (url === "/api/workspaces/workspace-1/projects") {
+      return Promise.resolve(jsonResponse({
+        items: [{ id: "project-1", status: "active" }],
+      }));
+    }
+    if (url.startsWith("/api/projects/project-1/transformation-capabilities?source_format=csv")) {
+      return Promise.resolve(jsonResponse({ items: [], source_formats: [], target_formats: [] }));
+    }
+    if (url.startsWith("/api/files/file-1/csv-extraction?")) {
+      const response = extractionResponses.shift();
+      if (response) {
+        return Promise.resolve(response);
+      }
+    }
+    throw new Error(`Unexpected request: ${url}`);
+  });
+}
+
 afterEach(() => {
   setAccessToken(null);
   vi.unstubAllGlobals();
@@ -60,7 +86,7 @@ describe("CSV extraction results", () => {
   });
 
   it("shows an empty state for an empty CSV", async () => {
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(extractionPage([], 0, null))));
+    vi.stubGlobal("fetch", csvApiFetch([jsonResponse(extractionPage([], 0, null))]));
     renderResults();
 
     expect(await screen.findByText("This CSV file contains no records.")).toBeVisible();
@@ -73,7 +99,7 @@ describe("CSV extraction results", () => {
       1,
       null,
     );
-    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(payload)));
+    vi.stubGlobal("fetch", csvApiFetch([jsonResponse(payload)]));
     const { container } = renderResults();
 
     expect(await screen.findByRole("table")).toBeVisible();
@@ -86,24 +112,26 @@ describe("CSV extraction results", () => {
   });
 
   it("pages by the exclusive sequence cursor and returns to the previous page", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse(extractionPage(
+    const fetchMock = csvApiFetch([
+      jsonResponse(extractionPage(
         [{ sequence_number: 1, cells: ["first"] }],
         3,
         1,
-      )))
-      .mockResolvedValueOnce(jsonResponse(extractionPage(
+      )),
+      jsonResponse(extractionPage(
         [{ sequence_number: 2, cells: ["second"] }],
         3,
         null,
-      )));
+      )),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
     renderResults();
 
     expect(await screen.findByText("first")).toBeVisible();
     fireEvent.click(screen.getByRole("button", { name: "Next" }));
     expect(await screen.findByText("second")).toBeVisible();
-    expect(String(fetchMock.mock.calls[1][0])).toContain("after_sequence=1");
+    expect(fetchMock.mock.calls.map(([url]) => String(url)).find((url) => url.includes("after_sequence=1")))
+      .toBe("/api/files/file-1/csv-extraction?limit=100&after_sequence=1");
     expect(screen.getByText("Page 2")).toBeVisible();
 
     fireEvent.click(screen.getByRole("button", { name: "Previous" }));
@@ -112,16 +140,17 @@ describe("CSV extraction results", () => {
   });
 
   it("shows retry guidance and a file activity link when rows are not available", async () => {
-    const fetchMock = vi.fn()
-      .mockResolvedValueOnce(jsonResponse({
+    const fetchMock = csvApiFetch([
+      jsonResponse({
         error: {
           code: "conflict",
           message: "Conflict",
           request_id: "request-1",
           details: [],
         },
-      }, 409))
-      .mockResolvedValueOnce(jsonResponse(extractionPage([], 0, null)));
+      }, 409),
+      jsonResponse(extractionPage([], 0, null)),
+    ]);
     vi.stubGlobal("fetch", fetchMock);
     renderResults();
 
@@ -133,6 +162,8 @@ describe("CSV extraction results", () => {
     );
     fireEvent.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("This CSV file contains no records.")).toBeVisible();
-    expect(fetchMock).toHaveBeenCalledTimes(2);
+    expect(
+      fetchMock.mock.calls.filter(([url]) => String(url).startsWith("/api/files/file-1/csv-extraction?")).length,
+    ).toBe(2);
   });
 });

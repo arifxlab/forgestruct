@@ -178,6 +178,7 @@ async def test_file_activity_authorization_sources_ordering_and_pagination(
         worksheet_id=worksheet_id,
         processing_operation_id=transformation_processing_id,
         idempotency_key=f"activity-{uuid4()}",
+        transformation_identifier="xlsx-to-csv",
         created_at=timestamp,
         updated_at=timestamp + timedelta(days=3),
     )
@@ -327,6 +328,7 @@ async def test_file_activity_authorization_sources_ordering_and_pagination(
             )
             assert transformation_item["worksheet_id"] == str(worksheet_id)
             assert transformation_item["output_file_asset_id"] is None
+            assert transformation_item["transformation_identifier"] == "xlsx-to-csv"
 
             expected_item_fields = {
                 "source_type",
@@ -344,6 +346,7 @@ async def test_file_activity_authorization_sources_ordering_and_pagination(
                 "processing_updated_at",
                 "worksheet_id",
                 "output_file_asset_id",
+                "transformation_identifier",
             }
             assert all(set(item) == expected_item_fields for item in all_items)
 

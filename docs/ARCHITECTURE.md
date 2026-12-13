@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
-**Version:** 0.5
-**Last Updated:** 2026-12-07
+**Version:** 0.6
+**Last Updated:** 2026-12-13
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration and PDF, DOCX, and XLSX extraction pipelines backed by the existing processing-operation worker.
+The current implementation includes durable file registration; PDF, DOCX, and XLSX extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Extraction and transformations reuse the existing processing-operation worker.
 
 ## 2. Architectural Principles
 
@@ -100,7 +100,7 @@ Services that own transactions define their transaction boundaries explicitly.
 
 ## 4. High-Level Architecture
 
-ForgeStruct currently has three primary execution paths: API request handling, background file registration, and background extraction processing.
+ForgeStruct has API request handling, background file registration, and durable background processing for extraction and transformations.
 
 ```text
                          Clients
@@ -109,7 +109,7 @@ ForgeStruct currently has three primary execution paths: API request handling, b
                        FastAPI API
                /            |             \
               v             v              v
-        Health API    File Registration  PDF/DOCX/XLSX Extraction
+        Health API    File Registration  Extraction and Transformation
                            API               APIs
                             |                 |
                             v                 v
@@ -122,11 +122,11 @@ ForgeStruct currently has three primary execution paths: API request handling, b
              Registration Worker      Processing Worker
                       |                      |
                       v                      v
-              Permanent Storage       Format-Specific Asset
-                                        Extraction and Parsing
+              Permanent Storage       Format-Specific Extraction or
+                                      Registry-Backed Transformation
                                                |
                                                v
-                                    Atomic Extraction Results
+                                    Extraction Results / Published Outputs
                                                |
                                                v
                                           PostgreSQL
@@ -531,7 +531,7 @@ This avoids accidental nested transaction ownership and makes commit and rollbac
 
 ## 11. API Architecture
 
-The API exposes file registration, registration status, file asset retrieval, health checks, and PDF/DOCX/XLSX extraction.
+The API exposes file registration, registration status, file asset retrieval, health checks, PDF/DOCX/XLSX extraction, project-scoped transformation capability discovery, and transformation execution, status, and output retrieval.
 
 ### 11.1 File Registration
 
@@ -631,7 +631,7 @@ The application does not currently provide deployment-level worker supervision o
 
 ### 12.2 PDF, DOCX, and XLSX Processing Execution
 
-PDF, DOCX, and XLSX extraction are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
+PDF, DOCX, and XLSX extraction and file transformations are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
 
 ## 13. Error Handling
 
@@ -658,6 +658,8 @@ The current architecture includes several reliability and security-oriented boun
 - Fenced completion and failure transitions
 - Verification of permanent storage content
 - File asset availability checks before extraction
+- Immutable transformation source assets and validation of generated outputs before publication
+- Bounded CSV/JSON transformation parsing and serialization
 - Temporary processing copies
 - Bounded DOCX parser admission and package/output limits
 - Bounded XLSX parser admission, OOXML package validation, and cell/output limits
@@ -729,3 +731,13 @@ Passwords are hashed with Argon2id through `pwdlib`. Access tokens are HS256 JWT
 HTTP request IDs and trusted tenant/resource IDs flow through context variables into a JSON formatter. The formatter only emits a fixed event name and approved operational fields; it omits raw message arguments, exception text, traceback, and arbitrary extras. The metrics endpoint requires authentication and exposes aggregate system counts; restrict it at ingress as well.
 
 Readiness performs bounded PostgreSQL, Redis, and local-storage checks; liveness is process-only. PDF parsing is isolated to a spawned child process with input-byte, page-count, extracted-text-byte, and wall-time limits. Wall-time expiry triggers bounded termination attempts; a child that survives is retained by the process-wide PDF reaper with its process handle and result directory until confirmed exit. Parser execution admission and shutdown draining are process-wide and bounded, while caller cancellation does not release worker/input ownership. No hard memory/CPU quota or OS sandbox is implemented.
+
+## 19. Sprint 19 Transformation Engine
+
+`backend/app/services/transformation_engine.py` defines the shared deterministic transformation contract: explicit source and target formats, a transformation identifier, validated planning, registry-backed capability discovery, execution, output metadata, SHA-256, and provenance. Format-specific handlers are registered once; capability responses are derived from that registry rather than duplicated in API or frontend definitions.
+
+The supported transformations are XLSX → CSV, CSV → JSON, and JSON → CSV. The existing XLSX worksheet-selection and CSV serialization behavior remains the XLSX handler. CSV and JSON handlers validate encodings and options, enforce bounded parsing/output, and produce deterministic output; CSV-producing transformations retain formula-injection protections.
+
+Project-authorized API requests admit work into the existing PostgreSQL processing-operation lifecycle. The processing worker dispatches by the persisted transformation identifier and reuses leases, fencing, retries, and failure diagnostics. Completion validates the result, writes output through the configured storage abstraction and publication-intent flow, and records the output asset, transformation metadata, and provenance without modifying the source asset. Capability discovery, status, and output retrieval remain project-scoped and authorization-protected.
+
+The frontend discovers transformations from the capability API and provides conversion actions, configuration where relevant, status monitoring, preview where supported, and download. The XLSX → CSV status page currently has no inline preview; its output remains available for download. Additional transformation pairs and chaining are not yet implemented.

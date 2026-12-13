@@ -160,10 +160,10 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
   return (await response.json()) as T;
 }
 
-export async function apiDownload(path: string): Promise<ApiDownload> {
+export async function apiDownload(path: string, accept = "text/csv"): Promise<ApiDownload> {
   const requestToken = accessToken;
   const requestGeneration = accessTokenGeneration;
-  const headers = new Headers({ Accept: "text/csv" });
+  const headers = new Headers({ Accept: accept });
   const response = await fetch(apiUrl(path), fetchOptions({ headers }, requestToken));
   if (!response.ok) {
     let payload: unknown;

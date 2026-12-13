@@ -6,17 +6,26 @@ from dataclasses import dataclass
 from enum import StrEnum
 from uuid import UUID
 
+from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
 from backend.app.models.enums import ProcessingOperationType
+from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.services.csv_asset_extraction import extract_file_asset_csv
 from backend.app.services.csv_extraction import (
     CsvExtractionResult,
     CsvMalformedError,
     CsvResourceLimitError,
     CsvUnsupportedEncodingError,
+)
+from backend.app.services.csv_json_transformer import (
+    CSV_TO_JSON_TRANSFORMATION_ID,
+    CsvJsonMalformedInputError,
+    CsvJsonResourceLimitError,
+    CsvJsonTransformationResult,
+    transform_csv_file,
 )
 from backend.app.services.docx_asset_extraction import extract_file_asset_docx
 from backend.app.services.docx_extraction import (
@@ -30,6 +39,13 @@ from backend.app.services.file_purge import (
     FilePurgeLeaseLostError,
     UnsupportedFilePurgeObjectError,
     purge_file_asset,
+)
+from backend.app.services.json_csv_transformer import (
+    JSON_TO_CSV_TRANSFORMATION_ID,
+    JsonCsvMalformedInputError,
+    JsonCsvResourceLimitError,
+    JsonCsvTransformationResult,
+    transform_json_file,
 )
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
@@ -159,6 +175,30 @@ def _classify_failure(
         )
 
     if operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION:
+        if isinstance(error, JsonCsvResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "JSON_CSV_RESOURCE_LIMIT_EXCEEDED",
+                "The JSON or generated CSV exceeds a configured processing limit.",
+            )
+        if isinstance(error, JsonCsvMalformedInputError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "JSON_CSV_MALFORMED",
+                "The source JSON is malformed or incompatible with the selected options.",
+            )
+        if isinstance(error, CsvJsonResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "CSV_JSON_RESOURCE_LIMIT_EXCEEDED",
+                "The CSV or generated JSON exceeds a configured processing limit.",
+            )
+        if isinstance(error, CsvJsonMalformedInputError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "CSV_JSON_MALFORMED",
+                "The source CSV is malformed or incompatible with the selected options.",
+            )
         if isinstance(error, XlsxCsvTransformationResourceLimitError):
             return (
                 ProcessingFailureDisposition.PERMANENT,
@@ -413,7 +453,14 @@ class ProcessingOperationExecutor:
 
             try:
                 async with self._session_factory() as session:
-                    if isinstance(extraction_result, XlsxCsvTransformationResult):
+                    if isinstance(
+                        extraction_result,
+                        (
+                            XlsxCsvTransformationResult,
+                            CsvJsonTransformationResult,
+                            JsonCsvTransformationResult,
+                        ),
+                    ):
                         await complete_xlsx_csv_transformation(
                             session,
                             claim,
@@ -493,6 +540,8 @@ class ProcessingOperationExecutor:
         | DocxExtractionResult
         | XlsxExtractionResult
         | XlsxCsvTransformationResult
+        | CsvJsonTransformationResult
+        | JsonCsvTransformationResult
         | CsvExtractionResult
     ):
         async with self._session_factory() as session:
@@ -521,6 +570,25 @@ class ProcessingOperationExecutor:
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value:
+                async with session.begin():
+                    transformation_identifier = await session.scalar(
+                        select(XlsxCsvTransformation.transformation_identifier).where(
+                            XlsxCsvTransformation.processing_operation_id == claim.operation_id,
+                            XlsxCsvTransformation.source_file_asset_id == claim.file_asset_id,
+                        )
+                    )
+                if transformation_identifier == CSV_TO_JSON_TRANSFORMATION_ID:
+                    return await transform_csv_file(
+                        session,
+                        claim,
+                        settings=self._settings,
+                    )
+                if transformation_identifier == JSON_TO_CSV_TRANSFORMATION_ID:
+                    return await transform_json_file(
+                        session,
+                        claim,
+                        settings=self._settings,
+                    )
                 return await transform_persisted_xlsx_worksheet(
                     session,
                     claim,

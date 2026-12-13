@@ -4,7 +4,7 @@ import { Link, useParams } from "react-router-dom";
 
 import { extractionApi, type XlsxCellCursor } from "@/api/extractions";
 import { CsvExtractionResults } from "@/features/files/csv-extraction-results";
-import { CsvExportAction } from "@/features/csv-export/csv-export-action";
+import { TransformationCapabilityDiscovery } from "@/features/csv-export/transformation-capability-discovery";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 import { useProjectAccess } from "@/features/projects/use-project-access";
@@ -315,20 +315,15 @@ function XlsxExtractionResult({
                   </nav>
                 </>
               )}
-              {canWrite && selectedWorksheetId && (
-                <CsvExportAction
-                  key={selectedWorksheetId}
-                  fileAssetId={fileAssetId}
-                  projectId={projectId}
-                  worksheetId={selectedWorksheetId}
-                  workspaceId={workspaceId}
-                />
-              )}
-              {(isViewer || isArchived) && (
-                <p className="text-sm text-slate-600" role="status">
-                  {isViewer ? "CSV transformation is unavailable to viewers." : "This archived project is read only."}
-                </p>
-              )}
+              <TransformationCapabilityDiscovery
+                canWrite={canWrite}
+                fileAssetId={fileAssetId}
+                isArchived={isArchived}
+                isViewer={isViewer}
+                projectId={projectId}
+                selectedWorksheetId={selectedWorksheetId}
+                workspaceId={workspaceId}
+              />
             </div>
           )}
         </>

@@ -28,6 +28,10 @@ from backend.app.services.csv_extraction import (
     CsvResourceLimitError,
     CsvUnsupportedEncodingError,
 )
+from backend.app.services.csv_json_transformer import (
+    CSV_TO_JSON_TRANSFORMATION_ID,
+    CsvJsonTransformationResult,
+)
 from backend.app.services.docx_extraction import (
     DocxCoreProperties,
     DocxExtractionBlock,
@@ -35,6 +39,12 @@ from backend.app.services.docx_extraction import (
     DocxResourceLimitError,
     InvalidDocxError,
     UnsupportedDocxError,
+)
+from backend.app.services.json_csv_transformer import (
+    JSON_TO_CSV_TRANSFORMATION_ID,
+    JsonCsvMalformedInputError,
+    JsonCsvResourceLimitError,
+    JsonCsvTransformationResult,
 )
 from backend.app.services.pdf_asset_extraction import FileAssetNotFoundError
 from backend.app.services.pdf_extraction import (
@@ -61,6 +71,10 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureResult,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from backend.app.services.transformation_engine import (
+    TransformationExecutionResult,
+    TransformationFormat,
+)
 from backend.app.services.xlsx_csv_transformer import (
     XlsxCsvTransformationIntegrityError,
     XlsxCsvTransformationResourceLimitError,
@@ -177,6 +191,24 @@ def build_executor() -> tuple[ProcessingOperationExecutor, Mock, list[AsyncMock]
 
     session_factory = Mock(side_effect=create_session_context)
     return ProcessingOperationExecutor(session_factory, build_settings()), session_factory, sessions
+
+
+def build_transformation_executor(
+    transformation_identifier: str | None,
+) -> tuple[ProcessingOperationExecutor, Mock, list[AsyncMock]]:
+    sessions: list[AsyncMock] = []
+
+    def create_session_context() -> SessionContext:
+        context = SessionContext()
+        context.session.begin = Mock(return_value=SessionContext())
+        context.session.in_transaction.return_value = False
+        context.session.scalar.return_value = transformation_identifier
+        sessions.append(context.session)
+        return context
+
+    session_factory = Mock(side_effect=create_session_context)
+    executor = ProcessingOperationExecutor(session_factory, build_settings())
+    return executor, session_factory, sessions
 
 
 def build_executor_with_blocking_parser(
@@ -513,6 +545,36 @@ def test_csv_failure_classification_uses_safe_stable_codes(
     ("error", "disposition", "error_code"),
     [
         (
+            JsonCsvResourceLimitError("private output details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "JSON_CSV_RESOURCE_LIMIT_EXCEEDED",
+        ),
+        (
+            JsonCsvMalformedInputError("private malformed data"),
+            ProcessingFailureDisposition.PERMANENT,
+            "JSON_CSV_MALFORMED",
+        ),
+    ],
+)
+def test_json_csv_failure_classification_uses_safe_stable_codes(
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, public_message = executor_module._classify_failure(
+        error,
+        ProcessingOperationType.XLSX_CSV_TRANSFORMATION,
+    )
+
+    assert actual_disposition == disposition
+    assert actual_code == error_code
+    assert str(error) not in public_message
+
+
+@pytest.mark.parametrize(
+    ("error", "disposition", "error_code"),
+    [
+        (
             XlsxCsvTransformationResourceLimitError("private output details"),
             ProcessingFailureDisposition.PERMANENT,
             "XLSX_CSV_OUTPUT_LIMIT_EXCEEDED",
@@ -564,7 +626,7 @@ async def test_xlsx_csv_transformation_uses_shared_worker_and_completion(
         "complete_processing_operation",
         complete_extraction,
     )
-    executor, session_factory, sessions = build_executor()
+    executor, session_factory, sessions = build_transformation_executor(None)
 
     result = await executor.process_claim(claim)
 
@@ -574,6 +636,112 @@ async def test_xlsx_csv_transformation_uses_shared_worker_and_completion(
         claim,
         max_output_bytes=executor._settings.processing_xlsx_max_output_bytes,
     )
+    complete_transformation.assert_awaited_once_with(
+        sessions[1],
+        claim,
+        transform_result,
+        settings=executor._settings,
+    )
+    complete_extraction.assert_not_awaited()
+    assert session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_csv_json_transformation_uses_shared_worker_and_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_xlsx_csv_claim()
+    content = b'[{"column":"value"}]\n'
+    transform_result = CsvJsonTransformationResult(
+        uuid4(),
+        content,
+        TransformationExecutionResult(
+            transformation_id=CSV_TO_JSON_TRANSFORMATION_ID,
+            source_format=TransformationFormat.CSV,
+            target_format=TransformationFormat.JSON,
+            content=content,
+            output_extension=".json",
+            output_media_type="application/json",
+            size_bytes=len(content),
+            sha256="0" * 64,
+            provenance={"source_file_asset_id": str(claim.file_asset_id)},
+        ),
+    )
+    transform = AsyncMock(return_value=transform_result)
+    complete_transformation = AsyncMock()
+    complete_extraction = AsyncMock()
+    monkeypatch.setattr(executor_module, "transform_csv_file", transform)
+    monkeypatch.setattr(
+        executor_module,
+        "complete_xlsx_csv_transformation",
+        complete_transformation,
+    )
+    monkeypatch.setattr(
+        executor_module,
+        "complete_processing_operation",
+        complete_extraction,
+    )
+    executor, session_factory, sessions = build_transformation_executor(
+        CSV_TO_JSON_TRANSFORMATION_ID
+    )
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    transform.assert_awaited_once_with(sessions[0], claim, settings=executor._settings)
+    complete_transformation.assert_awaited_once_with(
+        sessions[1],
+        claim,
+        transform_result,
+        settings=executor._settings,
+    )
+    complete_extraction.assert_not_awaited()
+    assert session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_json_csv_transformation_uses_shared_worker_and_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_xlsx_csv_claim()
+    content = b"name,amount\nAda,17\n"
+    transform_result = JsonCsvTransformationResult(
+        uuid4(),
+        content,
+        TransformationExecutionResult(
+            transformation_id=JSON_TO_CSV_TRANSFORMATION_ID,
+            source_format=TransformationFormat.JSON,
+            target_format=TransformationFormat.CSV,
+            content=content,
+            output_extension=".csv",
+            output_media_type="text/csv",
+            size_bytes=len(content),
+            sha256="0" * 64,
+            provenance={"source_file_asset_id": str(claim.file_asset_id)},
+        ),
+    )
+    transform = AsyncMock(return_value=transform_result)
+    complete_transformation = AsyncMock()
+    complete_extraction = AsyncMock()
+    monkeypatch.setattr(executor_module, "transform_json_file", transform)
+    monkeypatch.setattr(
+        executor_module,
+        "complete_xlsx_csv_transformation",
+        complete_transformation,
+    )
+    monkeypatch.setattr(
+        executor_module,
+        "complete_processing_operation",
+        complete_extraction,
+    )
+    executor, session_factory, sessions = build_transformation_executor(
+        JSON_TO_CSV_TRANSFORMATION_ID
+    )
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    transform.assert_awaited_once_with(sessions[0], claim, settings=executor._settings)
     complete_transformation.assert_awaited_once_with(
         sessions[1],
         claim,

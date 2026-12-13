@@ -125,10 +125,21 @@ describe("file activity page", () => {
       }),
       makeActivityItem("xlsx_csv_transformation", "transformation-1", {
         operation_type: "xlsx_csv_transformation",
+        transformation_identifier: "xlsx-to-csv",
         processing_operation_id: "processing-1",
         processing_created_at: "2026-01-02T02:00:00Z",
         processing_updated_at: "2026-01-02T03:00:00Z",
         worksheet_id: "worksheet-1",
+      }),
+      makeActivityItem("xlsx_csv_transformation", "csv-json-transformation", {
+        operation_type: "xlsx_csv_transformation",
+        transformation_identifier: "csv-to-json",
+        processing_operation_id: "processing-csv-json",
+      }),
+      makeActivityItem("xlsx_csv_transformation", "json-csv-transformation", {
+        operation_type: "xlsx_csv_transformation",
+        transformation_identifier: "json-to-csv",
+        processing_operation_id: "processing-json-csv",
       }),
     ];
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
@@ -141,17 +152,20 @@ describe("file activity page", () => {
     expect(await screen.findByText("Status: needs attention")).toBeVisible();
     expect(screen.getByText("Status: failed")).toBeVisible();
     expect(screen.getByText("csv extraction")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "xlsx to csv transformation" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "csv to json transformation" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "json to csv transformation" })).toBeVisible();
     expect(screen.getByText("SAFE_REGISTRATION_CODE")).toBeVisible();
     expect(screen.getByText("SAFE_PROCESSING_CODE")).toBeVisible();
-    expect(screen.getAllByText("Attempts", { exact: true })).toHaveLength(4);
-    expect(screen.getAllByText("1", { exact: true })).toHaveLength(2);
+    expect(screen.getAllByText("Attempts", { exact: true })).toHaveLength(6);
+    expect(screen.getAllByText("1", { exact: true })).toHaveLength(4);
     expect(screen.getByText("2", { exact: true })).toBeVisible();
     expect(screen.getByText("3", { exact: true })).toBeVisible();
-    expect(screen.getAllByText("Created", { exact: true })).toHaveLength(4);
-    expect(screen.getAllByText("Updated", { exact: true })).toHaveLength(4);
+    expect(screen.getAllByText("Created", { exact: true })).toHaveLength(6);
+    expect(screen.getAllByText("Updated", { exact: true })).toHaveLength(6);
 
     const links = screen.getAllByRole("link", { name: "View details" });
-    expect(links).toHaveLength(4);
+    expect(links).toHaveLength(6);
     expect(links[0]).toHaveAttribute(
       "href",
       "/workspaces/workspace-1/projects/project-1/registrations/registration-1",
@@ -167,6 +181,14 @@ describe("file activity page", () => {
     expect(links[3]).toHaveAttribute(
       "href",
       "/workspaces/workspace-1/projects/project-1/files/file-1/transformations/transformation-1",
+    );
+    expect(links[4]).toHaveAttribute(
+      "href",
+      "/workspaces/workspace-1/projects/project-1/files/file-1/csv-json-transformations/csv-json-transformation",
+    );
+    expect(links[5]).toHaveAttribute(
+      "href",
+      "/workspaces/workspace-1/projects/project-1/files/file-1/json-csv-transformations/json-csv-transformation",
     );
     expect(screen.queryByText(/raw error|storage key|file contents/i)).not.toBeInTheDocument();
   });
