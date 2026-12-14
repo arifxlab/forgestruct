@@ -1,11 +1,17 @@
 import time
 from concurrent.futures import ThreadPoolExecutor
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import uuid4
 
 from backend.app.filesystem_gates import FileSystemGate
-from backend.app.models.enums import StorageWriteIntentObjectKind
-from scripts.storage_write_intent_inventory import inventory_local_objects
+from backend.app.models.enums import StorageWriteIntentObjectKind, StorageWriteIntentState
+from scripts.storage_write_intent_inventory import (
+    _IntentReferences,
+    _is_cleanup_candidate,
+    inventory_local_objects,
+)
 
 
 def test_inventory_classifies_relational_namespaces_and_temporary_files(
@@ -97,3 +103,43 @@ def test_inventory_rejects_symlinked_staging_root(tmp_path: Path) -> None:
         assert "not a real directory" in str(error)
     else:
         raise AssertionError("Expected the inventory to reject a symlink staging root")
+
+
+def test_cleanup_candidate_requires_staleness_and_no_durable_references() -> None:
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    cutoff_age = timedelta(days=1)
+    object_key = str(uuid4())
+    stale_intent = SimpleNamespace(
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key=object_key,
+        file_asset_id=None,
+        registration_operation_id=None,
+        transformation_id=None,
+        is_orphan_cleanup=True,
+        state=StorageWriteIntentState.PUBLISHED,
+        updated_at=now - cutoff_age - timedelta(seconds=1),
+        purge_started_at=None,
+    )
+
+    assert _is_cleanup_candidate(stale_intent, _IntentReferences(), now, cutoff_age)
+
+    fresh_intent = SimpleNamespace(**{**vars(stale_intent), "updated_at": now})
+    assert not _is_cleanup_candidate(fresh_intent, _IntentReferences(), now, cutoff_age)
+
+    referenced = _IntentReferences(
+        asset_locations=frozenset({("local", object_key)}),
+    )
+    assert not _is_cleanup_candidate(stale_intent, referenced, now, cutoff_age)
+
+    purge_pending = SimpleNamespace(
+        **{
+            **vars(fresh_intent),
+            "state": StorageWriteIntentState.PURGE_PENDING,
+            "purge_started_at": now,
+        }
+    )
+    assert _is_cleanup_candidate(purge_pending, _IntentReferences(), now, cutoff_age)
+
+    purged = SimpleNamespace(**{**vars(purge_pending), "state": StorageWriteIntentState.PURGED})
+    assert not _is_cleanup_candidate(purged, _IntentReferences(), now, cutoff_age)

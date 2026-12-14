@@ -212,29 +212,41 @@ Revision `d04e2bc597a1` backfills only objects discoverable from PostgreSQL rows
 
 The stable logical identity is `(backend, object_kind, object_key)`. A retry reuses that logical identity; lease generations/attempt counters are not encoded into the key. If a later design requires attempt-specific physical keys, each attempt must receive its own immutable intent rather than overwriting the key on this row.
 
-The Alembic migration does **not** inspect local storage or staging directories. Physical inventory is a separate, operator-run census. For the current local adapters, the durable namespaces are `<storage-root>/<uuid>`, `<storage-root>/.upload-<uuid>.tmp`, `<staging-root>/incoming/<uuid>.part`, and `<staging-root>/ready/<uuid>`; staging publication hard-links incoming to ready under one staging-key gate. Storage `copy_to()` uses a deterministic `.forgestruct-copy-<digest>.tmp` beside its caller-supplied destination. The inventory recognizes persistent UUID files, ready/incoming staging objects, and temporary files found directly under the storage root; it takes the corresponding object gate while inspecting each recognized entry. Recognized untracked paths can be represented as `is_orphan_cleanup` intents while holding that gate. Unknown paths and published intents whose object is absent are reported for manual classification; the command never deletes filesystem objects.
+The Alembic migration does **not** inspect local storage or staging directories. Physical inventory is a separate, operator-run census. For the current local adapters, the durable namespaces are `<storage-root>/<uuid>`, `<storage-root>/.upload-<uuid>.tmp`, `<staging-root>/incoming/<uuid>.part`, and `<staging-root>/ready/<uuid>`; staging publication hard-links incoming to ready under one staging-key gate. Storage `copy_to()` uses a deterministic `.forgestruct-copy-<digest>.tmp` beside its caller-supplied destination. The inventory recognizes persistent UUID files, ready/incoming staging objects, and temporary files found directly under the storage root; it takes the corresponding object gate while inspecting each recognized entry. Recognized untracked paths can be represented as `is_orphan_cleanup` intents while holding that gate. Unknown paths and published intents whose object is absent are reported for manual classification; active asset, registration, and transformation references are also considered before an orphan intent can be cleaned.
 
 The inventory scans only the configured storage and staging roots. It does not scan arbitrary directories used by `copy_to()` or the system temp directory; `services/file_staging.py` creates `forgestruct-*.stage` there and has no production call site in the inspected repository. Copy temporary files outside the configured roots remain scoped to their destination gate and caller lifetime, not durable purge intents.
 
-Before enabling any later deletion or cleanup feature, perform this cutover in a maintenance window:
+Use the following conservative cleanup procedure in a maintenance window. All API and worker processes that can write local storage/staging must use the filesystem-gated writer implementation; stop older binaries before proceeding. Lease expiry alone does not prove a writer has stopped.
 
-1. Disable new uploads and stop every API process, registration worker, processing worker, and any administrative process that can write to storage/staging. Wait for process exit; lease expiry alone does not prove a writer has stopped. Keep deletion/cleanup endpoints disabled until a separately reviewed purge implementation is deployed.
-2. Apply the schema migration after the old writers are drained. Review the migration's relational conflict preflight and confirm the three relational source sets were backfilled. Resolve any incompatible key claims rather than merging them by hand.
-3. Run a dry-run physical inventory using the same configured local storage/staging roots as the application:
+1. If this is the initial durable-intent cutover, apply the schema migration only after old writers are drained. Review the migration's relational conflict preflight and confirm the three relational source sets were backfilled. Resolve incompatible key claims rather than merging them by hand.
+2. Run the read-only physical inventory using the same configured local storage/staging roots as the application:
 
    ```powershell
    uv run python -m scripts.storage_write_intent_inventory
    ```
 
-   The command is read-only by default. Review all unclassified paths and missing published objects; do not treat absent reserved registration/transformation objects as proof of data loss because those writes may never have completed.
-4. After classifying every path, record recognized untracked physical artifacts as orphan-cleanup intents:
+   Review unclassified paths, missing published objects, and live file assets whose physical objects are missing. Do not treat absent reserved registration/transformation objects as proof of data loss because those writes may never have completed. Missing database references are reported, not automatically rewritten or deleted.
+3. After classifying every path, record only recognized untracked physical artifacts as orphan-cleanup intents:
 
    ```powershell
    uv run python -m scripts.storage_write_intent_inventory --record-orphans
    ```
 
-   This inserts intent rows only; it performs no physical cleanup. Re-run the dry-run census and require zero unclassified paths and zero missing published objects. Preserve the inventory output with the deployment/change record.
-5. Keep all old binaries stopped until every API and worker process runs the instrumented writer release. The Stage 1 migration and inventory command alone do not prevent old binaries from writing without intents or gates. Keep deletion/cleanup endpoints disabled until a separately reviewed purge implementation is deployed. Network/shared filesystems and non-local storage are unsupported.
+   This inserts intent rows only; it performs no physical cleanup. Re-run the inventory and investigate all unclassified paths and missing objects. Newly recorded intents are deliberately ineligible until they are at least 24 hours old by default.
+4. Inspect the cleanup plan without deleting anything:
+
+   ```powershell
+   uv run python -m scripts.storage_write_intent_inventory --cleanup-orphans
+   ```
+
+   The command is a dry run unless `--apply-cleanup` is explicitly supplied. It lists only stale, explicitly orphan-marked intents without database ownership links or matching live asset/registration/transformation references; existing `purge_pending` intents are included for interrupted-cleanup recovery. Unclassified paths and ambiguous objects are never automatically removed. Review the exact candidate identities and retain the output with the change record.
+5. After review, apply the plan explicitly:
+
+   ```powershell
+   uv run python -m scripts.storage_write_intent_inventory --cleanup-orphans --apply-cleanup
+   ```
+
+   The minimum age defaults to 86,400 seconds and can be changed with `--minimum-age-seconds`. Before each deletion, the command acquires the object's existing filesystem gate, locks and rechecks the intent and references, and commits `purge_pending`; it marks the intent `purged` only after idempotent physical deletion succeeds. If the process or database fails between those steps, rerun the same inventory/cleanup command to resume pending intents. Candidates that became referenced are skipped; failures remain pending and are logged for retry. This command supports only the local backend and configured roots. Network/shared filesystems and non-local storage are unsupported.
 
 Local filesystem gates use a persistent lock file under the sibling `.forgestruct-gates` directory. Windows uses a `msvcrt` byte-range lock; POSIX uses `flock`. Lock files must not be deleted or replaced while any application process is running. The contract is limited to same-host local filesystems with lock semantics validated for the deployed platform; NFS, SMB/CIFS, and other shared/network filesystems are unsupported. The inventory does not follow symlinked roots or entries. Temporary files with unrecognized names, unexpected directories, and non-regular entries are intentionally left unclassified rather than removed. A failed or interrupted inventory may be rerun: physical object identity is unique by backend, object kind, and key, and existing intents are not duplicated.
 

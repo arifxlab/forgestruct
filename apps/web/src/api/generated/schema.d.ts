@@ -216,7 +216,8 @@ export interface paths {
         get: operations["get_file_asset_endpoint_files__file_asset_id__get"];
         put?: never;
         post?: never;
-        delete?: never;
+        /** Delete File Asset */
+        delete: operations["delete_file_asset_files__file_asset_id__delete"];
         options?: never;
         head?: never;
         patch?: never;
@@ -783,6 +784,17 @@ export interface components {
          * @enum {string}
          */
         FileAssetStatus: "registered" | "available" | "failed" | "deleted";
+        /** FileDeletionResponse */
+        FileDeletionResponse: {
+            /**
+             * Operation Id
+             * Format: uuid
+             */
+            operation_id: string;
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+        };
         /** FileRegistrationResponse */
         FileRegistrationResponse: {
             /**
@@ -967,12 +979,12 @@ export interface components {
          * ProcessingOperationStatus
          * @enum {string}
          */
-        ProcessingOperationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention";
+        ProcessingOperationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention" | "cancelled";
         /**
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "file_purge";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */
@@ -1759,6 +1771,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileAssetResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    delete_file_asset_files__file_asset_id__delete: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileDeletionResponse"];
                 };
             };
             /** @description Validation Error */

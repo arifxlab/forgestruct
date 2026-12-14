@@ -6,15 +6,16 @@ from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
 
-import backend.app.models.file_registration_operation  # noqa: F401
 import pytest
 import pytest_asyncio
 from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus
 from backend.app.models.file_asset import FileAsset
+from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services import processing_operation_executor
 from backend.app.services.file_registration import register_staged_file
@@ -164,10 +165,26 @@ async def read_persisted_state(
 
 async def cleanup_stored_pdf_operation(fixture: StoredPdfOperation) -> None:
     async with AsyncSessionFactory() as session, session.begin():
+        registration_operation_ids = select(FileRegistrationOperation.id).where(
+            FileRegistrationOperation.project_id == fixture.project_id
+        )
         await session.execute(
             delete(ProcessingOperation).where(ProcessingOperation.id == fixture.operation_id)
         )
+        await session.execute(
+            delete(StorageWriteIntent).where(StorageWriteIntent.file_asset_id == fixture.asset_id)
+        )
+        await session.execute(
+            delete(StorageWriteIntent).where(
+                StorageWriteIntent.registration_operation_id.in_(registration_operation_ids)
+            )
+        )
         await session.execute(delete(FileAsset).where(FileAsset.id == fixture.asset_id))
+        await session.execute(
+            delete(FileRegistrationOperation).where(
+                FileRegistrationOperation.project_id == fixture.project_id
+            )
+        )
         await session.execute(delete(Project).where(Project.id == fixture.project_id))
         await session.execute(delete(Workspace).where(Workspace.id == fixture.workspace_id))
 

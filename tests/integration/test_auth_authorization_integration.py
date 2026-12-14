@@ -57,6 +57,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
     asset_a_id = uuid4()
     extraction_id = uuid4()
     xlsx_operation_id = uuid4()
+    purge_operation_id = uuid4()
     xlsx_extraction_id = uuid4()
     xlsx_worksheet_id = uuid4()
     try:
@@ -151,6 +152,11 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             file_asset_id=asset.id,
             operation_type=ProcessingOperationType.XLSX_EXTRACTION,
         )
+        purge_operation = ProcessingOperation(
+            id=purge_operation_id,
+            file_asset_id=asset.id,
+            operation_type=ProcessingOperationType.FILE_PURGE,
+        )
         xlsx_extraction = XlsxExtraction(
             id=xlsx_extraction_id,
             file_asset_id=asset.id,
@@ -187,6 +193,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                     processing_operation,
                     extraction,
                     xlsx_operation,
+                    purge_operation,
                     xlsx_extraction,
                 ]
             )
@@ -360,6 +367,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 ),
                 await client.get(f"/files/{asset.id}", headers=owner_headers),
                 await client.get(f"/files/{unknown_asset_id}", headers=owner_headers),
+                await client.delete(f"/files/{asset.id}", headers=owner_headers),
                 await client.get(
                     f"/processing-operations/{processing_operation.id}", headers=owner_headers
                 ),
@@ -368,6 +376,9 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 ),
                 await client.get(
                     f"/processing-operations/{xlsx_operation_id}", headers=owner_headers
+                ),
+                await client.get(
+                    f"/processing-operations/{purge_operation_id}", headers=owner_headers
                 ),
                 await client.get(f"/files/{asset.id}/pdf-extraction", headers=owner_headers),
                 await client.get(
@@ -400,6 +411,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             assert len(hidden_response_details) == 1
 
             viewer_read = await client.get(f"/files/{asset.id}", headers=viewer_headers)
+            viewer_delete = await client.delete(f"/files/{asset.id}", headers=viewer_headers)
             viewer_xlsx_read = await client.get(
                 f"/files/{asset.id}/xlsx-extraction",
                 headers=viewer_headers,
@@ -421,6 +433,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 headers=viewer_headers,
             )
             assert viewer_read.status_code == 200
+            assert viewer_delete.status_code == 403
             assert viewer_xlsx_read.status_code == 200
             assert viewer_xlsx_cells.status_code == 200
             assert viewer_xlsx_cells.json()["items"][0]["value"] == "Private cell value"
@@ -445,6 +458,23 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             member_headers = {
                 "Authorization": f"Bearer {create_access_token(member_c.id, settings)}"
             }
+            member_purge_status = await client.get(
+                f"/processing-operations/{purge_operation_id}", headers=member_headers
+            )
+            member_purge_details = await client.get(
+                f"/platform/processing-operations/{purge_operation_id}", headers=member_headers
+            )
+            member_purge_retry = await client.post(
+                f"/platform/processing-operations/{purge_operation_id}/retry",
+                headers=member_headers,
+            )
+            member_purge_recover = await client.post(
+                f"/platform/processing-operations/{purge_operation_id}/recover",
+                headers=member_headers,
+            )
+            assert member_purge_status.status_code == 404
+            assert member_purge_details.status_code == 403
+            assert member_purge_retry.status_code == member_purge_recover.status_code == 403
             member_read = await client.get(f"/files/{asset_a.id}", headers=member_headers)
             async with AsyncSessionFactory() as inspection_session:
                 persisted_asset = await inspection_session.get(FileAsset, asset_a.id)

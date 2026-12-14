@@ -99,7 +99,7 @@ async def cleanup_processing_fixture(
         await session.execute(delete(Workspace).where(Workspace.id == workspace_id))
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_recovery_fences_stale_worker_and_is_idempotent() -> None:
     ids = await create_processing_fixture()
     operation_id, asset_id = ids[3], ids[2]
@@ -160,7 +160,7 @@ async def test_recovery_fences_stale_worker_and_is_idempotent() -> None:
         await cleanup_processing_fixture(ids)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_concurrent_recovery_schedules_exactly_one_retry() -> None:
     ids = await create_processing_fixture()
     operation_id = ids[3]
@@ -186,7 +186,7 @@ async def test_concurrent_recovery_schedules_exactly_one_retry() -> None:
         await cleanup_processing_fixture(ids)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_expired_operation_at_attempt_limit_moves_to_attention() -> None:
     ids = await create_processing_fixture(attempt_count=2)
     operation_id = ids[3]
@@ -204,7 +204,7 @@ async def test_expired_operation_at_attempt_limit_moves_to_attention() -> None:
         await cleanup_processing_fixture(ids)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_failed_retry_respects_attempt_limit_and_backoff() -> None:
     eligible_ids = await create_processing_fixture(
         status=ProcessingOperationStatus.FAILED,
@@ -242,8 +242,9 @@ async def test_failed_retry_respects_attempt_limit_and_backoff() -> None:
         await cleanup_processing_fixture(exhausted_ids)
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_recovering_purge_keeps_the_file_tombstone() -> None:
+    storage_key = f"operations-purge/{uuid4()}.pdf"
     workspace = Workspace(name=f"Operations Purge Workspace {uuid4()}")
     project = Project(workspace=workspace, name=f"Operations Purge Project {uuid4()}")
     asset = FileAsset(
@@ -253,7 +254,7 @@ async def test_recovering_purge_keeps_the_file_tombstone() -> None:
         declared_media_type="application/pdf",
         size_bytes=1,
         sha256="b" * 64,
-        storage_key=f"operations-purge/{uuid4()}.pdf",
+        storage_key=storage_key,
         status=FileAssetStatus.AVAILABLE,
     )
     intent = StorageWriteIntent(
@@ -297,7 +298,18 @@ async def test_recovering_purge_keeps_the_file_tombstone() -> None:
                 await session.execute(
                     update(FileAsset)
                     .where(FileAsset.id == ids[2])
-                    .values(deletion_operation_id=None)
+                    .values(
+                        status=FileAssetStatus.AVAILABLE,
+                        deletion_operation_id=None,
+                        deleted_at=None,
+                        original_filename="purge-admin.pdf",
+                        original_extension=".pdf",
+                        declared_media_type="application/pdf",
+                        size_bytes=1,
+                        sha256="b" * 64,
+                        storage_backend="local",
+                        storage_key=storage_key,
+                    )
                 )
                 await session.execute(
                     delete(ProcessingOperation).where(ProcessingOperation.id == operation_id)
@@ -307,7 +319,7 @@ async def test_recovering_purge_keeps_the_file_tombstone() -> None:
             await session.execute(delete(Workspace).where(Workspace.id == ids[0]))
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_operator_api_authorization_filters_and_pagination() -> None:
     operator = User(
         email=f"operations-operator-{uuid4()}@example.test",

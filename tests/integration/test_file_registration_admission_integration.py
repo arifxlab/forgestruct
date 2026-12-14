@@ -7,6 +7,7 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from backend.app.core.config import get_settings
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import (
     FileRegistrationStatus,
@@ -18,6 +19,7 @@ from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration_admission import (
     IdempotencyConflictError,
@@ -35,7 +37,33 @@ from backend.app.services.storage_write_intents import (
 )
 from backend.app.staging.local import LocalDurableStaging
 from sqlalchemy import delete, func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
+from sqlalchemy.pool import NullPool
+
+
+@pytest_asyncio.fixture(loop_scope="module")
+async def db_session() -> AsyncGenerator[AsyncSession, None]:
+    settings = get_settings()
+    test_engine = create_async_engine(
+        settings.database_url.get_secret_value(),
+        poolclass=NullPool,
+    )
+    try:
+        async with test_engine.connect() as connection:
+            outer_transaction = await connection.begin()
+            session = AsyncSession(
+                bind=connection,
+                expire_on_commit=False,
+                autoflush=False,
+                join_transaction_mode="create_savepoint",
+            )
+            try:
+                yield session
+            finally:
+                await session.close()
+                await outer_transaction.rollback()
+    finally:
+        await test_engine.dispose()
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
@@ -131,6 +159,14 @@ async def cleanup_committed_projects(
 ) -> None:
     """Remove committed concurrency-test records in foreign-key-safe order."""
     async with AsyncSessionFactory() as session, session.begin():
+        operation_ids = select(FileRegistrationOperation.id).where(
+            FileRegistrationOperation.project_id.in_(project_ids)
+        )
+        await session.execute(
+            delete(StorageWriteIntent).where(
+                StorageWriteIntent.registration_operation_id.in_(operation_ids)
+            )
+        )
         await session.execute(
             delete(FileRegistrationOperation).where(
                 FileRegistrationOperation.project_id.in_(project_ids)
@@ -160,7 +196,7 @@ async def admit_with_independent_session(
         )
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_admission_persists_pending_operation_without_creating_asset(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -210,7 +246,7 @@ async def test_admission_persists_pending_operation_without_creating_asset(
     assert asset_count == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_identical_replay_returns_existing_operation_after_staging_cleanup(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -248,7 +284,7 @@ async def test_identical_replay_returns_existing_operation_after_staging_cleanup
     assert replayed_operation.request_fingerprint == first_operation.request_fingerprint
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_reusing_idempotency_key_for_different_content_raises_conflict(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -294,7 +330,7 @@ async def test_reusing_idempotency_key_for_different_content_raises_conflict(
     assert second_metadata.sha256 == second_staged_object.sha256
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_staging_object_cannot_be_claimed_by_two_operations(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -341,7 +377,7 @@ async def test_staging_object_cannot_be_claimed_by_two_operations(
     assert persisted_operation.id == first_operation.id
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_admission_rejects_staged_metadata_that_does_not_match_content(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -377,7 +413,7 @@ async def test_admission_rejects_staged_metadata_that_does_not_match_content(
     assert operation_count == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_batch_from_another_project_rejects_new_registration_admission(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -414,7 +450,7 @@ async def test_batch_from_another_project_rejects_new_registration_admission(
     "batch_status",
     [IngestionStatus.COMPLETED, IngestionStatus.FAILED],
 )
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_terminal_batch_rejects_new_registration_admission(
     db_session: AsyncSession,
     tmp_path: Path,
@@ -447,7 +483,7 @@ async def test_terminal_batch_rejects_new_registration_admission(
     assert operation_count == 0
 
 
-@pytest.mark.asyncio
+@pytest.mark.asyncio(loop_scope="module")
 async def test_archived_project_rejects_new_registration_admission(
     db_session: AsyncSession,
     tmp_path: Path,

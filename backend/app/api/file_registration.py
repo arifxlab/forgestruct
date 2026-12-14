@@ -16,7 +16,7 @@ from backend.app.core.authorization import (
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
 from backend.app.db.session import get_db_session
-from backend.app.models.enums import FileRegistrationStatus
+from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.schemas.file_assets import FileAssetResponse
@@ -269,7 +269,7 @@ async def get_file_asset_endpoint(
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> FileAssetResponse:
     asset = await session.get(FileAsset, file_asset_id)
-    if asset is None:
+    if asset is None or asset.status == FileAssetStatus.DELETED:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="File asset not found.",

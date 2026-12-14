@@ -1,5 +1,6 @@
 import asyncio
 from collections.abc import AsyncGenerator
+from datetime import datetime
 from uuid import UUID, uuid4
 
 import pytest
@@ -47,12 +48,30 @@ async def create_file_asset(
         size_bytes=1,
         sha256="a" * 64,
         storage_key=f"processing-admission/{uuid4()}.pdf",
-        status=status,
+        status=FileAssetStatus.AVAILABLE if status == FileAssetStatus.DELETED else status,
     )
 
     async with AsyncSessionFactory() as session:
         session.add(asset)
         await session.flush()
+        if status == FileAssetStatus.DELETED:
+            deletion_operation = ProcessingOperation(
+                file_asset_id=asset.id,
+                operation_type=ProcessingOperationType.FILE_PURGE,
+                status=ProcessingOperationStatus.PENDING,
+            )
+            session.add(deletion_operation)
+            await session.flush()
+            asset.status = FileAssetStatus.DELETED
+            asset.deleted_at = datetime(2026, 12, 14)
+            asset.deletion_operation_id = deletion_operation.id
+            asset.original_filename = None
+            asset.original_extension = None
+            asset.declared_media_type = None
+            asset.size_bytes = 0
+            asset.sha256 = None
+            asset.storage_backend = None
+            asset.storage_key = None
         workspace_id = workspace.id
         project_id = project.id
         asset_id = asset.id
@@ -67,6 +86,21 @@ async def cleanup_file_asset(
     asset_id: UUID,
 ) -> None:
     async with AsyncSessionFactory() as session, session.begin():
+        asset = await session.scalar(
+            select(FileAsset).where(FileAsset.id == asset_id).with_for_update()
+        )
+        if asset is not None and asset.status == FileAssetStatus.DELETED:
+            asset.status = FileAssetStatus.FAILED
+            asset.deleted_at = None
+            asset.deletion_operation_id = None
+            asset.original_filename = "document.pdf"
+            asset.original_extension = ".pdf"
+            asset.declared_media_type = "application/pdf"
+            asset.size_bytes = 1
+            asset.sha256 = "a" * 64
+            asset.storage_backend = "local"
+            asset.storage_key = f"processing-admission/cleanup-{asset_id}.pdf"
+            await session.flush()
         await session.execute(
             delete(ProcessingOperation).where(ProcessingOperation.file_asset_id == asset_id)
         )

@@ -69,7 +69,6 @@ async def test_delete_tombstones_source_and_generated_output_once(
         status=ProcessingOperationStatus.COMPLETED,
         operation_key="extraction-key",
     )
-    transformation_id = uuid4()
     transformation_operation = ProcessingOperation(
         id=uuid4(),
         file_asset_id=source_id,
@@ -141,6 +140,9 @@ async def test_delete_tombstones_source_and_generated_output_once(
         ]
     )
     await db_session.flush()
+    xlsx_extraction_id = xlsx_extraction.id
+    source_intent_id = source_intent.id
+    output_intent_id = output_intent.id
     await db_session.commit()
 
     purge = await request_file_deletion(db_session, source_id)
@@ -192,16 +194,27 @@ async def test_delete_tombstones_source_and_generated_output_once(
     assert not await storage.exists(output_key)
     retained_transformation = await db_session.get(XlsxCsvTransformation, transformation_id)
     assert retained_transformation is not None
+    await db_session.refresh(retained_transformation)
     assert retained_transformation.worksheet_id is None
     assert retained_transformation.idempotency_key is None
-    assert await db_session.get(XlsxExtraction, xlsx_extraction.id) is None
-
-    retained_source_intent = await db_session.scalar(
-        select(StorageWriteIntent).where(StorageWriteIntent.id == source_intent.id)
+    assert (
+        await db_session.scalar(
+            select(XlsxExtraction.id).where(XlsxExtraction.id == xlsx_extraction_id)
+        )
+        is None
     )
-    assert retained_source_intent is not None
-    assert retained_source_intent.object_key == source_key
-    assert retained_source_intent.state == StorageWriteIntentState.PUBLISHED
+    assert (
+        await db_session.scalar(
+            select(StorageWriteIntent.id).where(StorageWriteIntent.id == source_intent_id)
+        )
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(StorageWriteIntent.id).where(StorageWriteIntent.id == output_intent_id)
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio
@@ -259,6 +272,7 @@ async def test_purge_retries_partial_delete_and_rejects_stale_lease(
     await db_session.flush()
     asset_id = asset.id
     intent_id = storage_intent.id
+    extraction_id = extraction.id
     await db_session.commit()
 
     purge = await request_file_deletion(db_session, asset_id)
@@ -321,6 +335,7 @@ async def test_purge_retries_partial_delete_and_rejects_stale_lease(
     assert not await storage.exists(storage_key)
     pending_intent = await db_session.get(StorageWriteIntent, intent_id)
     assert pending_intent is not None
+    await db_session.refresh(pending_intent)
     assert pending_intent.state == StorageWriteIntentState.PURGE_PENDING
 
     await purge_file_asset(current_claim, session_factory, settings)
@@ -328,10 +343,23 @@ async def test_purge_retries_partial_delete_and_rejects_stale_lease(
     completed = await db_session.get(ProcessingOperation, purge_id)
     retained_asset = await db_session.get(FileAsset, asset_id)
     assert completed is not None
+    await db_session.refresh(completed)
     assert completed.status == ProcessingOperationStatus.COMPLETED
     assert retained_asset is not None
+    await db_session.refresh(retained_asset)
     assert retained_asset.status == FileAssetStatus.DELETED
     assert retained_asset.original_filename is None
-    assert await db_session.get(PdfExtraction, extraction.id) is None
-    assert await db_session.get(PdfExtractionPage, page_id) is None
-    assert await db_session.get(StorageWriteIntent, intent_id) is None
+    assert (
+        await db_session.scalar(select(PdfExtraction.id).where(PdfExtraction.id == extraction_id))
+        is None
+    )
+    assert (
+        await db_session.scalar(select(PdfExtractionPage.id).where(PdfExtractionPage.id == page_id))
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(StorageWriteIntent.id).where(StorageWriteIntent.id == intent_id)
+        )
+        is None
+    )

@@ -7,16 +7,17 @@ from io import BytesIO
 from pathlib import Path
 from uuid import UUID, uuid4
 
-import backend.app.models.file_registration_operation  # noqa: F401
 import pytest
 import pytest_asyncio
 from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import ProcessingOperationStatus
 from backend.app.models.file_asset import FileAsset
+from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services import (
     file_registration,
@@ -158,6 +159,7 @@ async def cleanup_stored_pdf_operations(
     }
     project_ids = {record.project_id for record in cleanup_records if record.project_id is not None}
     asset_ids = {record.asset_id for record in cleanup_records if record.asset_id is not None}
+    registration_operation_ids: set[UUID] = set()
     operation_ids = {
         record.operation_id for record in cleanup_records if record.operation_id is not None
     }
@@ -168,6 +170,13 @@ async def cleanup_stored_pdf_operations(
                 select(FileAsset.id).where(FileAsset.project_id.in_(project_ids))
             )
             asset_ids.update(persisted_asset_ids)
+            registration_operation_ids.update(
+                await session.scalars(
+                    select(FileRegistrationOperation.id).where(
+                        FileRegistrationOperation.project_id.in_(project_ids)
+                    )
+                )
+            )
 
         if asset_ids:
             persisted_operation_ids = await session.scalars(
@@ -184,9 +193,28 @@ async def cleanup_stored_pdf_operations(
 
         if asset_ids:
             await session.execute(
+                delete(StorageWriteIntent).where(StorageWriteIntent.file_asset_id.in_(asset_ids))
+            )
+
+        if registration_operation_ids:
+            await session.execute(
+                delete(StorageWriteIntent).where(
+                    StorageWriteIntent.registration_operation_id.in_(registration_operation_ids)
+                )
+            )
+
+        if asset_ids:
+            await session.execute(
                 delete(PdfExtraction).where(PdfExtraction.file_asset_id.in_(asset_ids))
             )
             await session.execute(delete(FileAsset).where(FileAsset.id.in_(asset_ids)))
+
+        if registration_operation_ids:
+            await session.execute(
+                delete(FileRegistrationOperation).where(
+                    FileRegistrationOperation.id.in_(registration_operation_ids)
+                )
+            )
 
         if project_ids:
             await session.execute(delete(Project).where(Project.id.in_(project_ids)))
@@ -297,7 +325,7 @@ async def test_setup_failure_cleanup_removes_partial_records(
         operation_count = await session.scalar(
             select(func.count())
             .select_from(ProcessingOperation)
-            .join(FileAsset)
+            .join(FileAsset, ProcessingOperation.file_asset_id == FileAsset.id)
             .where(FileAsset.project_id == cleanup_record.project_id)
         )
     assert asset_count == 0

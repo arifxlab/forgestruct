@@ -94,6 +94,7 @@ async def create_pending_operation(
     ).all()
     for intent in staging_intents:
         intent.registration_operation_id = operation.id
+        intent.is_orphan_cleanup = False
     session.add(
         StorageWriteIntent(
             backend="local",

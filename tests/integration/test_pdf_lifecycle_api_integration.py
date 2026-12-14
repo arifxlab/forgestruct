@@ -15,9 +15,12 @@ from backend.app.core.authorization import (
 from backend.app.core.config import get_settings
 from backend.app.db.session import get_db_session
 from backend.app.main import app
-from backend.app.models.enums import FileAssetStatus
+from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus
 from backend.app.models.file_asset import FileAsset
+from backend.app.models.pdf_extraction import PdfExtraction
+from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
@@ -91,12 +94,12 @@ def create_worker_session_factory(
 
 
 @pytest.mark.asyncio
-async def test_pdf_upload_registration_and_extraction_api_lifecycle(
+async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
     db_session: AsyncSession,
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Exercise upload, registration, storage, and PDF extraction through the API."""
+    """Exercise upload through physical purge across the public API and real workers."""
 
     settings = get_settings().model_copy(
         update={
@@ -207,6 +210,9 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
 
             assert asset is not None
             assert asset.status == FileAssetStatus.AVAILABLE
+            asset_id = asset.id
+            storage_key = asset.storage_key
+            assert storage_key is not None
 
             # 5. Retrieve the registered file through the API.
             asset_response = await client.get(f"/files/{asset.id}")
@@ -291,6 +297,46 @@ async def test_pdf_upload_registration_and_extraction_api_lifecycle(
                     "text": "Real PDF integration text.",
                 }
             ]
+
+            # 10. Request deletion through the API and run the real purge worker.
+            delete_response = await client.delete(f"/files/{asset_id}")
+
+            assert delete_response.status_code == 202
+            purge_operation_id = delete_response.json()["operation_id"]
+            assert delete_response.json()["status"] == "pending"
+
+            purge_result = await processing_worker.run_once()
+
+            assert purge_result is not None
+            assert purge_result.operation_id == UUID(purge_operation_id)
+            assert purge_result.outcome == ProcessingExecutionOutcome.COMPLETED
+            assert not await storage.exists(storage_key)
+
+            await db_session.refresh(asset)
+            assert asset.status == FileAssetStatus.DELETED
+            assert asset.storage_key is None
+            assert asset.original_filename is None
+            assert (
+                await db_session.scalar(
+                    select(PdfExtraction.id).where(PdfExtraction.file_asset_id == asset_id)
+                )
+                is None
+            )
+            assert (
+                await db_session.scalar(
+                    select(StorageWriteIntent.id).where(
+                        StorageWriteIntent.file_asset_id == asset_id
+                    )
+                )
+                is None
+            )
+            purge_operation = await db_session.get(ProcessingOperation, UUID(purge_operation_id))
+            assert purge_operation is not None
+            await db_session.refresh(purge_operation)
+            assert purge_operation.status == ProcessingOperationStatus.COMPLETED
+
+            deleted_asset_response = await client.get(f"/files/{asset_id}")
+            assert deleted_asset_response.status_code == 404
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)
