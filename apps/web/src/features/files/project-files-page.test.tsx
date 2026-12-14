@@ -107,7 +107,7 @@ describe("project files page", () => {
     expect(screen.getByRole("heading", { name: "Search extracted content" })).toBeVisible();
     expect(screen.getByLabelText("Choose file")).toHaveAttribute(
       "accept",
-      ".pdf,.docx,.xlsx,.csv,.json",
+      expect.stringContaining(".zip"),
     );
     expect(screen.getByRole("link", { name: "Transform JSON" })).toHaveAttribute(
       "href",
@@ -122,5 +122,74 @@ describe("project files page", () => {
     expect(requests).toContain("/api/projects/project-1/files?limit=100");
     expect(requests).toContain("/api/files/file-csv/csv-extraction");
     expect(requests.some((url) => url.includes("/activity"))).toBe(false);
+  });
+
+  it("starts an inventory operation for a supported project archive", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.endsWith("/workspaces")) {
+        return new Response(JSON.stringify({ items: [{ id: "workspace-1", name: "Workspace", role: "owner" }] }));
+      }
+      if (url.endsWith("/workspaces/workspace-1/projects")) {
+        return new Response(JSON.stringify({
+          items: [{ id: "project-1", workspace_id: "workspace-1", name: "Project", status: "active" }],
+        }));
+      }
+      if (url.includes("/projects/project-1/files?")) {
+        return new Response(JSON.stringify({
+          items: [{
+            id: "archive-1",
+            original_filename: "source.zip",
+            original_extension: ".zip",
+            size_bytes: 123,
+            status: "available",
+            created_at: "2026-01-02T03:04:05Z",
+          }],
+          next_after_created_at: null,
+          next_after_id: null,
+        }));
+      }
+      if (url.endsWith("/files/archive-1/project-inventory")) {
+        return new Response(JSON.stringify({
+          id: "inventory-operation",
+          file_asset_id: "archive-1",
+          operation_type: "project_inventory",
+          status: "pending",
+          attempt_count: 0,
+          last_error_code: null,
+          created_at: "2026-01-02T03:04:05Z",
+          updated_at: "2026-01-02T03:04:05Z",
+        }), { status: 202 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          initialEntries={["/workspaces/workspace-1/projects/project-1/files"]}
+        >
+          <Routes>
+            <Route
+              path="/workspaces/:workspaceId/projects/:projectId/files"
+              element={<ProjectFilesPage />}
+            />
+            <Route
+              path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/project-inventory/:operationId"
+              element={<p>Inventory operation status route</p>}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("source.zip")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Build inventory" }));
+    expect(await screen.findByText("Inventory operation status route")).toBeVisible();
+    expect(requests).toContain("/api/files/archive-1/project-inventory");
   });
 });

@@ -75,6 +75,22 @@ from backend.app.services.processing_operation_failure import (
     transition_processing_failure,
 )
 from backend.app.services.processing_operation_lease import renew_processing_lease
+from backend.app.services.project_inventory import (
+    ProjectInventoryIntegrityError,
+    ProjectInventoryInvalidArchiveError,
+    ProjectInventoryLimitError,
+    ProjectInventoryResult,
+    ProjectInventoryUnsupportedFileError,
+)
+from backend.app.services.project_inventory_admission import (
+    ProjectInventoryAssetNotAvailableError,
+    ProjectInventoryAssetNotFoundError,
+    inventory_file_asset,
+)
+from backend.app.services.project_inventory_completion import (
+    ProjectInventoryCompletionAlreadyExistsError,
+    complete_project_inventory,
+)
 from backend.app.services.xlsx_asset_extraction import extract_file_asset_xlsx
 from backend.app.services.xlsx_csv_transformation_completion import (
     XlsxCsvTransformationCompletionAssetNotAvailableError,
@@ -115,6 +131,59 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.PROJECT_INVENTORY:
+        if isinstance(error, ProjectInventoryLimitError):
+            limit_code = {
+                "compressed": "COMPRESSED_SIZE",
+                "uncompressed": "UNCOMPRESSED_SIZE",
+                "file": "FILE_SIZE",
+                "files": "FILE_COUNT",
+                "entries": "ENTRY_COUNT",
+                "nesting": "NESTING_DEPTH",
+                "path": "PATH",
+            }.get(error.limit, "ARCHIVE")
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                f"PROJECT_INVENTORY_{limit_code}_LIMIT_EXCEEDED",
+                "The project upload exceeds a configured inventory safety limit.",
+            )
+        if isinstance(error, ProjectInventoryUnsupportedFileError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "PROJECT_INVENTORY_UNSUPPORTED_FILE",
+                "The file is not a supported software project input.",
+            )
+        if isinstance(error, ProjectInventoryInvalidArchiveError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "PROJECT_INVENTORY_INVALID_ARCHIVE",
+                "The ZIP archive is malformed or contains an unsafe structure.",
+            )
+        if isinstance(
+            error,
+            (
+                ProjectInventoryIntegrityError,
+                ProjectInventoryAssetNotAvailableError,
+                ProjectInventoryAssetNotFoundError,
+                ProjectInventoryCompletionAlreadyExistsError,
+                ProcessingCompletionAlreadyExistsError,
+                ProcessingCompletionAssetNotAvailableError,
+                ProcessingCompletionAssetNotFoundError,
+                IntegrityError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "PROJECT_INVENTORY_INTEGRITY_ERROR",
+                "Project inventory could not complete because source or result data "
+                "is inconsistent.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "PROJECT_INVENTORY_FAILED",
+            "Project inventory processing failed and will be retried.",
+        )
+
     if operation_type == ProcessingOperationType.FILE_PURGE:
         if isinstance(error, UnsupportedFilePurgeObjectError):
             return (
@@ -419,6 +488,7 @@ class ProcessingOperationExecutor:
             ProcessingOperationType.XLSX_EXTRACTION.value,
             ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value,
             ProcessingOperationType.CSV_EXTRACTION.value,
+            ProcessingOperationType.PROJECT_INVENTORY.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
 
@@ -467,6 +537,8 @@ class ProcessingOperationExecutor:
                             extraction_result,
                             settings=self._settings,
                         )
+                    elif isinstance(extraction_result, ProjectInventoryResult):
+                        await complete_project_inventory(session, claim, extraction_result)
                     else:
                         await complete_processing_operation(session, claim, extraction_result)
             except ProcessingCompletionLeaseLostError:
@@ -543,6 +615,7 @@ class ProcessingOperationExecutor:
         | CsvJsonTransformationResult
         | JsonCsvTransformationResult
         | CsvExtractionResult
+        | ProjectInventoryResult
     ):
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
@@ -565,6 +638,12 @@ class ProcessingOperationExecutor:
                 )
             if claim.operation_type == ProcessingOperationType.CSV_EXTRACTION.value:
                 return await extract_file_asset_csv(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.PROJECT_INVENTORY.value:
+                return await inventory_file_asset(
                     session,
                     claim.file_asset_id,
                     self._settings,

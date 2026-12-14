@@ -18,6 +18,7 @@ from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project_inventory import ProjectInventory
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction
@@ -467,6 +468,9 @@ async def _finalize_purge(
             await session.execute(
                 delete(extraction_model).where(extraction_model.file_asset_id.in_(target_ids))
             )
+        await session.execute(
+            delete(ProjectInventory).where(ProjectInventory.file_asset_id.in_(target_ids))
+        )
 
         await session.execute(
             delete(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))

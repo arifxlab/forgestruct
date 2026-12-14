@@ -144,6 +144,15 @@ class Settings(BaseSettings):
     staging_local_path: str = "./data/staging"
     max_upload_size_bytes: int = Field(default=104857600, gt=0)
 
+    # Software project inventory safety
+    project_inventory_max_archive_compressed_bytes: int = Field(default=104857600, gt=0)
+    project_inventory_max_archive_uncompressed_bytes: int = Field(default=536870912, gt=0)
+    project_inventory_max_archive_entries: int = Field(default=20000, gt=0)
+    project_inventory_max_files: int = Field(default=10000, gt=0)
+    project_inventory_max_file_bytes: int = Field(default=67108864, gt=0)
+    project_inventory_max_single_file_bytes: int = Field(default=104857600, gt=0)
+    project_inventory_max_nesting_depth: int = Field(default=64, gt=0, le=256)
+
     # AI providers
     ai_provider: Literal["none", "openai", "anthropic", "local"] = "none"
     openai_api_key: SecretStr | None = None

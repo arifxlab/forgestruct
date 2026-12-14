@@ -37,6 +37,35 @@ function getDeletionErrorMessage(error: unknown): string {
   return `The deletion request failed (HTTP ${error.status}). ${error.message}`;
 }
 
+const PROJECT_INVENTORY_EXTENSIONS = new Set([
+  ".asm", ".bash", ".c", ".cc", ".cjs", ".conf", ".cpp", ".cs", ".css", ".cxx",
+  ".dart", ".dockerfile", ".ex", ".exs", ".go", ".gradle", ".graphql", ".h", ".hpp",
+  ".html", ".ini", ".java", ".js", ".json", ".jsx", ".kt", ".kts", ".less", ".lua",
+  ".md", ".mjs", ".php", ".pl", ".properties", ".ps1", ".py", ".pyi", ".rb", ".rs",
+  ".sass", ".scala", ".sc", ".scss", ".sh", ".sql", ".swift", ".toml", ".ts", ".tsx",
+  ".txt", ".vue", ".xml", ".yaml", ".yml", ".zsh",
+]);
+const PROJECT_INVENTORY_FILENAMES = new Set([
+  ".dockerignore", ".editorconfig", ".gitattributes", ".gitignore", "cmakelists.txt",
+  "dockerfile", "makefile", "package.json", "pyproject.toml", "requirements.txt",
+]);
+const FILE_UPLOAD_ACCEPT = [
+  ".pdf",
+  ".docx",
+  ".xlsx",
+  ".csv",
+  ".zip",
+  ...PROJECT_INVENTORY_EXTENSIONS,
+  ...Array.from(PROJECT_INVENTORY_FILENAMES).filter((filename) => filename.startsWith(".")),
+].join(",");
+
+function supportsProjectInventory(file: FileAsset): boolean {
+  const filename = file.original_filename.toLowerCase();
+  return filename.endsWith(".zip")
+    || PROJECT_INVENTORY_FILENAMES.has(filename)
+    || PROJECT_INVENTORY_EXTENSIONS.has(file.original_extension?.toLowerCase() ?? "");
+}
+
 export function ProjectFilesPage() {
   const { workspaceId = "", projectId = "" } = useParams();
   const navigate = useNavigate();
@@ -83,6 +112,14 @@ export function ProjectFilesPage() {
     onSuccess: (operation, variables) => {
       navigate(
         `/workspaces/${workspaceId}/projects/${projectId}/files/${variables.fileAssetId}/operations/${operation.id}`,
+      );
+    },
+  });
+  const projectInventory = useMutation({
+    mutationFn: (fileAssetId: string) => filesApi.startProjectInventory(fileAssetId),
+    onSuccess: (operation, fileAssetId) => {
+      navigate(
+        `/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/project-inventory/${operation.id}`,
       );
     },
   });
@@ -239,7 +276,9 @@ export function ProjectFilesPage() {
         <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="upload-heading">
           <div>
             <h2 className="font-semibold" id="upload-heading">Upload a file</h2>
-            <p className="mt-1 text-sm text-slate-600">PDF, DOCX, XLSX, CSV, and JSON files are supported.</p>
+            <p className="mt-1 text-sm text-slate-600">
+              Documents, ZIP archives, and recognized software project files are supported.
+            </p>
           </div>
           <form
             className="flex flex-col items-start gap-3 sm:flex-row sm:items-end"
@@ -254,7 +293,7 @@ export function ProjectFilesPage() {
             <div className="w-full space-y-2">
               <label className="text-sm font-medium" htmlFor="project-file-upload">Choose file</label>
               <input
-                accept=".pdf,.docx,.xlsx,.csv,.json"
+                accept={FILE_UPLOAD_ACCEPT}
                 className="block min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1"
                 id="project-file-upload"
                 onChange={(event) => {
@@ -284,6 +323,16 @@ export function ProjectFilesPage() {
         </section>
       )}
       {extraction.isError && <ErrorState error={extraction.error} onRetry={retryExtraction} />}
+      {projectInventory.isError && (
+        <ErrorState
+          error={projectInventory.error}
+          onRetry={() => {
+            if (projectInventory.variables) {
+              projectInventory.mutate(projectInventory.variables);
+            }
+          }}
+        />
+      )}
       {files.isPending && <LoadingState label="Loading files…" />}
       {files.isError && <ErrorState error={files.error} onRetry={files.refetch} />}
       {files.data?.items.length === 0 && <EmptyState>No files have been registered in this project.</EmptyState>}
@@ -336,6 +385,18 @@ export function ProjectFilesPage() {
                           <span className="text-slate-500">Not available</span>
                         ) : (
                           <span className="text-slate-500">Read only</span>
+                        )}
+                        {canWrite && file.status === "available" && supportsProjectInventory(file) && (
+                          <Button
+                            disabled={projectInventory.isPending}
+                            onClick={() => projectInventory.mutate(file.id)}
+                            type="button"
+                            variant="outline"
+                          >
+                            {projectInventory.isPending && projectInventory.variables === file.id
+                              ? "Starting inventory…"
+                              : "Build inventory"}
+                          </Button>
                         )}
                         {file.original_extension?.toLowerCase() === ".json" && file.status === "available" && (
                           <Link

@@ -6,6 +6,7 @@ import { ProjectFilesPage } from "@/features/files/project-files-page";
 import { FileActivityPage } from "@/features/files/file-activity-page";
 import { ExtractionResultsPage } from "@/features/files/extraction-results-page";
 import { FilePurgeStatusPage } from "@/features/files/file-purge-status-page";
+import { ProjectInventoryPage } from "@/features/files/project-inventory-page";
 import { RegistrationStatusPage } from "@/features/files/registration-status-page";
 import { TransformationStatusPage } from "@/features/csv-export/transformation-status-page";
 import { CsvJsonTransformationStatusPage } from "@/features/csv-export/csv-json-transformation-status-page";
@@ -51,6 +52,10 @@ export function AppRoutes() {
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/operations/:operationId"
           element={<ProcessingStatusPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/project-inventory/:operationId"
+          element={<ProjectInventoryPage />}
         />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/extractions/:kind"

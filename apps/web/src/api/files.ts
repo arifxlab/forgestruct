@@ -25,6 +25,37 @@ export interface FilePurgeStatusResponse {
   updated_at: string;
 }
 
+export interface ProjectInventoryOperationResponse {
+  id: string;
+  file_asset_id: string;
+  operation_type: "project_inventory";
+  status: ProcessingOperationResponse["status"];
+  attempt_count: number;
+  last_error_code: string | null;
+  created_at: string;
+  updated_at: string;
+}
+
+export interface ProjectInventoryEntry {
+  path: string;
+  size_bytes: number;
+  sha256: string;
+  file_type: string;
+}
+
+export interface ProjectInventoryResponse {
+  id: string;
+  file_asset_id: string;
+  processing_operation_id: string;
+  source_sha256: string;
+  source_format: "file" | "zip";
+  inventory_sha256: string;
+  file_count: number;
+  total_bytes: number;
+  entries: ProjectInventoryEntry[];
+  created_at: string;
+}
+
 export type ExtractionKind = "pdf" | "docx" | "xlsx" | "csv";
 
 export const filesApi = {
@@ -53,6 +84,14 @@ export const filesApi = {
   },
   processingStatus(operationId: string): Promise<ProcessingOperationResponse> {
     return apiGet(`/processing-operations/${encodeURIComponent(operationId)}`);
+  },
+  startProjectInventory(fileAssetId: string): Promise<ProjectInventoryOperationResponse> {
+    return apiPost(`/files/${encodeURIComponent(fileAssetId)}/project-inventory`);
+  },
+  projectInventory(operationId: string): Promise<ProjectInventoryResponse> {
+    return apiGet(
+      `/processing-operations/${encodeURIComponent(operationId)}/project-inventory`,
+    );
   },
   delete(fileAssetId: string): Promise<FileDeletionResponse> {
     return apiRequest(`/files/${encodeURIComponent(fileAssetId)}`, { method: "DELETE" });
