@@ -14,13 +14,18 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import ExtractionProvenanceMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
 
 
-class CsvExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class CsvExtraction(
+    ExtractionProvenanceMixin,
+    UUIDPrimaryKeyMixin,
+    TimestampMixin,
+    Base,
+):
     """Metadata for one atomically persisted CSV extraction."""
 
     __tablename__ = "csv_extractions"

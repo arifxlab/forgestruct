@@ -15,6 +15,7 @@ from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.project_inventory import ProjectInventory
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
@@ -38,6 +39,8 @@ __all__ = [
     "Project",
     "ProjectInventory",
     "StorageWriteIntent",
+    "TxtExtraction",
+    "TxtExtractionLine",
     "User",
     "Workspace",
     "WorkspaceMembership",

@@ -1,7 +1,7 @@
 from datetime import UTC, datetime
 from uuid import UUID, uuid4
 
-from sqlalchemy import DateTime, Uuid, func
+from sqlalchemy import DateTime, String, Uuid, func
 from sqlalchemy.orm import Mapped, mapped_column
 
 
@@ -31,4 +31,16 @@ class TimestampMixin:
         default=lambda: datetime.now(UTC),
         onupdate=func.now(),
         server_default=func.now(),
+    )
+
+
+class ExtractionProvenanceMixin:
+    """Shared source-integrity and extractor-version metadata for results."""
+
+    source_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    extractor_version: Mapped[str] = mapped_column(
+        String(32),
+        nullable=False,
+        default="legacy",
+        server_default="legacy",
     )

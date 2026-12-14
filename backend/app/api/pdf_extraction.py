@@ -12,6 +12,7 @@ from backend.app.core.authorization import require_file_asset_reader, require_fi
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
 from backend.app.models.pdf_extraction import PdfExtraction
+from backend.app.schemas.extraction_provenance import ExtractionProvenanceResponse
 from backend.app.services.processing_operation_admission import (
     PdfExtractionAlreadyExistsError,
     ProcessingAssetNotAvailableError,
@@ -30,11 +31,8 @@ class PdfExtractionPageResponse(BaseModel):
     text: str
 
 
-class PdfExtractionResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class PdfExtractionResponse(ExtractionProvenanceResponse):
     id: UUID
-    file_asset_id: UUID
     title: str | None
     author: str | None
     subject: str | None

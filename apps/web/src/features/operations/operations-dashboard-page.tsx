@@ -29,6 +29,7 @@ const operationTypes: WorkerOperationType[] = [
   "xlsx_extraction",
   "xlsx_csv_transformation",
   "csv_extraction",
+  "txt_extraction",
   "file_purge",
 ];
 

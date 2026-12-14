@@ -2,7 +2,7 @@
 
 **Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-13
+**Last Updated:** 2026-12-14
 
 ## 1. Product Vision
 
@@ -57,7 +57,7 @@ ForgeStruct is organized into twelve product milestones.
 | M2 | File Management Foundation | In Progress |
 | M3 | File Intelligence and Format Detection | Implemented; closeout pending |
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
-| M5 | Document Processing and Extraction | In Progress; DOCX vertical slice delivered |
+| M5 | Document Processing and Extraction | Completed in Sprint 21 |
 | M6 | Transformation Engine | Completed in Sprint 19 |
 | M7 | Asynchronous Processing Infrastructure | Implemented in Sprint 18; PostgreSQL integration verification pending |
 | M8 | AI Intelligence Integration | Planned |
@@ -246,7 +246,7 @@ Deliver the first complete format-specific intelligence capability.
 - Scanned PDF recognition is not implemented.
 - Image extraction is not implemented.
 - Embedding generation is not implemented.
-- Extraction versioning is not implemented.
+- M4 PDF results did not include extractor-version metadata; M5 adds shared versioned provenance to extraction results.
 - Duplicate extraction is rejected rather than automatically replaced.
 
 ### Delivery principle
@@ -255,7 +255,7 @@ Build complete, testable format-specific vertical slices before expanding into g
 
 ## 10. M5 — Document Processing and Extraction
 
-**Status: In Progress; Sprints 10–11 DOCX and XLSX vertical slices delivered**
+**Status: Complete — Sprint 21 closeout; DOCX and XLSX vertical slices delivered in Sprints 10–11**
 
 ### Objectives
 
@@ -280,19 +280,21 @@ Expand file intelligence beyond the initial PDF implementation.
 - Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and wall-time bounds; parser threads retain capacity and temporary-input ownership until exit.
 - Unit, package-security, API, tenant-isolation, cancellation, stale-lease, persistence, and PDF/DOCX regression coverage.
 
-### Planned capabilities
+### Delivered in Sprint 21
 
-- Additional document formats.
-- Shared extraction contracts.
-- Document-level and section-level representations.
-- Extraction versioning.
-- Processing diagnostics.
-- Format-specific adapters.
-- Consistent validation behavior.
+- Durable CSV and plain-text extraction through the existing processing-operation worker, leases, retries, and fenced completion transaction.
+- Bounded TXT extraction for UTF-8 and BOM-marked UTF-16, with ordered line persistence, keyset-paginated retrieval, and explicit encoding, malformed-input, size, line-count, output, timeout, and parser-overload handling.
+- Shared result provenance for PDF, DOCX, XLSX, CSV, and TXT: source file identity, source SHA-256, processing operation, extractor version, and creation time; historical results retain a `legacy` version marker.
+- Consistent authorized result responses and format-specific structured previews, with operation links and safe user guidance for failures.
+- Unit, malformed-input, provenance, API, worker-lifecycle, PostgreSQL, authorization, frontend, lint, formatting, and production-build verification.
 
-DOCX and XLSX are delivered M5 format slices. XLS/XLSB/CSV, spreadsheet editing, formatting and charts, formula calculation, frontend work, and further structured formats remain deferred.
+Supported extraction formats: PDF, DOCX, XLSX, CSV, and TXT.
 
-Implementation should be driven by concrete use cases and complete vertical slices.
+### Deferred beyond M5
+
+OCR, scanned-document recognition, image extraction, advanced reconstruction, AI extraction, embeddings, XLS/XLSB, spreadsheet editing/formatting/charts, and formula calculation are future work outside M5; they are not outstanding M5 completion requirements.
+
+Supported extraction results preserve their suitable format-specific structure rather than flattening every format into a single content representation.
 
 ## 11. M6 — Transformation Engine
 

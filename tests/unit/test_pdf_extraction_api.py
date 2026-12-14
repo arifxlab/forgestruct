@@ -67,6 +67,10 @@ def make_extraction(extraction_id, file_asset_id) -> SimpleNamespace:
     return SimpleNamespace(
         id=extraction_id,
         file_asset_id=file_asset_id,
+        processing_operation_id=None,
+        source_sha256=None,
+        extractor_version="legacy",
+        created_at=datetime(2026, 12, 7, 16, 30, tzinfo=UTC),
         title="Test document",
         author="ForgeStruct",
         subject="API integration test",
@@ -193,6 +197,8 @@ def test_pdf_extraction_returns_persisted_response(
 
     assert response.status_code == 200
     assert response.json()["id"] == str(extraction_id)
+    assert response.json()["extractor_version"] == "legacy"
+    assert response.json()["processing_operation_id"] is None
     assert response.json()["pages"] == [
         {"page_number": 1, "text": "First page."},
         {"page_number": 2, "text": "Second page."},

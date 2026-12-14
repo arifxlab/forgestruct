@@ -4,6 +4,7 @@ from uuid import UUID
 from pydantic import BaseModel, ConfigDict
 
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
+from backend.app.schemas.extraction_provenance import ExtractionProvenanceResponse
 
 
 class CsvExtractionOperationResponse(BaseModel):
@@ -26,9 +27,8 @@ class CsvExtractionRowResponse(BaseModel):
     cells: list[str]
 
 
-class CsvExtractionPageResponse(BaseModel):
+class CsvExtractionPageResponse(ExtractionProvenanceResponse):
     id: UUID
-    file_asset_id: UUID
     encoding: str
     delimiter: str
     row_count: int

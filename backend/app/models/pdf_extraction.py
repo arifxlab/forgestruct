@@ -1,4 +1,3 @@
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -8,13 +7,18 @@ from sqlalchemy import CheckConstraint, ForeignKey, Integer, Text, UniqueConstra
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import ExtractionProvenanceMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
 
 
-class PdfExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class PdfExtraction(
+    ExtractionProvenanceMixin,
+    UUIDPrimaryKeyMixin,
+    TimestampMixin,
+    Base,
+):
     """Persisted PDF metadata and extraction summary for a file asset."""
 
     __tablename__ = "pdf_extractions"
@@ -28,11 +32,23 @@ class PdfExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "file_asset_id",
             name="uq_pdf_extractions_file_asset_id",
         ),
+        UniqueConstraint(
+            "processing_operation_id",
+            name="uq_pdf_extractions_processing_operation_id",
+        ),
     )
 
     file_asset_id: Mapped[UUID] = mapped_column(
         ForeignKey("file_assets.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    processing_operation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "processing_operations.id",
+            name="fk_pdf_extractions_processing_operation_id",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
     )
 
     title: Mapped[str | None] = mapped_column(Text, nullable=True)

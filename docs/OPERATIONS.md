@@ -45,6 +45,10 @@ Security and runtime settings:
 | `PROCESSING_XLSX_MAX_ROW` | `100000` | Maximum accepted physical cell row coordinate |
 | `PROCESSING_XLSX_MAX_COLUMN` | `16384` | Maximum accepted physical cell column coordinate (XFD) |
 | `PROCESSING_XLSX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; running threads are not forcibly terminated |
+| `PROCESSING_TXT_MAX_INPUT_BYTES` | `20971520` | Maximum plain-text input size (20 MiB) |
+| `PROCESSING_TXT_MAX_OUTPUT_BYTES` | `20971520` | Maximum persisted UTF-8 text output estimate (20 MiB) |
+| `PROCESSING_TXT_MAX_LINES` | `100000` | Maximum persisted plain-text lines |
+| `PROCESSING_TXT_TIMEOUT_SECONDS` | `60.0` | Maximum async wait for parsing; running threads are not forcibly terminated |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
 
 XLSX uses a process-wide two-slot thread executor with non-blocking admission; this concurrency is currently fixed in code, not an environment setting. Parser slots and temporary directories remain owned until the underlying thread exits, even after timeout or cancellation. These application-level limits do not provide hard memory/CPU isolation, and total parser capacity multiplies across processing-worker replicas. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
@@ -58,6 +62,8 @@ Apply the current schema before starting the API or workers:
 ```powershell
 uv run alembic upgrade head
 ```
+
+Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction results, TXT extraction/line tables, and the `txt_extraction` processing-operation type.
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint.
 
@@ -178,6 +184,12 @@ DOCX parsing uses a process-wide `ThreadPoolExecutor` with two parser slots and 
 ## XLSX processing safety and limits
 
 XLSX is independently validated as an OOXML spreadsheet package during extraction; detection is not a substitute for worker validation. The parser rejects arbitrary ZIPs, other OOXML content types (including XLSM, XLTX, and XLSB), duplicate or unsafe entries, encrypted parts, external relationships, missing relationship targets, malformed XML, and configured resource-limit violations. No archive member is extracted to a filesystem path. Worksheet XML is streamed and actual cell coordinates/counts are enforced rather than trusting declared dimensions. Values and formulas are capped; formulas are never executed. Cached values, when present, are returned only as workbook-stored values and can be stale.
+## Plain-text processing safety and limits
+
+Plain-text extraction accepts strict UTF-8 and BOM-marked UTF-16. Invalid byte sequences, NUL/binary content, and unsupported control characters fail without persisting an extraction result. The parser uses two process-wide thread slots with non-blocking admission; overload is retryable, while malformed/unsupported input and configured resource-limit failures are permanent. Stable limit codes include `TXT_INPUT_LIMIT_EXCEEDED`, `TXT_OUTPUT_LIMIT_EXCEEDED`, `TXT_LINE_LIMIT_EXCEEDED`, and `TXT_PROCESSING_TIMEOUT`; `TXT_UNSUPPORTED_ENCODING` and `TXT_MALFORMED` identify unsupported or malformed content.
+
+Defaults are `PROCESSING_TXT_MAX_INPUT_BYTES=20971520` (20 MiB), `PROCESSING_TXT_MAX_OUTPUT_BYTES=20971520` (20 MiB), `PROCESSING_TXT_MAX_LINES=100000`, and `PROCESSING_TXT_TIMEOUT_SECONDS=60`. Input is copied to a private temporary directory and never changes the stored original. Timeout/cancellation does not terminate a running thread or release its input/admission slot early; these limits do not provide hard OS memory/CPU isolation. Public status pages expose safe error codes and fixed guidance, not stored diagnostic text.
+
 
 The process-wide XLSX thread pool has two slots and rejects excess admission immediately (`XLSX_PARSER_OVERLOADED`, retryable). Stable permanent error codes include `XLSX_UNSUPPORTED_FORMAT`, `XLSX_INVALID`, `XLSX_INPUT_LIMIT_EXCEEDED`, `XLSX_ARCHIVE_ENTRY_LIMIT_EXCEEDED`, `XLSX_ARCHIVE_SIZE_LIMIT_EXCEEDED`, `XLSX_XML_PART_LIMIT_EXCEEDED`, `XLSX_WORKSHEET_LIMIT_EXCEEDED`, `XLSX_DEFINED_NAME_LIMIT_EXCEEDED`, `XLSX_STYLE_LIMIT_EXCEEDED`, `XLSX_CELL_LIMIT_EXCEEDED`, `XLSX_COORDINATE_LIMIT_EXCEEDED`, `XLSX_SHARED_STRINGS_LIMIT_EXCEEDED`, `XLSX_CELL_CONTENT_LIMIT_EXCEEDED`, `XLSX_OUTPUT_LIMIT_EXCEEDED`, `XLSX_XML_DEPTH_LIMIT_EXCEEDED`, and `XLSX_PROCESSING_TIMEOUT`. Unexpected `XLSX_EXTRACTION_FAILED` infrastructure errors are retryable; `XLSX_ASSET_INTEGRITY_ERROR` and `XLSX_EXTRACTION_INTEGRITY_ERROR` are integrity dispositions, and fencing failures never persist stale results. Public operation errors expose safe codes/messages only.
 
@@ -195,6 +207,8 @@ The process-wide XLSX thread pool has two slots and rejects excess admission imm
 - Authorization covers the API routes currently present; future tenant routes must add an appropriate reusable dependency and regression test.
 
 ## Migration rollback warning
+
+Downgrading revision `f0e2d17c8a9b` removes TXT extraction results/operation history and the shared provenance columns added to existing extraction results. Export any TXT content and provenance needed for retention before rollback.
 
 Downgrading revision `9b20f81d3a6c` drops the `users` and `workspace_memberships` tables, including all password hashes and workspace roles. This removes application access to every workspace, including existing workspace/project data, which remains in the earlier schema but has no application owner assignment. Before rollback, take and verify a database backup and separately export any identity data needed for later restoration. The downgrade is intentionally destructive and is not guarded by a nonstandard Alembic refusal mechanism.
 

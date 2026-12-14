@@ -1,3 +1,4 @@
+import codecs
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
@@ -7,6 +8,7 @@ from xml.etree import ElementTree
 from zipfile import BadZipFile, ZipFile
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.services.text_content import contains_unsupported_text_controls
 from backend.app.services.zip_archive_safety import (
     ZipArchivePreflight,
     preflight_zip_archive,
@@ -20,6 +22,7 @@ class DetectedFileFormat(StrEnum):
     XLSM = "xlsm"
     XLTX = "xltx"
     XLSB = "xlsb"
+    TXT = "txt"
     ZIP = "zip"
     PNG = "png"
     JPEG = "jpeg"
@@ -71,6 +74,22 @@ _OFFICE_DOCUMENT_REL_TYPE = (
 _WORKSHEET_REL_TYPE = (
     "http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet"
 )
+
+
+def _looks_like_text(header: bytes) -> bool:
+    """Recognize bounded UTF-8 or BOM-marked UTF-16 text without trusting a name."""
+
+    if not header:
+        return False
+    encoding = (
+        "utf-16" if header.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)) else "utf-8-sig"
+    )
+    decoder = codecs.getincrementaldecoder(encoding)(errors="strict")
+    try:
+        sample = decoder.decode(header, final=False)
+    except UnicodeDecodeError:
+        return False
+    return not contains_unsupported_text_controls(sample)
 
 
 def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:
@@ -373,6 +392,12 @@ def detect_file_format(
                 file_format=file_format,
                 media_type=media_type,
             )
+
+    if _looks_like_text(header):
+        return FileFormatDetection(
+            file_format=DetectedFileFormat.TXT,
+            media_type="text/plain",
+        )
 
     return FileFormatDetection(
         file_format=DetectedFileFormat.UNKNOWN,

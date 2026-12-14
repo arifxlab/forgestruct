@@ -44,6 +44,10 @@ describe("extraction results", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
       id: "extraction-1",
       file_asset_id: "asset-1",
+      processing_operation_id: "operation-1",
+      source_sha256: "a".repeat(64),
+      extractor_version: "1.0",
+      created_at: "2026-01-01T00:00:00Z",
       title: "Quarterly report",
       author: "Analyst",
       subject: null,
@@ -66,6 +70,10 @@ describe("extraction results", () => {
     vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
       id: "extraction-2",
       file_asset_id: "asset-2",
+      processing_operation_id: "operation-2",
+      source_sha256: "b".repeat(64),
+      extractor_version: "1.0",
+      created_at: "2026-01-02T00:00:00Z",
       title: "Procedure",
       subject: null,
       author: "Editor",
@@ -132,6 +140,10 @@ describe("extraction results", () => {
         return Promise.resolve(jsonResponse({
           id: "extraction-3",
           file_asset_id: "asset-1",
+          processing_operation_id: "operation-3",
+          source_sha256: "c".repeat(64),
+          extractor_version: "1.0",
+          created_at: "2026-01-03T00:00:00Z",
           title: "Workbook",
           creator: "Author",
           workbook_created_at: null,
@@ -241,6 +253,10 @@ describe("extraction results", () => {
         return Promise.resolve(jsonResponse({
           id: "extraction-3",
           file_asset_id: "asset-1",
+          processing_operation_id: "operation-3",
+          source_sha256: "c".repeat(64),
+          extractor_version: "1.0",
+          created_at: "2026-01-03T00:00:00Z",
           title: null,
           creator: null,
           workbook_created_at: null,
@@ -316,5 +332,42 @@ describe("extraction results", () => {
     expect(startRequest).toBeDefined();
     expect(new Headers(startRequest?.[1]?.headers).get("Idempotency-Key")).toMatch(/^[0-9a-f-]{36}$/i);
     expect(JSON.parse(String(startRequest?.[1]?.body))).toEqual({ worksheet_id: "worksheet-1" });
+  });
+
+  it("renders paginated plain-text lines and source provenance", async () => {
+    vi.stubGlobal("fetch", vi.fn((input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url === "/api/files/asset-4/txt-extraction?limit=100&after_sequence=0") {
+        return Promise.resolve(jsonResponse({
+          id: "text-extraction-1",
+          file_asset_id: "asset-4",
+          processing_operation_id: "text-operation-1",
+          source_sha256: "d".repeat(64),
+          extractor_version: "1.0",
+          created_at: "2026-01-04T00:00:00Z",
+          encoding: "utf-8",
+          line_count: 2,
+          character_count: 12,
+          items: [
+            { sequence_number: 1, text: "First line" },
+            { sequence_number: 2, text: "Second line" },
+          ],
+          limit: 100,
+          next_after_sequence: null,
+        }));
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+    renderResults("/workspaces/workspace-1/projects/project-1/files/asset-4/extractions/txt");
+
+    expect(await screen.findByText("First line")).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Plain-text extraction" })).toBeVisible();
+    expect(screen.getByText("Second line")).toBeVisible();
+    expect(screen.getByText("utf-8")).toBeVisible();
+    expect(screen.getByText("1.0")).toBeVisible();
+    expect(screen.getByRole("link", { name: "text-operation-1" })).toHaveAttribute(
+      "href",
+      "/workspaces/workspace-1/projects/project-1/files/asset-4/operations/text-operation-1",
+    );
   });
 });

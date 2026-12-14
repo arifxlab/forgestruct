@@ -75,6 +75,7 @@ from backend.app.services.transformation_engine import (
     TransformationExecutionResult,
     TransformationFormat,
 )
+from backend.app.services.txt_extraction import TxtUnsupportedEncodingError
 from backend.app.services.xlsx_csv_transformer import (
     XlsxCsvTransformationIntegrityError,
     XlsxCsvTransformationResourceLimitError,
@@ -297,6 +298,50 @@ async def test_csv_operation_dispatches_csv_extractor_and_completes(
     assert sessions[0] is not sessions[1]
     complete.assert_awaited_once_with(sessions[1], claim, extraction_result)
     transition.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_txt_operation_dispatches_txt_extractor_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = replace(build_claim(), operation_type=ProcessingOperationType.TXT_EXTRACTION.value)
+    extraction_result = object()
+    extract = AsyncMock(return_value=extraction_result)
+    complete = AsyncMock()
+    monkeypatch.setattr(executor_module, "extract_file_asset_txt", extract)
+    monkeypatch.setattr(executor_module, "complete_processing_operation", complete)
+    executor, _, sessions = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    extract.assert_awaited_once_with(sessions[0], claim.file_asset_id, executor._settings)
+    complete.assert_awaited_once_with(sessions[1], claim, extraction_result)
+
+
+@pytest.mark.asyncio
+async def test_txt_extraction_failure_is_classified_and_reported_safely(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = replace(build_claim(), operation_type=ProcessingOperationType.TXT_EXTRACTION.value)
+    extract = AsyncMock(side_effect=TxtUnsupportedEncodingError("private source details"))
+    transition = AsyncMock(
+        return_value=ProcessingFailureResult(
+            status=ProcessingOperationStatus.FAILED,
+            next_attempt_at=None,
+        )
+    )
+    monkeypatch.setattr(executor_module, "extract_file_asset_txt", extract)
+    monkeypatch.setattr(executor_module, "transition_processing_failure", transition)
+    executor, _, sessions = build_executor()
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.FAILED
+    extract.assert_awaited_once_with(sessions[0], claim.file_asset_id, executor._settings)
+    assert transition.await_args.kwargs["disposition"] == ProcessingFailureDisposition.PERMANENT
+    assert transition.await_args.kwargs["error_code"] == "TXT_UNSUPPORTED_ENCODING"
+    assert "private source details" not in transition.await_args.kwargs["error_message"]
 
 
 @pytest.mark.asyncio

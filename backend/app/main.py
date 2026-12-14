@@ -17,6 +17,7 @@ from backend.app.api.project_files import router as project_files_router
 from backend.app.api.project_inventory import router as project_inventory_router
 from backend.app.api.project_search import router as project_search_router
 from backend.app.api.transformation_capabilities import router as transformation_capabilities_router
+from backend.app.api.txt_extraction import router as txt_extraction_router
 from backend.app.api.worker_operations import router as worker_operations_router
 from backend.app.api.workspace_catalog import router as workspace_catalog_router
 from backend.app.api.workspace_memberships import router as workspace_memberships_router
@@ -80,6 +81,11 @@ app.include_router(
 
 app.include_router(
     csv_extraction_router,
+    prefix="/files",
+)
+
+app.include_router(
+    txt_extraction_router,
     prefix="/files",
 )
 

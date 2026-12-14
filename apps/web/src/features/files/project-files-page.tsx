@@ -196,6 +196,8 @@ export function ProjectFilesPage() {
         return "xlsx";
       case ".csv":
         return "csv";
+      case ".txt":
+        return "txt";
       default:
         return null;
     }

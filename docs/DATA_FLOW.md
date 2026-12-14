@@ -2,12 +2,12 @@
 # ForgeStruct Data Flow
 
 **Version:** 0.5
-**Last Updated:** 2026-12-08
+**Last Updated:** 2026-12-14
 **Status:** Active Development
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX extraction workflows, and XLSX worksheet-to-CSV transformation.
+This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX/CSV/TXT extraction workflows, and XLSX worksheet-to-CSV transformation.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -21,7 +21,7 @@ ForgeStruct separates:
 - Extraction result persistence.
 - Transformation request and derived artifact persistence.
 
-File registration, PDF/DOCX/XLSX extraction, and XLSX worksheet-to-CSV transformation are separate workflows. Registering a file does not automatically trigger extraction or transformation.
+File registration, PDF/DOCX/XLSX/CSV/TXT extraction, and XLSX worksheet-to-CSV transformation are separate workflows. Registering a file does not automatically trigger extraction or transformation.
 
 ## 2. Main Data Flows
 
@@ -71,7 +71,7 @@ AVAILABLE FileAsset
 
 The upload request stages the incoming content and admits a durable registration operation. A separate worker performs the permanent registration workflow.
 
-### 2.2 PDF, DOCX, and XLSX Extraction
+### 2.2 PDF, DOCX, XLSX, CSV, and TXT Extraction
 
 ```text
 AVAILABLE FileAsset
@@ -80,6 +80,8 @@ AVAILABLE FileAsset
 POST /files/{file_asset_id}/pdf-extraction
 or /files/{file_asset_id}/docx-extraction
 or /files/{file_asset_id}/xlsx-extraction
+or /files/{file_asset_id}/csv-extraction
+or /files/{file_asset_id}/txt-extraction
        |
        v
 API admission writes a durable ProcessingOperation to PostgreSQL
@@ -97,10 +99,10 @@ Asset lookup, recorded-backend temporary copy, and format-specific parsing
 Persist extraction and complete operation
        |
        v
-GET operation status or persisted PDF/DOCX/XLSX extraction
+GET operation status or persisted format-specific extraction
 ```
 
-The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes PDF, DOCX, and XLSX operations. This is distinct from the file-registration worker.
+The API request admits a durable processing operation and returns `202 Accepted`; it does not execute extraction synchronously. The existing processing worker claims and executes the supported extraction operations. Successful completion atomically persists format-specific results and shared source provenance under the existing lease fence. CSV rows and TXT lines are retrieved with bounded keyset pages; PDF pages, DOCX blocks/tables, and XLSX worksheet/cell data retain their suitable structures. This is distinct from the file-registration worker.
 
 ### 2.3 XLSX Worksheet-to-CSV Transformation
 

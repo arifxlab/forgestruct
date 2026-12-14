@@ -7,22 +7,41 @@ from sqlalchemy import JSON, CheckConstraint, ForeignKey, Integer, Text, UniqueC
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import ExtractionProvenanceMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
 
 
-class DocxExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class DocxExtraction(
+    ExtractionProvenanceMixin,
+    UUIDPrimaryKeyMixin,
+    TimestampMixin,
+    Base,
+):
     """Persisted DOCX core properties and ordered document blocks."""
 
     __tablename__ = "docx_extractions"
 
-    __table_args__ = (UniqueConstraint("file_asset_id", name="uq_docx_extractions_file_asset_id"),)
+    __table_args__ = (
+        UniqueConstraint("file_asset_id", name="uq_docx_extractions_file_asset_id"),
+        UniqueConstraint(
+            "processing_operation_id",
+            name="uq_docx_extractions_processing_operation_id",
+        ),
+    )
 
     file_asset_id: Mapped[UUID] = mapped_column(
         ForeignKey("file_assets.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    processing_operation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "processing_operations.id",
+            name="fk_docx_extractions_processing_operation_id",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
     )
 
     title: Mapped[str | None] = mapped_column(Text, nullable=True)

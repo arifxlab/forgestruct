@@ -130,6 +130,16 @@ class Settings(BaseSettings):
         allow_inf_nan=False,
     )
 
+    # Plain-text processing safety
+    processing_txt_max_input_bytes: int = Field(default=20971520, gt=0)
+    processing_txt_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_txt_max_lines: int = Field(default=100000, gt=0)
+    processing_txt_timeout_seconds: float = Field(
+        default=60.0,
+        gt=0.0,
+        allow_inf_nan=False,
+    )
+
     # Health probes
     health_check_timeout_seconds: float = Field(
         default=5.0,

@@ -416,6 +416,30 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}/txt-extraction": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get File Asset Txt Extraction Endpoint
+         * @description Return ordered text lines using bounded exclusive keyset pagination.
+         */
+        get: operations["get_file_asset_txt_extraction_endpoint_files__file_asset_id__txt_extraction_get"];
+        put?: never;
+        /**
+         * Extract File Asset Txt Endpoint
+         * @description Admit a durable plain-text extraction operation for an available asset.
+         */
+        post: operations["extract_file_asset_txt_endpoint_files__file_asset_id__txt_extraction_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/processing-operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -514,15 +538,26 @@ export interface components {
         /** CsvExtractionPageResponse */
         CsvExtractionPageResponse: {
             /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
              * File Asset Id
              * Format: uuid
              */
             file_asset_id: string;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Source Sha256 */
+            source_sha256: string | null;
+            /** Extractor Version */
+            extractor_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Encoding */
             encoding: string;
             /** Delimiter */
@@ -590,15 +625,26 @@ export interface components {
         /** DocxExtractionResponse */
         DocxExtractionResponse: {
             /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
              * File Asset Id
              * Format: uuid
              */
             file_asset_id: string;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Source Sha256 */
+            source_sha256: string | null;
+            /** Extractor Version */
+            extractor_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Title */
             title: string | null;
             /** Subject */
@@ -919,15 +965,26 @@ export interface components {
         /** PdfExtractionResponse */
         PdfExtractionResponse: {
             /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
              * File Asset Id
              * Format: uuid
              */
             file_asset_id: string;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Source Sha256 */
+            source_sha256: string | null;
+            /** Extractor Version */
+            extractor_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Title */
             title: string | null;
             /** Author */
@@ -984,7 +1041,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "file_purge";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "file_purge";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */
@@ -1040,6 +1097,78 @@ export interface components {
              * Format: date-time
              */
             updated_at: string;
+        };
+        /** TxtExtractionLineResponse */
+        TxtExtractionLineResponse: {
+            /** Sequence Number */
+            sequence_number: number;
+            /** Text */
+            text: string;
+        };
+        /** TxtExtractionOperationResponse */
+        TxtExtractionOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** TxtExtractionPageResponse */
+        TxtExtractionPageResponse: {
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Source Sha256 */
+            source_sha256: string | null;
+            /** Extractor Version */
+            extractor_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Encoding */
+            encoding: string;
+            /** Line Count */
+            line_count: number;
+            /** Character Count */
+            character_count: number;
+            /** Items */
+            items: components["schemas"]["TxtExtractionLineResponse"][];
+            /** Limit */
+            limit: number;
+            /** Next After Sequence */
+            next_after_sequence: number | null;
         };
         /** UpdateWorkspaceMembershipRequest */
         UpdateWorkspaceMembershipRequest: {
@@ -1232,15 +1361,26 @@ export interface components {
         /** XlsxExtractionResponse */
         XlsxExtractionResponse: {
             /**
-             * Id
-             * Format: uuid
-             */
-            id: string;
-            /**
              * File Asset Id
              * Format: uuid
              */
             file_asset_id: string;
+            /** Processing Operation Id */
+            processing_operation_id: string | null;
+            /** Source Sha256 */
+            source_sha256: string | null;
+            /** Extractor Version */
+            extractor_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
             /** Title */
             title: string | null;
             /** Creator */
@@ -2222,6 +2362,71 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["CsvExtractionOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_asset_txt_extraction_endpoint_files__file_asset_id__txt_extraction_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                after_sequence?: number;
+            };
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxtExtractionPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    extract_file_asset_txt_endpoint_files__file_asset_id__txt_extraction_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TxtExtractionOperationResponse"];
                 };
             };
             /** @description Validation Error */

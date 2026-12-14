@@ -56,7 +56,7 @@ export interface ProjectInventoryResponse {
   created_at: string;
 }
 
-export type ExtractionKind = "pdf" | "docx" | "xlsx" | "csv";
+export type ExtractionKind = "pdf" | "docx" | "xlsx" | "csv" | "txt";
 
 export const filesApi = {
   upload(

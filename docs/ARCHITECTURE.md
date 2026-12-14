@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
 **Version:** 0.6
-**Last Updated:** 2026-12-13
+**Last Updated:** 2026-12-14
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration; PDF, DOCX, and XLSX extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Extraction and transformations reuse the existing processing-operation worker.
+The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Extraction and transformations reuse the existing processing-operation worker.
 
 ## 2. Architectural Principles
 
@@ -400,7 +400,7 @@ Each file asset records the storage information needed to resolve its original c
 
 Document extraction does not operate by modifying the permanent original.
 
-The extraction service obtains a temporary local copy of the stored object. PDF parser admission transfers cleanup to its process-wide execution registry; DOCX parser admission transfers cleanup to the bounded parser-thread completion callback, including when its async caller is cancelled or times out.
+The extraction service obtains a temporary local copy of the stored object. PDF parser admission transfers cleanup to its process-wide execution registry; DOCX, XLSX, CSV, and plain-text parser admission transfer cleanup to their bounded parser-thread completion callback, including when the async caller is cancelled or times out.
 
 This separates document processing from permanent storage implementation details.
 
@@ -467,9 +467,15 @@ Its responsibilities include:
 
 The asset row is locked during the persistence workflow. Database constraints provide additional protection against duplicate extraction records.
 
+### 8.6 Plain-Text Extraction Engine and Asset Service
+
+`txt_extraction.py` strictly decodes UTF-8 or BOM-marked UTF-16, rejects binary/control content, and returns encoding, character/line counts, and ordered lines. A process-wide two-slot thread pool uses non-blocking admission; temporary input ownership remains with the parser thread until it exits, even after timeout or cancellation. The asset service checks the registered asset and configured input limit in a short transaction, copies through the asset's recorded storage backend, and verifies the copy against the registered size and SHA-256 before parsing.
+
+The parser bounds input bytes (20 MiB by default), UTF-8 output bytes (20 MiB), lines (100,000), and async wall-time wait (60 seconds). These application limits and bounded threads do not provide hard OS memory/CPU isolation; timeout cannot forcibly stop a running thread.
+
 ## 9. Extraction Persistence Models
 
-PDF, DOCX, and XLSX extraction persistence are represented through format-specific relational models.
+PDF, DOCX, XLSX, CSV, and TXT extraction persistence are represented through format-specific relational models.
 
 The current model supports:
 
@@ -479,9 +485,12 @@ The current model supports:
 - Page-level extracted text
 - Ordered DOCX paragraphs, headings, and table-cell data
 - XLSX workbook properties, ordered worksheet metadata, and typed non-empty/formula cells
+- CSV rows and ordered plain-text lines
 - Referential integrity between assets, extractions, and pages
 
 Database constraints and cascading relationships maintain consistency between related records.
+
+Each shared-worker extraction result also records the source asset ID, its SHA-256 at completion, the processing-operation ID, an extractor version, and creation time. Legacy results remain readable and are marked `legacy` when no version was previously captured. Format-specific content remains normalized into pages, blocks, worksheets/cells, CSV rows, or text lines.
 
 ### 9.1 DOCX Persistence Model
 
@@ -490,6 +499,14 @@ DOCX results are stored in one `docx_extractions` row per file asset, with core 
 ### 9.2 XLSX Persistence Model
 
 XLSX results use one `xlsx_extractions` row per asset, ordered `xlsx_extraction_worksheets` rows, and normalized `xlsx_extraction_cells` rows. Worksheet order, visibility, and observed physical-cell bounds are explicit; cell coordinates are unique per worksheet. Values use a type discriminator and JSON scalar representation; numeric values retain their decimal XML representation as strings tagged `number`, dates/times use ISO representations, and formulas retain text plus optional workbook-stored cached values. Formula text is never evaluated. Cell rows are inserted in bounded batches as part of the same fenced completion transaction.
+
+Plain-text results use one `txt_extractions` row per asset and ordered `txt_extraction_lines` rows. The extractor accepts UTF-8 and BOM-marked UTF-16 only; input bytes, persisted UTF-8 output bytes, line count, and wall time are bounded. Other formats retain their own metadata and structure instead of being forced into line records.
+
+### 9.3 Extraction Contract and Provenance
+
+Extraction API responses share `file_asset_id`, `processing_operation_id`, `source_sha256`, `extractor_version`, and `created_at`. The durable operation is the source of processing state and safe error codes; successful-result endpoints are available only after result persistence. Version identifiers describe the adapter contract, not the version of the input document or every upstream parsing dependency.
+
+PDF, DOCX, XLSX, CSV, and TXT results retain their format-specific representation: pages, document blocks/tables, worksheets/cells, delimited rows, and text lines respectively. Large tabular and line results use bounded keyset pagination.
 
 ## 10. Database Transaction Boundaries
 
@@ -531,7 +548,7 @@ This avoids accidental nested transaction ownership and makes commit and rollbac
 
 ## 11. API Architecture
 
-The API exposes file registration, registration status, file asset retrieval, health checks, PDF/DOCX/XLSX extraction, project-scoped transformation capability discovery, and transformation execution, status, and output retrieval.
+The API exposes file registration, registration status, file asset retrieval, health checks, PDF/DOCX/XLSX/CSV/TXT extraction, project-scoped transformation capability discovery, and transformation execution, status, and output retrieval.
 
 ### 11.1 File Registration
 

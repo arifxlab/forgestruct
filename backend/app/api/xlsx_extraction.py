@@ -17,6 +17,7 @@ from backend.app.models.xlsx_extraction import (
     XlsxExtractionCell,
     XlsxExtractionWorksheet,
 )
+from backend.app.schemas.extraction_provenance import ExtractionProvenanceResponse
 from backend.app.services.processing_operation_admission import (
     ProcessingAssetNotAvailableError,
     ProcessingAssetNotFoundError,
@@ -43,11 +44,8 @@ class XlsxExtractionWorksheetResponse(BaseModel):
     max_column: int | None
 
 
-class XlsxExtractionResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class XlsxExtractionResponse(ExtractionProvenanceResponse):
     id: UUID
-    file_asset_id: UUID
     title: str | None
     creator: str | None
     workbook_created_at: str | None

@@ -56,6 +56,10 @@ def make_extraction(extraction_id: UUID, file_asset_id: UUID) -> SimpleNamespace
     return SimpleNamespace(
         id=extraction_id,
         file_asset_id=file_asset_id,
+        processing_operation_id=None,
+        source_sha256=None,
+        extractor_version="legacy",
+        created_at=datetime(2026, 12, 7, 16, 30, tzinfo=UTC),
         title="DOCX API test",
         subject="DOCX results",
         author="ForgeStruct",
@@ -146,6 +150,8 @@ def test_docx_extraction_retrieves_persisted_metadata_and_ordered_blocks(
 
     assert response.status_code == 200
     assert response.json()["title"] == "DOCX API test"
+    assert response.json()["extractor_version"] == "legacy"
+    assert response.json()["processing_operation_id"] is None
     assert response.json()["blocks"] == [
         {
             "sequence_number": 0,

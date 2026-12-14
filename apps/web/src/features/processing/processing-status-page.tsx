@@ -4,6 +4,7 @@ import { Link, useParams } from "react-router-dom";
 import { filesApi } from "@/api/files";
 import { ErrorState, LoadingState } from "@/components/feedback";
 import { getOperationPollInterval } from "@/features/processing/polling";
+import { getProcessingFailureGuidance } from "@/features/processing/failure-guidance";
 
 export function ProcessingStatusPage() {
   const {
@@ -28,7 +29,9 @@ export function ProcessingStatusPage() {
         ? "xlsx"
         : operation.data?.operation_type === "csv_extraction"
           ? "csv"
-          : null;
+          : operation.data?.operation_type === "txt_extraction"
+            ? "txt"
+            : null;
 
   return (
     <section className="mx-auto max-w-2xl space-y-5">
@@ -49,7 +52,10 @@ export function ProcessingStatusPage() {
           <p className="text-sm capitalize text-slate-700">Status: {status?.replaceAll("_", " ")}</p>
           <p className="text-sm text-slate-600">Attempt {operation.data.attempt_count}</p>
           {isFailure && operation.data.last_error_code && (
-            <p className="text-sm text-red-900">Failure code: {operation.data.last_error_code}</p>
+            <div className="space-y-2">
+              <p className="text-sm text-red-900">Failure code: {operation.data.last_error_code}</p>
+              <p className="text-sm text-red-900">{getProcessingFailureGuidance(operation.data.last_error_code)}</p>
+            </div>
           )}
           {status && getOperationPollInterval(status) !== false && (
             <p className="text-xs text-slate-600" role="status">Status refreshes automatically while active.</p>
@@ -61,7 +67,11 @@ export function ProcessingStatusPage() {
           className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
           to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/extractions/${extractionKind}`}
         >
-          {extractionKind === "csv" ? "View extracted rows" : "View extraction results"}
+          {extractionKind === "csv"
+            ? "View extracted rows"
+            : extractionKind === "txt"
+              ? "View extracted text"
+              : "View extraction results"}
         </Link>
       )}
       <Link

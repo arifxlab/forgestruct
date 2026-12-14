@@ -1,3 +1,4 @@
+import hashlib
 from collections.abc import AsyncGenerator
 from io import BytesIO
 from pathlib import Path
@@ -285,6 +286,10 @@ async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
             retrieval_data = retrieval_response.json()
 
             assert retrieval_data["file_asset_id"] == str(asset.id)
+            assert retrieval_data["processing_operation_id"] == processing_operation_id
+            assert retrieval_data["source_sha256"] == hashlib.sha256(pdf_content).hexdigest()
+            assert retrieval_data["extractor_version"] == "1.0"
+            assert retrieval_data["created_at"]
             assert retrieval_data["title"] == "PDF Lifecycle API Integration"
             assert retrieval_data["author"] == "ForgeStruct"
             assert retrieval_data["subject"] == "Complete PDF lifecycle"

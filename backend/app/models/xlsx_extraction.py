@@ -14,25 +14,42 @@ from sqlalchemy import (
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from backend.app.db.base import Base
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import ExtractionProvenanceMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
 
 
-class XlsxExtraction(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class XlsxExtraction(
+    ExtractionProvenanceMixin,
+    UUIDPrimaryKeyMixin,
+    TimestampMixin,
+    Base,
+):
     """Workbook metadata extracted from one immutable XLSX asset."""
 
     __tablename__ = "xlsx_extractions"
 
     __table_args__ = (
         UniqueConstraint("file_asset_id", name="uq_xlsx_extractions_file_asset_id"),
+        UniqueConstraint(
+            "processing_operation_id",
+            name="uq_xlsx_extractions_processing_operation_id",
+        ),
         CheckConstraint("date_system IN ('1900', '1904')", name="date_system_valid"),
     )
 
     file_asset_id: Mapped[UUID] = mapped_column(
         ForeignKey("file_assets.id", ondelete="CASCADE"),
         nullable=False,
+    )
+    processing_operation_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey(
+            "processing_operations.id",
+            name="fk_xlsx_extractions_processing_operation_id",
+            ondelete="CASCADE",
+        ),
+        nullable=True,
     )
     title: Mapped[str | None] = mapped_column(Text, nullable=True)
     creator: Mapped[str | None] = mapped_column(Text, nullable=True)

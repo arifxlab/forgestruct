@@ -153,6 +153,11 @@ async def test_docx_api_worker_persistence_and_retrieval_lifecycle(
             result_response = await client.get(f"/files/{asset.id}/docx-extraction")
             assert result_response.status_code == 200
             result = result_response.json()
+            assert result["file_asset_id"] == str(asset.id)
+            assert result["processing_operation_id"] == operation_id
+            assert result["source_sha256"] == hashlib.sha256(content).hexdigest()
+            assert result["extractor_version"] == "1.0"
+            assert result["created_at"]
             assert result["title"] == "DOCX worker lifecycle"
             assert result["author"] == "ForgeStruct integration"
             assert [(block["block_type"], block["text"]) for block in result["blocks"]] == [

@@ -36,6 +36,10 @@ function extractionPage(
   return {
     id: "extraction-1",
     file_asset_id: "file-1",
+    processing_operation_id: "operation-1",
+    source_sha256: "a".repeat(64),
+    extractor_version: "1.0",
+    created_at: "2026-01-01T00:00:00Z",
     encoding: "utf-8",
     delimiter: ",",
     row_count: rowCount,

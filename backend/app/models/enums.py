@@ -50,6 +50,7 @@ class ProcessingOperationType(StrEnum):
     XLSX_EXTRACTION = "xlsx_extraction"
     XLSX_CSV_TRANSFORMATION = "xlsx_csv_transformation"
     CSV_EXTRACTION = "csv_extraction"
+    TXT_EXTRACTION = "txt_extraction"
     PROJECT_INVENTORY = "project_inventory"
     FILE_PURGE = "file_purge"
 

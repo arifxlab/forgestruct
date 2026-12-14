@@ -200,6 +200,11 @@ async def test_xlsx_api_worker_atomic_persistence_and_paginated_retrieval(
             extraction_payload = extraction_response.json()
             assert extraction_payload["title"] == "XLSX worker lifecycle"
             assert extraction_payload["creator"] == "ForgeStruct integration"
+            assert extraction_payload["file_asset_id"] == str(asset.id)
+            assert extraction_payload["processing_operation_id"] == str(operation_id)
+            assert extraction_payload["source_sha256"] == content_hash
+            assert extraction_payload["extractor_version"] == "1.0"
+            assert extraction_payload["created_at"]
             assert [sheet["name"] for sheet in extraction_payload["worksheets"]] == ["Transactions"]
             worksheet_id = extraction_payload["worksheets"][0]["id"]
             assert (

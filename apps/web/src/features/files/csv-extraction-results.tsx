@@ -3,6 +3,7 @@ import { useQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import { extractionApi } from "@/api/extractions";
+import { ExtractionProvenanceSummary } from "@/features/files/extraction-provenance";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 import { TransformationCapabilityDiscovery } from "@/features/csv-export/transformation-capability-discovery";
@@ -63,6 +64,12 @@ export function CsvExtractionResults({
       )}
       {extraction.data && (
         <>
+          <ExtractionProvenanceSummary
+            extraction={extraction.data}
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
           <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
             <div>
               <dt className="text-slate-500">Records</dt>

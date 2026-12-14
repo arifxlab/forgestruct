@@ -15,6 +15,7 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.xlsx_extraction import (
     XlsxExtraction,
     XlsxExtractionCell,
@@ -22,12 +23,15 @@ from backend.app.models.xlsx_extraction import (
 )
 from backend.app.services.csv_extraction import CsvExtractionResult
 from backend.app.services.docx_extraction import DocxExtractionResult
+from backend.app.services.extraction_contract import EXTRACTOR_VERSIONS, ExtractionProvenance
 from backend.app.services.pdf_extraction import PdfExtractionResult
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.txt_extraction import TxtExtractionResult
 from backend.app.services.xlsx_extraction import XlsxExtractionResult
 
 _XLSX_CELL_INSERT_BATCH_SIZE = 500
 _CSV_ROW_INSERT_BATCH_SIZE = 250
+_TXT_LINE_INSERT_BATCH_SIZE = 500
 
 
 class ProcessingCompletionError(RuntimeError):
@@ -71,8 +75,14 @@ def _validate_asset(asset: FileAsset | None, file_asset_id: UUID) -> FileAsset:
 async def complete_processing_operation(
     session: AsyncSession,
     claim: ProcessingClaim,
-    result: PdfExtractionResult | DocxExtractionResult | XlsxExtractionResult | CsvExtractionResult,
-) -> PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction:
+    result: (
+        PdfExtractionResult
+        | DocxExtractionResult
+        | XlsxExtractionResult
+        | CsvExtractionResult
+        | TxtExtractionResult
+    ),
+) -> PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction | TxtExtraction:
     """Atomically complete a claimed operation and persist its format-specific result.
 
     This service owns its database transaction. The caller must provide a
@@ -90,6 +100,7 @@ async def complete_processing_operation(
         ProcessingOperationType.DOCX_EXTRACTION,
         ProcessingOperationType.XLSX_EXTRACTION,
         ProcessingOperationType.CSV_EXTRACTION,
+        ProcessingOperationType.TXT_EXTRACTION,
     }:
         raise ValueError("The processing completion service does not support this operation type.")
 
@@ -97,7 +108,17 @@ async def complete_processing_operation(
         asset = await session.scalar(
             select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
         )
-        _validate_asset(asset, claim.file_asset_id)
+        asset = _validate_asset(asset, claim.file_asset_id)
+        if asset.sha256 is None:
+            raise ProcessingCompletionAssetNotAvailableError(
+                "The available file asset has no source checksum."
+            )
+        provenance = ExtractionProvenance(
+            file_asset_id=asset.id,
+            processing_operation_id=claim.operation_id,
+            source_sha256=asset.sha256,
+            extractor_version=EXTRACTOR_VERSIONS[operation_type],
+        )
 
         statement = (
             update(ProcessingOperation)
@@ -140,21 +161,28 @@ async def complete_processing_operation(
             existing_extraction_id = await session.scalar(
                 select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == claim.file_asset_id)
             )
-        else:
+        elif operation_type == ProcessingOperationType.CSV_EXTRACTION:
             existing_extraction_id = await session.scalar(
                 select(CsvExtraction.id).where(CsvExtraction.file_asset_id == claim.file_asset_id)
+            )
+        else:
+            existing_extraction_id = await session.scalar(
+                select(TxtExtraction.id).where(TxtExtraction.file_asset_id == claim.file_asset_id)
             )
         if existing_extraction_id is not None:
             raise ProcessingCompletionAlreadyExistsError(
                 f"File asset '{claim.file_asset_id}' already has an extraction for this operation."
             )
 
-        extraction: PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction
+        extraction: PdfExtraction | DocxExtraction | XlsxExtraction | CsvExtraction | TxtExtraction
         if operation_type == ProcessingOperationType.PDF_EXTRACTION:
             if not isinstance(result, PdfExtractionResult):
                 raise TypeError("PDF extraction completion requires a PDF result.")
             extraction = PdfExtraction(
-                file_asset_id=claim.file_asset_id,
+                file_asset_id=provenance.file_asset_id,
+                processing_operation_id=provenance.processing_operation_id,
+                source_sha256=provenance.source_sha256,
+                extractor_version=provenance.extractor_version,
                 title=result.metadata.title,
                 author=result.metadata.author,
                 subject=result.metadata.subject,
@@ -174,7 +202,10 @@ async def complete_processing_operation(
                 raise TypeError("DOCX extraction completion requires a DOCX result.")
             properties = result.properties
             extraction = DocxExtraction(
-                file_asset_id=claim.file_asset_id,
+                file_asset_id=provenance.file_asset_id,
+                processing_operation_id=provenance.processing_operation_id,
+                source_sha256=provenance.source_sha256,
+                extractor_version=provenance.extractor_version,
                 title=properties.title,
                 subject=properties.subject,
                 author=properties.author,
@@ -210,7 +241,10 @@ async def complete_processing_operation(
                 raise TypeError("XLSX extraction completion requires an XLSX result.")
             metadata = result.metadata
             extraction = XlsxExtraction(
-                file_asset_id=claim.file_asset_id,
+                file_asset_id=provenance.file_asset_id,
+                processing_operation_id=provenance.processing_operation_id,
+                source_sha256=provenance.source_sha256,
+                extractor_version=provenance.extractor_version,
                 title=metadata.title,
                 creator=metadata.creator,
                 workbook_created_at=metadata.created,
@@ -263,18 +297,34 @@ async def complete_processing_operation(
                         cell_batch.clear()
                 if cell_batch:
                     await session.execute(insert(XlsxExtractionCell), cell_batch)
-        else:
+        elif operation_type == ProcessingOperationType.CSV_EXTRACTION:
             if not isinstance(result, CsvExtractionResult):
                 raise TypeError("CSV extraction completion requires a CSV result.")
             if result.row_count != len(result.rows):
                 raise ValueError("CSV extraction result row count is inconsistent.")
             extraction = CsvExtraction(
-                file_asset_id=claim.file_asset_id,
+                file_asset_id=provenance.file_asset_id,
                 processing_operation_id=claim.operation_id,
+                source_sha256=provenance.source_sha256,
+                extractor_version=provenance.extractor_version,
                 encoding=result.encoding,
                 delimiter=result.delimiter,
                 row_count=result.row_count,
                 column_count=result.column_count,
+            )
+        else:
+            if not isinstance(result, TxtExtractionResult):
+                raise TypeError("Text extraction completion requires a text result.")
+            if result.line_count != len(result.lines):
+                raise ValueError("Text extraction result line count is inconsistent.")
+            extraction = TxtExtraction(
+                file_asset_id=provenance.file_asset_id,
+                processing_operation_id=claim.operation_id,
+                source_sha256=provenance.source_sha256,
+                extractor_version=provenance.extractor_version,
+                encoding=result.encoding,
+                line_count=result.line_count,
+                character_count=result.character_count,
             )
         if operation_type != ProcessingOperationType.XLSX_EXTRACTION:
             session.add(extraction)
@@ -298,5 +348,23 @@ async def complete_processing_operation(
                     row_batch.clear()
             if row_batch:
                 await session.execute(insert(CsvExtractionRow), row_batch)
+        elif operation_type == ProcessingOperationType.TXT_EXTRACTION:
+            if not isinstance(result, TxtExtractionResult):
+                raise TypeError("Text extraction completion requires a text result.")
+            line_batch: list[dict[str, object]] = []
+            for sequence_number, line in enumerate(result.lines, start=1):
+                line_batch.append(
+                    {
+                        "id": uuid4(),
+                        "extraction_id": extraction.id,
+                        "sequence_number": sequence_number,
+                        "text": line,
+                    }
+                )
+                if len(line_batch) == _TXT_LINE_INSERT_BATCH_SIZE:
+                    await session.execute(insert(TxtExtractionLine), line_batch)
+                    line_batch.clear()
+            if line_batch:
+                await session.execute(insert(TxtExtractionLine), line_batch)
 
     return extraction

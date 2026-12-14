@@ -412,6 +412,10 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
 
             viewer_read = await client.get(f"/files/{asset.id}", headers=viewer_headers)
             viewer_delete = await client.delete(f"/files/{asset.id}", headers=viewer_headers)
+            viewer_txt_write = await client.post(
+                f"/files/{asset.id}/txt-extraction",
+                headers=viewer_headers,
+            )
             viewer_xlsx_read = await client.get(
                 f"/files/{asset.id}/xlsx-extraction",
                 headers=viewer_headers,
@@ -434,6 +438,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             )
             assert viewer_read.status_code == 200
             assert viewer_delete.status_code == 403
+            assert viewer_txt_write.status_code == 403
             assert viewer_xlsx_read.status_code == 200
             assert viewer_xlsx_cells.status_code == 200
             assert viewer_xlsx_cells.json()["items"][0]["value"] == "Private cell value"
@@ -475,6 +480,15 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             assert member_purge_status.status_code == 404
             assert member_purge_details.status_code == 403
             assert member_purge_retry.status_code == member_purge_recover.status_code == 403
+            member_txt_read = await client.get(
+                f"/files/{asset.id}/txt-extraction",
+                headers=member_headers,
+            )
+            member_txt_write = await client.post(
+                f"/files/{asset.id}/txt-extraction",
+                headers=member_headers,
+            )
+            assert member_txt_read.status_code == member_txt_write.status_code == 404
             member_read = await client.get(f"/files/{asset_a.id}", headers=member_headers)
             async with AsyncSessionFactory() as inspection_session:
                 persisted_asset = await inspection_session.get(FileAsset, asset_a.id)
@@ -495,8 +509,13 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 f"/files/{asset_a.id}/pdf-extraction",
                 headers=member_headers,
             )
+            member_txt_write_same_workspace = await client.post(
+                f"/files/{asset_a.id}/txt-extraction",
+                headers=member_headers,
+            )
             assert member_read.status_code == 200
             assert member_write.status_code == 202, member_write.text
+            assert member_txt_write_same_workspace.status_code == 202
             admin_headers = {"Authorization": f"Bearer {create_access_token(owner_b.id, settings)}"}
             admin_members = await client.get(
                 f"/workspaces/{workspace_a.id}/members",

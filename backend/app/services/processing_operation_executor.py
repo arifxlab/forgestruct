@@ -91,6 +91,15 @@ from backend.app.services.project_inventory_completion import (
     ProjectInventoryCompletionAlreadyExistsError,
     complete_project_inventory,
 )
+from backend.app.services.txt_asset_extraction import extract_file_asset_txt
+from backend.app.services.txt_extraction import (
+    TxtExtractionResult,
+    TxtMalformedError,
+    TxtParserOverloadedError,
+    TxtResourceLimitError,
+    TxtSourceIntegrityError,
+    TxtUnsupportedEncodingError,
+)
 from backend.app.services.xlsx_asset_extraction import extract_file_asset_xlsx
 from backend.app.services.xlsx_csv_transformation_completion import (
     XlsxCsvTransformationCompletionAssetNotAvailableError,
@@ -241,6 +250,59 @@ def _classify_failure(
             ProcessingFailureDisposition.RETRYABLE,
             "CSV_EXTRACTION_FAILED",
             "CSV extraction processing failed.",
+        )
+
+    if operation_type == ProcessingOperationType.TXT_EXTRACTION:
+        if isinstance(error, TxtParserOverloadedError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "TXT_PARSER_OVERLOADED",
+                "Text parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, TxtResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "Text input exceeded a configured processing resource limit.",
+            )
+        if isinstance(error, TxtSourceIntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "TXT_ASSET_INTEGRITY_ERROR",
+                "Text extraction could not verify the stored source file.",
+            )
+        if isinstance(error, TxtUnsupportedEncodingError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "TXT_UNSUPPORTED_ENCODING",
+                "Text input must use UTF-8 or BOM-marked UTF-16 encoding.",
+            )
+        if isinstance(error, TxtMalformedError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "TXT_MALFORMED",
+                "Text input contains binary data or unsupported control characters.",
+            )
+        if isinstance(
+            error,
+            (
+                FileAssetNotFoundError,
+                FileAssetNotAvailableError,
+                ProcessingCompletionAlreadyExistsError,
+                ProcessingCompletionAssetNotAvailableError,
+                ProcessingCompletionAssetNotFoundError,
+                IntegrityError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "TXT_EXTRACTION_INTEGRITY_ERROR",
+                "Text extraction could not complete because its file or result is inconsistent.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "TXT_EXTRACTION_FAILED",
+            "Text extraction processing failed.",
         )
 
     if operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION:
@@ -488,6 +550,7 @@ class ProcessingOperationExecutor:
             ProcessingOperationType.XLSX_EXTRACTION.value,
             ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value,
             ProcessingOperationType.CSV_EXTRACTION.value,
+            ProcessingOperationType.TXT_EXTRACTION.value,
             ProcessingOperationType.PROJECT_INVENTORY.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
@@ -615,6 +678,7 @@ class ProcessingOperationExecutor:
         | CsvJsonTransformationResult
         | JsonCsvTransformationResult
         | CsvExtractionResult
+        | TxtExtractionResult
         | ProjectInventoryResult
     ):
         async with self._session_factory() as session:
@@ -638,6 +702,12 @@ class ProcessingOperationExecutor:
                 )
             if claim.operation_type == ProcessingOperationType.CSV_EXTRACTION.value:
                 return await extract_file_asset_csv(
+                    session,
+                    claim.file_asset_id,
+                    self._settings,
+                )
+            if claim.operation_type == ProcessingOperationType.TXT_EXTRACTION.value:
+                return await extract_file_asset_txt(
                     session,
                     claim.file_asset_id,
                     self._settings,

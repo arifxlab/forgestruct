@@ -124,6 +124,75 @@ describe("project files page", () => {
     expect(requests.some((url) => url.includes("/activity"))).toBe(false);
   });
 
+  it("starts plain-text extraction from the project file list", async () => {
+    const requests: string[] = [];
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      requests.push(url);
+      if (url.endsWith("/workspaces")) {
+        return new Response(JSON.stringify({ items: [{ id: "workspace-1", name: "Workspace", role: "owner" }] }));
+      }
+      if (url.endsWith("/workspaces/workspace-1/projects")) {
+        return new Response(JSON.stringify({
+          items: [{ id: "project-1", workspace_id: "workspace-1", name: "Project", status: "active" }],
+        }));
+      }
+      if (url.includes("/projects/project-1/files?")) {
+        return new Response(JSON.stringify({
+          items: [{
+            id: "notes-1",
+            original_filename: "notes.txt",
+            original_extension: ".txt",
+            size_bytes: 64,
+            status: "available",
+            created_at: "2026-01-02T03:04:05Z",
+          }],
+          next_after_created_at: null,
+          next_after_id: null,
+        }));
+      }
+      if (url.endsWith("/files/notes-1/txt-extraction")) {
+        return new Response(JSON.stringify({
+          id: "txt-operation",
+          file_asset_id: "notes-1",
+          operation_type: "txt_extraction",
+          status: "pending",
+          attempt_count: 0,
+          last_error_code: null,
+          created_at: "2026-01-02T03:04:05Z",
+          updated_at: "2026-01-02T03:04:05Z",
+        }), { status: 202 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    render(
+      <QueryClientProvider client={queryClient}>
+        <MemoryRouter
+          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
+          initialEntries={["/workspaces/workspace-1/projects/project-1/files"]}
+        >
+          <Routes>
+            <Route
+              path="/workspaces/:workspaceId/projects/:projectId/files"
+              element={<ProjectFilesPage />}
+            />
+            <Route
+              path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/operations/:operationId"
+              element={<p>TXT operation status route</p>}
+            />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    );
+
+    expect(await screen.findByText("notes.txt")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Extract TXT" }));
+    expect(await screen.findByText("TXT operation status route")).toBeVisible();
+    expect(requests).toContain("/api/files/notes-1/txt-extraction");
+  });
+
   it("starts an inventory operation for a supported project archive", async () => {
     const requests: string[] = [];
     vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {

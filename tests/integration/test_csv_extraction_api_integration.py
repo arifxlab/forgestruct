@@ -130,6 +130,8 @@ async def test_csv_operation_is_dispatched_and_results_commit_atomically(
         assert operation.operation_type == ProcessingOperationType.CSV_EXTRACTION
         assert operation.status == ProcessingOperationStatus.COMPLETED
         assert extraction.processing_operation_id == operation_id
+        assert extraction.source_sha256 == hashlib.sha256(content).hexdigest()
+        assert extraction.extractor_version == "1.0"
         assert extraction.encoding == "utf-8"
         assert extraction.delimiter == ","
         assert extraction.row_count == 3
@@ -440,6 +442,12 @@ async def test_csv_extraction_api_authorization_and_result_pagination(
         assert first_page.status_code == second_page.status_code == 200
         assert first_page.json()["row_count"] == 4
         assert first_page.json()["column_count"] == 1
+        assert first_page.json()["processing_operation_id"] == str(operation_id)
+        assert (
+            first_page.json()["source_sha256"]
+            == hashlib.sha256(b"header\nfirst\nsecond\nthird\n").hexdigest()
+        )
+        assert first_page.json()["extractor_version"] == "1.0"
         assert [item["sequence_number"] for item in first_page.json()["items"]] == [1, 2]
         assert first_page.json()["next_after_sequence"] == 2
         assert [item["sequence_number"] for item in second_page.json()["items"]] == [3, 4]
@@ -457,9 +465,7 @@ async def test_csv_completion_rejects_stale_fence_without_persisting_rows(
     db_session: AsyncSession,
     tmp_path: Path,
 ) -> None:
-    settings = get_settings().model_copy(
-        update={"storage_local_path": str(tmp_path / "storage")}
-    )
+    settings = get_settings().model_copy(update={"storage_local_path": str(tmp_path / "storage")})
     file_asset_id, _, _, _, _ = await create_csv_asset(
         db_session,
         settings,
@@ -517,9 +523,7 @@ async def test_csv_completion_rejects_stale_fence_without_persisting_rows(
     async with session_factory() as session:
         operation = await session.get(ProcessingOperation, operation_id)
         extraction = await session.scalar(
-            select(CsvExtraction).where(
-                CsvExtraction.processing_operation_id == operation_id
-            )
+            select(CsvExtraction).where(CsvExtraction.processing_operation_id == operation_id)
         )
         row_id = await session.scalar(
             select(CsvExtractionRow.id)

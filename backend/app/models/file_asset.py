@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from backend.app.models.pdf_extraction import PdfExtraction
     from backend.app.models.processing_operation import ProcessingOperation
     from backend.app.models.storage_write_intent import StorageWriteIntent
+    from backend.app.models.txt_extraction import TxtExtraction
     from backend.app.models.xlsx_extraction import XlsxExtraction
 
 
@@ -199,6 +200,14 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     csv_extraction: Mapped[CsvExtraction | None] = relationship(
         "CsvExtraction",
+        back_populates="file_asset",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
+        uselist=False,
+    )
+
+    txt_extraction: Mapped[TxtExtraction | None] = relationship(
+        "TxtExtraction",
         back_populates="file_asset",
         cascade="all, delete-orphan",
         passive_deletes=True,

@@ -16,6 +16,7 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.txt_extraction import TxtExtraction
 from backend.app.models.xlsx_extraction import XlsxExtraction
 from backend.app.services.file_format_detection import DetectedFileFormat, detect_file_format
 from backend.app.services.xlsx_extraction import XlsxInputDirectory
@@ -57,6 +58,10 @@ class UnsupportedXlsxAssetFormatError(ProcessingOperationAdmissionError):
 
 class XlsxAssetInputLimitError(ProcessingOperationAdmissionError):
     """Raised when an XLSX admission candidate exceeds the configured input size."""
+
+
+class TxtExtractionAlreadyExistsError(ProcessingOperationAdmissionError):
+    """Raised when a text extraction result already exists."""
 
 
 async def _copy_stored_asset(
@@ -192,6 +197,62 @@ async def admit_docx_extraction(
         operation = ProcessingOperation(
             file_asset_id=file_asset_id,
             operation_type=ProcessingOperationType.DOCX_EXTRACTION,
+            status=ProcessingOperationStatus.PENDING,
+        )
+        session.add(operation)
+        await session.flush()
+
+    return operation
+
+
+async def admit_txt_extraction(
+    session: AsyncSession,
+    file_asset_id: UUID,
+) -> ProcessingOperation:
+    """Persist one plain-text extraction operation for an available asset."""
+
+    if session.in_transaction():
+        raise RuntimeError(
+            "Processing operation admission requires a session without an active transaction."
+        )
+
+    async with session.begin():
+        asset = await session.scalar(
+            select(FileAsset).where(FileAsset.id == file_asset_id).with_for_update()
+        )
+        if asset is None:
+            raise ProcessingAssetNotFoundError(f"File asset '{file_asset_id}' does not exist.")
+        if asset.status != FileAssetStatus.AVAILABLE:
+            raise ProcessingAssetNotAvailableError(
+                f"File asset '{file_asset_id}' is not available for extraction."
+            )
+        if asset.storage_backend is None or asset.storage_key is None:
+            raise ProcessingAssetNotAvailableError(
+                "The available file asset has no storage locator."
+            )
+
+        existing_extraction = await session.scalar(
+            select(TxtExtraction.id).where(TxtExtraction.file_asset_id == file_asset_id)
+        )
+        if existing_extraction is not None:
+            raise TxtExtractionAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has a text extraction."
+            )
+
+        existing_operation = await session.scalar(
+            select(ProcessingOperation.id).where(
+                ProcessingOperation.file_asset_id == file_asset_id,
+                ProcessingOperation.operation_type == ProcessingOperationType.TXT_EXTRACTION,
+            )
+        )
+        if existing_operation is not None:
+            raise ProcessingOperationAlreadyExistsError(
+                f"File asset '{file_asset_id}' already has a text extraction operation."
+            )
+
+        operation = ProcessingOperation(
+            file_asset_id=file_asset_id,
+            operation_type=ProcessingOperationType.TXT_EXTRACTION,
             status=ProcessingOperationStatus.PENDING,
         )
         session.add(operation)

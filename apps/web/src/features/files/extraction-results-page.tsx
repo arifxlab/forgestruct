@@ -4,6 +4,8 @@ import { Link, useParams } from "react-router-dom";
 
 import { extractionApi, type XlsxCellCursor } from "@/api/extractions";
 import { CsvExtractionResults } from "@/features/files/csv-extraction-results";
+import { ExtractionProvenanceSummary } from "@/features/files/extraction-provenance";
+import { TxtExtractionResults } from "@/features/files/txt-extraction-results";
 import { TransformationCapabilityDiscovery } from "@/features/csv-export/transformation-capability-discovery";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
@@ -23,6 +25,9 @@ export function ExtractionResultsPage() {
   }
   if (kind === "csv") {
     return <CsvExtractionResults fileAssetId={fileAssetId} workspaceId={workspaceId} projectId={projectId} />;
+  }
+  if (kind === "txt") {
+    return <TxtExtractionResults fileAssetId={fileAssetId} workspaceId={workspaceId} projectId={projectId} />;
   }
   return <EmptyState>This extraction format is not supported.</EmptyState>;
 }
@@ -49,6 +54,25 @@ function ResultHeader({
   );
 }
 
+function FileActivityErrorLink({
+  workspaceId,
+  projectId,
+  fileAssetId,
+}: {
+  workspaceId: string;
+  projectId: string;
+  fileAssetId: string;
+}) {
+  return (
+    <Link
+      className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+      to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/activity`}
+    >
+      Check file activity for processing status and safe failure details
+    </Link>
+  );
+}
+
 function PdfExtractionResult({
   fileAssetId,
   workspaceId,
@@ -68,9 +92,24 @@ function PdfExtractionResult({
     <section className="space-y-5">
       <ResultHeader workspaceId={workspaceId} projectId={projectId} title="PDF extraction" />
       {extraction.isPending && <LoadingState label="Loading PDF extraction…" />}
-      {extraction.isError && <ErrorState error={extraction.error} onRetry={extraction.refetch} />}
+      {extraction.isError && (
+        <>
+          <ErrorState error={extraction.error} onRetry={extraction.refetch} />
+          <FileActivityErrorLink
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
+        </>
+      )}
       {extraction.data && (
         <>
+          <ExtractionProvenanceSummary
+            extraction={extraction.data}
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
           <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
             <div><dt className="text-slate-500">Pages</dt><dd className="font-medium">{extraction.data.page_count}</dd></div>
             {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
@@ -118,9 +157,24 @@ function DocxExtractionResult({
     <section className="space-y-5">
       <ResultHeader workspaceId={workspaceId} projectId={projectId} title="DOCX extraction" />
       {extraction.isPending && <LoadingState label="Loading DOCX extraction…" />}
-      {extraction.isError && <ErrorState error={extraction.error} onRetry={extraction.refetch} />}
+      {extraction.isError && (
+        <>
+          <ErrorState error={extraction.error} onRetry={extraction.refetch} />
+          <FileActivityErrorLink
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
+        </>
+      )}
       {extraction.data && (
         <>
+          <ExtractionProvenanceSummary
+            extraction={extraction.data}
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
           <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
             {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
             {extraction.data.author && <div><dt className="text-slate-500">Author</dt><dd className="font-medium">{extraction.data.author}</dd></div>}
@@ -230,9 +284,24 @@ function XlsxExtractionResult({
     <section className="space-y-5">
       <ResultHeader workspaceId={workspaceId} projectId={projectId} title="XLSX extraction" />
       {extraction.isPending && <LoadingState label="Loading workbook metadata…" />}
-      {extraction.isError && <ErrorState error={extraction.error} onRetry={extraction.refetch} />}
+      {extraction.isError && (
+        <>
+          <ErrorState error={extraction.error} onRetry={extraction.refetch} />
+          <FileActivityErrorLink
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
+        </>
+      )}
       {extraction.data && (
         <>
+          <ExtractionProvenanceSummary
+            extraction={extraction.data}
+            fileAssetId={fileAssetId}
+            projectId={projectId}
+            workspaceId={workspaceId}
+          />
           <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
             {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
             {extraction.data.creator && <div><dt className="text-slate-500">Creator</dt><dd className="font-medium">{extraction.data.creator}</dd></div>}

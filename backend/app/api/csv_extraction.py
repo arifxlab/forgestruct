@@ -94,6 +94,10 @@ async def get_file_asset_csv_extraction_endpoint(
     return CsvExtractionPageResponse(
         id=extraction.id,
         file_asset_id=extraction.file_asset_id,
+        processing_operation_id=extraction.processing_operation_id,
+        source_sha256=extraction.source_sha256,
+        extractor_version=extraction.extractor_version,
+        created_at=extraction.created_at,
         encoding=extraction.encoding,
         delimiter=extraction.delimiter,
         row_count=extraction.row_count,

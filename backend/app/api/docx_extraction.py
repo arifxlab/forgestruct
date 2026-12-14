@@ -12,6 +12,7 @@ from backend.app.core.authorization import require_file_asset_reader, require_fi
 from backend.app.db.session import get_db_session
 from backend.app.models.docx_extraction import DocxExtraction
 from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
+from backend.app.schemas.extraction_provenance import ExtractionProvenanceResponse
 from backend.app.services.processing_operation_admission import (
     DocxExtractionAlreadyExistsError,
     ProcessingAssetNotAvailableError,
@@ -33,11 +34,8 @@ class DocxExtractionBlockResponse(BaseModel):
     table_data: list[list[str]] | None
 
 
-class DocxExtractionResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
+class DocxExtractionResponse(ExtractionProvenanceResponse):
     id: UUID
-    file_asset_id: UUID
     title: str | None
     subject: str | None
     author: str | None
