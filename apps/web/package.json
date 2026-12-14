@@ -9,7 +9,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest",
-    "generate:api": "node scripts/generate-api-types.mjs"
+    "generate:api": "node scripts/generate-api-types.mjs",
+    "generate:api:local": "uv run --project ../.. python ../../scripts/export_openapi.py | node scripts/generate-api-types.mjs --stdin",
+    "check:api": "uv run --project ../.. python ../../scripts/export_openapi.py | node scripts/generate-api-types.mjs --stdin --check"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.66.0",

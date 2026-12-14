@@ -8,7 +8,14 @@ Generate the TypeScript API definitions while FastAPI is available at its OpenAP
 npm run generate:api
 ```
 
-Set `OPENAPI_URL` to use a different OpenAPI endpoint. Production routing is intentionally deferred to the deployment milestone: serve the built SPA for application routes, route `/api/*` to FastAPI with the `/api` prefix removed, and preserve the `Authorization` header. Keep production traffic on HTTPS and do not log bearer headers or login request bodies. The browser uses explicit bearer authorization rather than ambient cookies, so this flow does not require CSRF tokens; add CSRF defenses before any future move to cookie authentication.
+Generate directly from the checked-out backend without starting an API server, or check that the committed definitions are in sync:
+
+```powershell
+npm run generate:api:local
+npm run check:api
+```
+
+The local commands validate OpenAPI references and ensure every path, operation, and component schema is represented in the generated TypeScript. Set `OPENAPI_URL` to use a different OpenAPI endpoint with `npm run generate:api`. Production routing is intentionally deferred to the deployment milestone: serve the built SPA for application routes, route `/api/*` to FastAPI with the `/api` prefix removed, and preserve the `Authorization` header. Keep production traffic on HTTPS and do not log bearer headers or login request bodies. The browser uses explicit bearer authorization rather than ambient cookies, so this flow does not require CSRF tokens; add CSRF defenses before any future move to cookie authentication.
 
 Upload and CSV transformation retries reuse their idempotency key only while the current page workflow remains mounted. A reload loses those in-memory keys, so retry-after-reload is not guaranteed to deduplicate an operation.
 

@@ -223,6 +223,80 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/search": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Search Project */
+        post: operations["search_project_projects__project_id__search_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/transformation-capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Transformation Capabilities */
+        get: operations["list_transformation_capabilities_projects__project_id__transformation_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/project-inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Start Project Inventory Endpoint
+         * @description Admit or return the durable project inventory operation for an asset.
+         */
+        post: operations["start_project_inventory_endpoint_files__file_asset_id__project_inventory_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/processing-operations/{operation_id}/project-inventory": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Project Inventory Endpoint
+         * @description Return the completed inventory associated with a durable operation.
+         */
+        get: operations["get_project_inventory_endpoint_processing_operations__operation_id__project_inventory_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/{file_asset_id}/activity": {
         parameters: {
             query?: never;
@@ -392,6 +466,108 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}/csv-json-transformations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Csv Json Transformation Endpoint */
+        post: operations["create_csv_json_transformation_endpoint_files__file_asset_id__csv_json_transformations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/csv-json-transformations/{transformation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Csv Json Transformation Endpoint */
+        get: operations["get_csv_json_transformation_endpoint_files__file_asset_id__csv_json_transformations__transformation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/csv-json-transformations/{transformation_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Csv Json Transformation Content Endpoint */
+        get: operations["get_csv_json_transformation_content_endpoint_files__file_asset_id__csv_json_transformations__transformation_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/json-csv-transformations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Json Csv Transformation Endpoint */
+        post: operations["create_json_csv_transformation_endpoint_files__file_asset_id__json_csv_transformations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/json-csv-transformations/{transformation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Json Csv Transformation Endpoint */
+        get: operations["get_json_csv_transformation_endpoint_files__file_asset_id__json_csv_transformations__transformation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/json-csv-transformations/{transformation_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Json Csv Transformation Content Endpoint */
+        get: operations["get_json_csv_transformation_content_endpoint_files__file_asset_id__json_csv_transformations__transformation_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/{file_asset_id}/csv-extraction": {
         parameters: {
             query?: never;
@@ -454,6 +630,91 @@ export interface paths {
         get: operations["get_processing_operation_endpoint_processing_operations__operation_id__get"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/processing-operations/dashboard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Worker Dashboard */
+        get: operations["worker_dashboard_platform_processing_operations_dashboard_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/processing-operations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Operations */
+        get: operations["list_operations_platform_processing_operations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/processing-operations/{operation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Operation Details */
+        get: operations["operation_details_platform_processing_operations__operation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/processing-operations/{operation_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Operation */
+        post: operations["retry_operation_platform_processing_operations__operation_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/processing-operations/{operation_id}/recover": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Recover Operation */
+        post: operations["recover_operation_platform_processing_operations__operation_id__recover_post"];
         delete?: never;
         options?: never;
         head?: never;
@@ -579,6 +840,92 @@ export interface components {
             sequence_number: number;
             /** Cells */
             cells: string[];
+        };
+        /** CsvJsonOutputAssetResponse */
+        CsvJsonOutputAssetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Original Extension */
+            original_extension: string | null;
+            /** Declared Media Type */
+            declared_media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            status: components["schemas"]["FileAssetStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** CsvJsonTransformationRequest */
+        CsvJsonTransformationRequest: {
+            /**
+             * Encoding
+             * @default utf-8-sig
+             * @enum {string}
+             */
+            encoding: "utf-8" | "utf-8-sig";
+            /**
+             * Delimiter
+             * @default ,
+             */
+            delimiter: string;
+            /**
+             * Has Header
+             * @default true
+             */
+            has_header: boolean;
+        };
+        /** CsvJsonTransformationResponse */
+        CsvJsonTransformationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source File Asset Id
+             * Format: uuid
+             */
+            source_file_asset_id: string;
+            /** Transformation Identifier */
+            transformation_identifier: string;
+            /**
+             * Processing Operation Id
+             * Format: uuid
+             */
+            processing_operation_id: string;
+            processing_operation_status: components["schemas"]["ProcessingOperationStatus"];
+            /** Processing Operation Attempt Count */
+            processing_operation_attempt_count: number;
+            /** Processing Operation Last Error Code */
+            processing_operation_last_error_code: string | null;
+            /** Output File Asset Id */
+            output_file_asset_id: string | null;
+            output_file_asset: components["schemas"]["CsvJsonOutputAssetResponse"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
         };
         /** DocxExtractionBlockResponse */
         DocxExtractionBlockResponse: {
@@ -919,12 +1266,112 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /** JsonCsvTransformationRequest */
+        JsonCsvTransformationRequest: {
+            /**
+             * Encoding
+             * @default utf-8-sig
+             * @enum {string}
+             */
+            encoding: "utf-8" | "utf-8-sig";
+            /**
+             * Delimiter
+             * @default ,
+             */
+            delimiter: string;
+            /**
+             * Include Header
+             * @default true
+             */
+            include_header: boolean;
+        };
         /** LoginRequest */
         LoginRequest: {
             /** Email */
             email: string;
             /** Password */
             password: string;
+        };
+        /** OperationActionResponse */
+        OperationActionResponse: {
+            /**
+             * Operation Id
+             * Format: uuid
+             */
+            operation_id: string;
+            /** Outcome */
+            outcome: string;
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Lease Generation */
+            lease_generation: number | null;
+        };
+        /** OperationItem */
+        OperationItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /**
+             * Workspace Id
+             * Format: uuid
+             */
+            workspace_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Lease Generation */
+            lease_generation: number;
+            /** Lease Expires At */
+            lease_expires_at: string | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
+            /** Last Attempt Started At */
+            last_attempt_started_at: string | null;
+            /** Last Attempt Finished At */
+            last_attempt_finished_at: string | null;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /** Recovery Count */
+            recovery_count: number;
+            /** Last Recovered At */
+            last_recovered_at: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** OperationPage */
+        OperationPage: {
+            /** Items */
+            items: components["schemas"]["OperationItem"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /** PdfExtractionOperationResponse */
         PdfExtractionOperationResponse: {
@@ -1041,7 +1488,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "file_purge";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "file_purge";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */
@@ -1060,10 +1507,127 @@ export interface components {
             /** Next After Id */
             next_after_id: string | null;
         };
+        /** ProjectInventoryEntryResponse */
+        ProjectInventoryEntryResponse: {
+            /** Path */
+            path: string;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            /** File Type */
+            file_type: string;
+        };
+        /** ProjectInventoryOperationResponse */
+        ProjectInventoryOperationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /** ProjectInventoryResponse */
+        ProjectInventoryResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * File Asset Id
+             * Format: uuid
+             */
+            file_asset_id: string;
+            /**
+             * Processing Operation Id
+             * Format: uuid
+             */
+            processing_operation_id: string;
+            /** Source Sha256 */
+            source_sha256: string;
+            /** Source Format */
+            source_format: string;
+            /** Inventory Sha256 */
+            inventory_sha256: string;
+            /** File Count */
+            file_count: number;
+            /** Total Bytes */
+            total_bytes: number;
+            /** Entries */
+            entries: components["schemas"]["ProjectInventoryEntryResponse"][];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** ProjectListResponse */
         ProjectListResponse: {
             /** Items */
             items: components["schemas"]["ProjectSummary"][];
+        };
+        /** ProjectSearchItem */
+        ProjectSearchItem: {
+            /**
+             * File Id
+             * Format: uuid
+             */
+            file_id: string;
+            /** File Name */
+            file_name: string;
+            /**
+             * Format
+             * @enum {string}
+             */
+            format: "pdf" | "docx" | "xlsx" | "csv";
+            /** Location */
+            location: string;
+            /** Excerpt */
+            excerpt: string;
+        };
+        /** ProjectSearchRequest */
+        ProjectSearchRequest: {
+            /** Query */
+            query: string;
+            /** Format */
+            format?: ("pdf" | "docx" | "xlsx" | "csv") | null;
+            /**
+             * Limit
+             * @default 25
+             */
+            limit: number;
+        };
+        /** ProjectSearchResponse */
+        ProjectSearchResponse: {
+            /** Query */
+            query: string;
+            /** Format */
+            format: ("pdf" | "docx" | "xlsx" | "csv") | null;
+            /** Limit */
+            limit: number;
+            /** Items */
+            items: components["schemas"]["ProjectSearchItem"][];
         };
         /**
          * ProjectStatus
@@ -1098,6 +1662,31 @@ export interface components {
              */
             updated_at: string;
         };
+        /** TransformationCapabilitiesResponse */
+        TransformationCapabilitiesResponse: {
+            /** Items */
+            items: components["schemas"]["TransformationCapabilityResponse"][];
+            /** Source Formats */
+            source_formats: components["schemas"]["TransformationFormat"][];
+            /** Target Formats */
+            target_formats: components["schemas"]["TransformationFormat"][];
+        };
+        /** TransformationCapabilityResponse */
+        TransformationCapabilityResponse: {
+            /** Identifier */
+            identifier: string;
+            source_format: components["schemas"]["TransformationFormat"];
+            target_format: components["schemas"]["TransformationFormat"];
+            /** Output Extension */
+            output_extension: string;
+            /** Output Media Type */
+            output_media_type: string;
+        };
+        /**
+         * TransformationFormat
+         * @enum {string}
+         */
+        TransformationFormat: "pdf" | "docx" | "xlsx" | "csv" | "json";
         /** TxtExtractionLineResponse */
         TxtExtractionLineResponse: {
             /** Sequence Number */
@@ -1955,6 +2544,137 @@ export interface operations {
             };
         };
     };
+    search_project_projects__project_id__search_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProjectSearchRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectSearchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_transformation_capabilities_projects__project_id__transformation_capabilities_get: {
+        parameters: {
+            query?: {
+                source_format?: string | null;
+                target_format?: string | null;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationCapabilitiesResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    start_project_inventory_endpoint_files__file_asset_id__project_inventory_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInventoryOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_inventory_endpoint_processing_operations__operation_id__project_inventory_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectInventoryResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_file_activity_files__file_asset_id__activity_get: {
         parameters: {
             query?: {
@@ -2310,6 +3030,204 @@ export interface operations {
             };
         };
     };
+    create_csv_json_transformation_endpoint_files__file_asset_id__csv_json_transformations_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CsvJsonTransformationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvJsonTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_csv_json_transformation_endpoint_files__file_asset_id__csv_json_transformations__transformation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvJsonTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_csv_json_transformation_content_endpoint_files__file_asset_id__csv_json_transformations__transformation_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_json_csv_transformation_endpoint_files__file_asset_id__json_csv_transformations_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["JsonCsvTransformationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvJsonTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_json_csv_transformation_endpoint_files__file_asset_id__json_csv_transformations__transformation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CsvJsonTransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_json_csv_transformation_content_endpoint_files__file_asset_id__json_csv_transformations__transformation_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     get_file_asset_csv_extraction_endpoint_files__file_asset_id__csv_extraction_get: {
         parameters: {
             query?: {
@@ -2458,6 +3376,157 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ProcessingOperationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    worker_dashboard_platform_processing_operations_dashboard_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_operations_platform_processing_operations_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["ProcessingOperationStatus"] | null;
+                operation_type?: components["schemas"]["ProcessingOperationType"] | null;
+                workspace_id?: string | null;
+                project_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    operation_details_platform_processing_operations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationItem"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_operation_platform_processing_operations__operation_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationActionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    recover_operation_platform_processing_operations__operation_id__recover_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationActionResponse"];
                 };
             };
             /** @description Validation Error */
