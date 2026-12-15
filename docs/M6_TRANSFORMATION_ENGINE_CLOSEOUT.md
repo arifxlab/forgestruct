@@ -59,7 +59,7 @@ The React file list now links CSV, JSON, and XLSX files to registry discovery. T
 - **OpenAPI:** generated API parity passed: 45 paths, 56 operations, 81 component schemas, and 179 local references.
 - **PostgreSQL and migrations:** the disposable PostgreSQL integration database was migrated and exercised by the full suite; `alembic check` reports **No new upgrade operations detected**. SQLAlchemy emits the existing warning about the cyclic `file_assets`/`processing_operations` foreign keys; M6 adds no migration.
 - **Diff hygiene:** `git diff --check` — passed.
-- **Microsoft Edge:** local authenticated UI journey covered project/file screens, upload and XLSX extraction, CSV/JSON/XLSX transformation discovery, representative XLSX/JSON/CSV/HTML executions, operation statuses, and output downloads. The downloaded XLSX/JSON/HTML contents were inspected; a content request without authentication returned **401**. Existing project, extraction, AI-capability, and search UI requests were observed without regressions.
+- **Microsoft Edge:** local authenticated UI journey covered project/file screens, upload and XLSX extraction, CSV/JSON/XLSX transformation discovery, representative XLSX/JSON/CSV/HTML executions, operation statuses, and output downloads. Downloaded XLSX and HTML responses were inspected in Edge; JSON output content was parsed and asserted in backend integration tests. A content request without authentication returned **401**. Existing project, extraction, AI-capability, and search UI requests were observed without regressions.
 - **Source immutability:** the backend lifecycle test confirms source bytes, size, and SHA-256 remain unchanged while the published output is a distinct asset.
 
 ## Documentation and migration outcome
