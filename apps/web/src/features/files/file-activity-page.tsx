@@ -10,6 +10,11 @@ const transformationStatusRouteSegments: Record<string, string> = {
   "xlsx-to-csv": "transformations",
   "csv-to-json": "csv-json-transformations",
   "json-to-csv": "json-csv-transformations",
+  "csv-to-xlsx": "transformations",
+  "json-to-xlsx": "transformations",
+  "xlsx-to-json": "transformations",
+  "json-to-html": "transformations",
+  "csv-to-html": "transformations",
 };
 
 function getActivityTitle(item: FileActivityItem): string {

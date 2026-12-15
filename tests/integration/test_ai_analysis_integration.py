@@ -259,7 +259,11 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     assert stored_operation is not None
     assert stored_operation.status == ProcessingOperationStatus.COMPLETED
     assert captured_provider.response is not None
-    assert stored_analysis.context_sha256 is not None
+    assert stored_analysis.model == captured_provider.response.model
+    assert stored_analysis.usage == captured_provider.response.usage.model_dump(
+        mode="json",
+        exclude_none=True,
+    )
 
     stale_claim = ProcessingClaim(
         operation_id=claim.operation_id,

@@ -107,6 +107,28 @@ describe("file activity page", () => {
     expect(fetchMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ["csv-to-xlsx", "csv-xlsx-transformation"],
+    ["json-to-xlsx", "json-xlsx-transformation"],
+    ["xlsx-to-json", "xlsx-json-transformation"],
+    ["json-to-html", "json-html-transformation"],
+    ["csv-to-html", "csv-html-transformation"],
+  ])("routes %s activity to registered transformation details", async (identifier, transformationId) => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      items: [makeActivityItem("xlsx_csv_transformation", transformationId, {
+        transformation_identifier: identifier,
+      })],
+      limit: 50,
+      next_cursor: null,
+    })));
+    renderActivity();
+
+    expect(await screen.findByRole("link", { name: "View details" })).toHaveAttribute(
+      "href",
+      `/workspaces/workspace-1/projects/project-1/files/file-1/transformations/${transformationId}`,
+    );
+  });
+
   it("displays safe lifecycle details and links each source to its existing workflow", async () => {
     const items = [
       makeActivityItem("registration", "registration-1", {

@@ -462,7 +462,7 @@ M8 builds on M7 worker ownership, retries, and recovery without adding a separat
 
 ### Current verification record
 
-The M8 closeout report records the full verification evidence and limitations. Full repository formatting still identifies legacy formatting differences outside the M8-touched Python files; Alembic `check` reports the existing `file_assets.deleted_at` timezone type drift, while a fresh M8 migration reaches head with no M8 schema drift.
+The M8 closeout report records the full verification evidence and limitations. The 2026-12-15 M0–M8 audit found 36 backend/test files requiring Ruff formatting (`ruff check` passes); no repository-wide formatting sweep was applied. A fresh PostgreSQL 17 database migrated to head and `alembic check` reported no schema operations; SQLAlchemy emits a warning about the mutually dependent foreign keys between `file_assets` and `processing_operations`.
 
 The full suite also covers health/readiness and sensitive-data logging. The unavailability of OS-level PDF resource isolation is a known limitation; see [`OPERATIONS.md`](OPERATIONS.md).
 
