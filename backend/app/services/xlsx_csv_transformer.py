@@ -1,3 +1,4 @@
+import asyncio
 import csv
 import unicodedata
 from dataclasses import dataclass
@@ -24,6 +25,7 @@ from backend.app.services.json_csv_transformer import (
     _serialize_json_to_csv,
 )
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.transformation_adapters import ADDITIONAL_TRANSFORMATION_DEFINITIONS
 from backend.app.services.transformation_engine import (
     TransformationDefinition,
     TransformationExecutionResult,
@@ -227,6 +229,7 @@ XLSX_CSV_TRANSFORMATION_REGISTRY = TransformationRegistry(
             output_media_type="text/csv",
             handler=_serialize_json_to_csv,
         ),
+        *ADDITIONAL_TRANSFORMATION_DEFINITIONS,
     )
 )
 
@@ -252,6 +255,14 @@ async def transform_persisted_xlsx_worksheet(
             raise XlsxCsvTransformationIntegrityError(
                 "The source file asset is missing or unavailable."
             )
+        if (
+            source_asset.original_extension is None
+            or source_asset.original_extension.casefold().lstrip(".") != "xlsx"
+            or source_asset.sha256 is None
+        ):
+            raise XlsxCsvTransformationIntegrityError(
+                "The source asset is not an available XLSX file with a checksum."
+            )
 
         record = await session.execute(
             select(XlsxCsvTransformation, XlsxExtractionWorksheet)
@@ -276,6 +287,13 @@ async def transform_persisted_xlsx_worksheet(
             )
 
         transformation, worksheet = transformation_and_worksheet
+        extraction = await session.scalar(
+            select(XlsxExtraction).where(XlsxExtraction.file_asset_id == source_asset.id)
+        )
+        if extraction is None or extraction.source_sha256 != source_asset.sha256:
+            raise XlsxCsvTransformationIntegrityError(
+                "The persisted workbook does not match the source file provenance."
+            )
         cells = list(
             await session.scalars(
                 select(XlsxExtractionCell)
@@ -296,6 +314,7 @@ async def transform_persisted_xlsx_worksheet(
             options={"max_output_bytes": max_output_bytes},
             provenance={
                 "source_file_asset_id": str(source_asset_id),
+                "source_sha256": source_asset.sha256,
                 "source_worksheet_id": str(worksheet_id),
             },
         )
@@ -304,10 +323,12 @@ async def transform_persisted_xlsx_worksheet(
             target_format=TransformationFormat.CSV,
             transformation_id=XLSX_TO_CSV_TRANSFORMATION_ID,
         )
-        transformation_output = XLSX_CSV_TRANSFORMATION_REGISTRY.execute(
-            plan,
-            transformation_input,
-        )
+
+    transformation_output = await asyncio.to_thread(
+        XLSX_CSV_TRANSFORMATION_REGISTRY.execute,
+        plan,
+        transformation_input,
+    )
 
     return XlsxCsvTransformationResult(
         transformation_id=transformation_id,

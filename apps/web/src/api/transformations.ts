@@ -2,7 +2,9 @@ import type { components } from "@/api/generated/schema";
 import { apiDownload, apiGet, apiPost, type ApiDownload } from "@/api/client";
 
 export type XlsxCsvTransformation = components["schemas"]["XlsxCsvTransformationResponse"];
-export type TransformationFormat = "pdf" | "docx" | "xlsx" | "csv" | "json";
+export type RegisteredTransformation = components["schemas"]["TransformationResponse"];
+export type TransformationRequest = components["schemas"]["TransformationRequest"];
+export type TransformationFormat = "pdf" | "docx" | "xlsx" | "csv" | "json" | "html";
 
 export interface TransformationCapability {
   identifier: string;
@@ -59,6 +61,11 @@ export type JsonCsvTransformation = CsvJsonTransformation;
 export const XLSX_TO_CSV_TRANSFORMATION_ID = "xlsx-to-csv";
 export const CSV_TO_JSON_TRANSFORMATION_ID = "csv-to-json";
 export const JSON_TO_CSV_TRANSFORMATION_ID = "json-to-csv";
+export const CSV_TO_XLSX_TRANSFORMATION_ID = "csv-to-xlsx";
+export const JSON_TO_XLSX_TRANSFORMATION_ID = "json-to-xlsx";
+export const XLSX_TO_JSON_TRANSFORMATION_ID = "xlsx-to-json";
+export const JSON_TO_HTML_TRANSFORMATION_ID = "json-to-html";
+export const CSV_TO_HTML_TRANSFORMATION_ID = "csv-to-html";
 
 export const transformationsApi = {
   capabilities(
@@ -76,6 +83,32 @@ export const transformationsApi = {
     const suffix = query.size > 0 ? `?${query.toString()}` : "";
     return apiGet(
       `/projects/${encodeURIComponent(projectId)}/transformation-capabilities${suffix}`,
+    );
+  },
+  createRegistered(
+    fileAssetId: string,
+    request: TransformationRequest,
+    idempotencyKey: string,
+  ): Promise<RegisteredTransformation> {
+    return apiPost(
+      `/files/${encodeURIComponent(fileAssetId)}/transformations`,
+      request,
+      { headers: { "Idempotency-Key": idempotencyKey } },
+    );
+  },
+  registeredStatus(fileAssetId: string, transformationId: string): Promise<RegisteredTransformation> {
+    return apiGet(
+      `/files/${encodeURIComponent(fileAssetId)}/transformations/${encodeURIComponent(transformationId)}`,
+    );
+  },
+  downloadRegistered(
+    fileAssetId: string,
+    transformationId: string,
+    mediaType?: string,
+  ): Promise<ApiDownload> {
+    return apiDownload(
+      `/files/${encodeURIComponent(fileAssetId)}/transformations/${encodeURIComponent(transformationId)}/content`,
+      mediaType,
     );
   },
   create(

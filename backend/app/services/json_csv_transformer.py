@@ -1,5 +1,6 @@
 import asyncio
 import csv
+import hashlib
 import json
 import tempfile
 import unicodedata
@@ -23,6 +24,7 @@ from backend.app.services.transformation_engine import (
     TransformationInput,
 )
 from backend.app.storage.factory import create_storage_backend_for
+from backend.app.storage.local import StorageObjectNotFoundError
 
 JSON_TO_CSV_TRANSFORMATION_ID = "json-to-csv"
 
@@ -37,6 +39,10 @@ class JsonCsvMalformedInputError(JsonCsvTransformationError):
 
 class JsonCsvResourceLimitError(JsonCsvTransformationError):
     """Raised when JSON input or generated CSV exceeds processing limits."""
+
+
+class JsonCsvSourceIntegrityError(RuntimeError):
+    """Raised when the stored JSON bytes differ from registered source metadata."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -309,15 +315,29 @@ async def transform_json_file(
         source_asset_id = source_asset.id
         storage_backend = source_asset.storage_backend
         storage_key = source_asset.storage_key
+        source_size_bytes = source_asset.size_bytes
+        source_sha256 = source_asset.sha256
+        if source_sha256 is None:
+            raise JsonCsvSourceIntegrityError("JSON source checksum is missing.")
         options: dict[str, Any] = dict(transformation.transformation_options or {})
 
     storage = create_storage_backend_for(storage_backend, settings)
+    try:
+        stored_source = await storage.inspect(storage_key)
+    except StorageObjectNotFoundError as error:
+        raise JsonCsvSourceIntegrityError("JSON source object is missing.") from error
+    if stored_source.size_bytes != source_size_bytes or stored_source.sha256 != source_sha256:
+        raise JsonCsvSourceIntegrityError("Stored JSON bytes do not match source metadata.")
     with tempfile.TemporaryDirectory(prefix="forgestruct-json-csv-input-") as directory:
         source_path = Path(directory) / "source.json"
         await storage.copy_to(storage_key, source_path)
+        if source_path.stat().st_size != source_size_bytes:
+            raise JsonCsvSourceIntegrityError("Copied JSON size does not match source metadata.")
         if source_path.stat().st_size > settings.processing_csv_max_input_bytes:
             raise JsonCsvResourceLimitError("JSON input exceeds the configured size limit.")
         payload = await asyncio.to_thread(source_path.read_bytes)
+    if hashlib.sha256(payload).hexdigest() != source_sha256:
+        raise JsonCsvSourceIntegrityError("Copied JSON bytes do not match source metadata.")
 
     options.update(
         {
@@ -335,7 +355,10 @@ async def transform_json_file(
         target_format=TransformationFormat.CSV,
         payload=payload,
         options=options,
-        provenance={"source_file_asset_id": str(source_asset_id)},
+        provenance={
+            "source_file_asset_id": str(source_asset_id),
+            "source_sha256": source_sha256,
+        },
     )
     from backend.app.services.xlsx_csv_transformer import XLSX_CSV_TRANSFORMATION_REGISTRY
 

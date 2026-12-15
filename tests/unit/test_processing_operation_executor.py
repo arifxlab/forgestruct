@@ -71,9 +71,15 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureResult,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from backend.app.services.registered_transformation import RegisteredTransformationResult
+from backend.app.services.transformation_adapters import (
+    TransformationAdapterError,
+    TransformationAdapterResourceLimitError,
+)
 from backend.app.services.transformation_engine import (
     TransformationExecutionResult,
     TransformationFormat,
+    UnsupportedTransformationError,
 )
 from backend.app.services.txt_extraction import TxtUnsupportedEncodingError
 from backend.app.services.xlsx_csv_transformer import (
@@ -620,6 +626,21 @@ def test_json_csv_failure_classification_uses_safe_stable_codes(
     ("error", "disposition", "error_code"),
     [
         (
+            TransformationAdapterResourceLimitError("private resource details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "TRANSFORMATION_RESOURCE_LIMIT_EXCEEDED",
+        ),
+        (
+            TransformationAdapterError("private malformed details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "TRANSFORMATION_MALFORMED_INPUT",
+        ),
+        (
+            UnsupportedTransformationError("private unsupported details"),
+            ProcessingFailureDisposition.PERMANENT,
+            "TRANSFORMATION_UNSUPPORTED",
+        ),
+        (
             XlsxCsvTransformationResourceLimitError("private output details"),
             ProcessingFailureDisposition.PERMANENT,
             "XLSX_CSV_OUTPUT_LIMIT_EXCEEDED",
@@ -689,6 +710,47 @@ async def test_xlsx_csv_transformation_uses_shared_worker_and_completion(
     )
     complete_extraction.assert_not_awaited()
     assert session_factory.call_count == 2
+
+
+@pytest.mark.asyncio
+async def test_registered_transformation_uses_shared_worker_and_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    claim = build_xlsx_csv_claim()
+    output = TransformationExecutionResult(
+        transformation_id="csv-to-xlsx",
+        source_format=TransformationFormat.CSV,
+        target_format=TransformationFormat.XLSX,
+        content=b"xlsx-content",
+        output_extension=".xlsx",
+        output_media_type=(
+            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+        ),
+        size_bytes=12,
+        sha256="0" * 64,
+        provenance={"source_file_asset_id": str(claim.file_asset_id)},
+    )
+    transform_result = RegisteredTransformationResult(uuid4(), output)
+    transform = AsyncMock(return_value=transform_result)
+    complete_transformation = AsyncMock()
+    monkeypatch.setattr(executor_module, "execute_registered_transformation", transform)
+    monkeypatch.setattr(
+        executor_module,
+        "complete_xlsx_csv_transformation",
+        complete_transformation,
+    )
+    executor, _, sessions = build_transformation_executor("csv-to-xlsx")
+
+    result = await executor.process_claim(claim)
+
+    assert result.outcome == ProcessingExecutionOutcome.COMPLETED
+    transform.assert_awaited_once_with(sessions[0], claim, settings=executor._settings)
+    complete_transformation.assert_awaited_once_with(
+        sessions[1],
+        claim,
+        transform_result,
+        settings=executor._settings,
+    )
 
 
 @pytest.mark.asyncio

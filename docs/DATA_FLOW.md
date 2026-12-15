@@ -7,7 +7,7 @@
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX/CSV/TXT extraction workflows, XLSX worksheet-to-CSV transformation, and optional AI analysis.
+This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX/CSV/TXT extraction workflows, registered file transformations, and optional AI analysis.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -22,7 +22,7 @@ ForgeStruct separates:
 - Transformation request and derived artifact persistence.
 - Optional, evidence-bounded AI analysis through the durable processing worker.
 
-File registration, PDF/DOCX/XLSX/CSV/TXT extraction, XLSX worksheet-to-CSV transformation, and AI analysis are separate workflows. Registering a file does not automatically trigger extraction, transformation, or AI analysis.
+File registration, PDF/DOCX/XLSX/CSV/TXT extraction, transformations, and AI analysis are separate workflows. Registering a file does not automatically trigger extraction, transformation, or AI analysis.
 
 ## 2. Main Data Flows
 
@@ -139,7 +139,45 @@ The worker serializes only persisted cell values, ordered by row and column, ret
 
 The CSV is registered as a separate normal `FileAsset` in the same project. Its transformation record retains the source asset and worksheet provenance, while the source asset, source bytes, and persisted extraction rows remain unchanged.
 
-### 2.4 Worker lifecycle and recovery
+### 2.4 Registry-backed file transformations
+
+```text
+Project-scoped capability discovery
+       |
+       v
+POST /files/{file_asset_id}/transformations
+  transformation_identifier + options + Idempotency-Key
+       |
+       v
+Validate project permission, source format, and required XLSX extraction
+       |
+       v
+Persist transformation + existing ProcessingOperation + storage intent
+       |
+       v
+202 Accepted with PENDING operation status
+       |
+       v
+Existing processing worker claims, leases, and fences the operation
+       |
+       +---- CSV/JSON: copy to a private temporary directory and checksum-verify
+       +---- XLSX: load the completed, source-checksum-matched extraction rows
+       |
+       v
+Execute the registered bounded adapter and validate declared output metadata
+       |
+       v
+Publish through the existing storage-write-intent flow; persist derived asset
+       |
+       +----> GET /files/{file_asset_id}/transformations/{transformation_id}
+       +----> GET /files/{file_asset_id}/transformations/{transformation_id}/content
+```
+
+All eight pairs share the same transformation record, durable operation, lease/fencing, retry, failure, publication, and provenance lifecycle. The output is a distinct file asset in the source project; the source asset and original bytes remain unchanged. The API requires writer permission for submission and reader permission for status/download, and returns a safe 404 for a transformation not belonging to the requested file. XLSX → JSON requires completed XLSX extraction and uses its persisted cells; formula expressions are not evaluated or exported.
+
+The content endpoint serves only completed, available output assets whose project, media type, size, and SHA-256 match the transformation contract. It copies into a generated private temporary path, never a path from the request, and cleans it after response delivery. CSV/JSON inputs are validated by the selected adapter; HTML outputs are escaped text, not executable uploaded content.
+
+### 2.5 Worker lifecycle and recovery
 
 Both worker entrypoints register a process identity and lifecycle state in PostgreSQL. They report `ready` only after database registration succeeds, heartbeat at the configured interval, stop polling after `SIGINT`/`SIGTERM`, and record `stopping`/`stopped` as shutdown proceeds. A heartbeat older than the configured stale threshold is reported as stale; this diagnostic does not grant or revoke operation ownership.
 

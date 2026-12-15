@@ -12,6 +12,7 @@ import { TransformationStatusPage } from "@/features/csv-export/transformation-s
 import { CsvJsonTransformationStatusPage } from "@/features/csv-export/csv-json-transformation-status-page";
 import { JsonCsvTransformationStatusPage } from "@/features/csv-export/json-csv-transformation-status-page";
 import { JsonTransformationPage } from "@/features/files/json-transformation-page";
+import { FileTransformationDiscoveryPage } from "@/features/files/file-transformation-discovery-page";
 import { LoginPage } from "@/features/login/login-page";
 import { ProcessingStatusPage } from "@/features/processing/processing-status-page";
 import { WorkspaceProjectsPage } from "@/features/projects/workspace-projects-page";
@@ -33,6 +34,10 @@ export function AppRoutes() {
         <Route path="/operations" element={<OperationsDashboardPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/transformation-capabilities"
+          element={<FileTransformationDiscoveryPage />}
+        />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/json-transformations"
           element={<JsonTransformationPage />}

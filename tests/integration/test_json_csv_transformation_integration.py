@@ -146,7 +146,11 @@ async def test_json_csv_transformation_database_execution_and_failure(
                 headers=owner_headers,
             )
             assert capabilities.status_code == 200
-            assert [item["identifier"] for item in capabilities.json()["items"]] == ["json-to-csv"]
+            assert [item["identifier"] for item in capabilities.json()["items"]] == [
+                "json-to-csv",
+                "json-to-xlsx",
+                "json-to-html",
+            ]
 
             admitted = await client.post(
                 f"/files/{source_asset_id}/json-csv-transformations",

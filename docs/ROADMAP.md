@@ -58,7 +58,7 @@ ForgeStruct is organized into twelve product milestones.
 | M3 | File Intelligence and Format Detection | Implemented; closeout pending |
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
 | M5 | Document Processing and Extraction | Completed in Sprint 21 |
-| M6 | Transformation Engine | Completed in Sprint 19 |
+| M6 | Transformation Engine | Completed — verified M6 closeout 2026-12-15 |
 | M7 | Asynchronous Processing Infrastructure | Completed |
 | M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
 | M9 | Search and Retrieval | Planned |
@@ -298,25 +298,34 @@ Supported extraction results preserve their suitable format-specific structure r
 
 ## 11. M6 — Transformation Engine
 
-**Status: Completed in Sprint 19**
+**Status: Completed — M6 acceptance verified on 2026-12-15**
 
 ### Objectives
 
 Introduce controlled and verifiable file transformations.
 
-### Delivered in Sprint 19
+### Sprint 19 foundation
 
 - Shared deterministic transformation contract with declared source/target formats, registry-backed capability discovery and planning, input/output validation, and common output metadata and provenance.
-- Three registry-backed transformations: XLSX → CSV, CSV → JSON, and JSON → CSV.
+- Initial registry-backed transformations: XLSX → CSV, CSV → JSON, and JSON → CSV.
 - Project-scoped, authenticated capability discovery and transformation execution/status/output APIs.
 - React workflows for capability discovery, configuration where applicable, operation monitoring, output preview, and download.
 - Durable worker execution using existing operation leases, fencing, retries, authorization, storage abstractions, and output publication; source assets remain unchanged.
-- Focused unit, API, worker, integration, and frontend coverage, including isolated PostgreSQL and browser verification.
+- Focused initial unit, API, worker, integration, and frontend coverage.
 
-### Remaining considerations
+### M6 acceptance completed
 
-- Additional format pairs and transformation chaining remain future work; the registry is extensible but does not imply support for unimplemented transformations.
-- The XLSX → CSV status page does not provide an inline preview; users can download and inspect the generated CSV.
+- Final supported matrix: XLSX → CSV, CSV → JSON, JSON → CSV, CSV → XLSX, JSON → XLSX, XLSX → JSON, JSON → HTML, and CSV → HTML.
+- All pairs use the registry and one durable PostgreSQL transformation record, processing operation, lease/fencing, retry/failure, output publication, and provenance lifecycle; no parallel queue or schema migration was added.
+- Generic project-authorized APIs and React discovery/submission/status/download now cover each capability; malformed requests, unavailable sources, unsafe HTML, formula values, size limits, source/output hashes, and output media types are validated.
+- XLSX → JSON requires completed source-hash-matched extraction and emits sparse coordinates with cached formula values only. Spreadsheet output writes text cells and enforces XLSX row/column/cell limits.
+- Closeout verification: complete backend and frontend test suites, Ruff, mypy, TypeScript production build, generated OpenAPI contract parity, fresh PostgreSQL migration/Alembic parity, and Microsoft Edge workflow; see [`M6_TRANSFORMATION_ENGINE_CLOSEOUT.md`](M6_TRANSFORMATION_ENGINE_CLOSEOUT.md).
+
+### Deferred beyond M6
+
+- Transformation chaining, HTML as a source format, other spreadsheet formats, and PDF/DOCX conversions remain outside the declared M6 contract.
+- Inline transformation previews are not promised; generated outputs are downloaded as authorized file assets.
+- Application-level limits do not provide hard OS CPU/RSS sandboxing; deployment-level isolation remains an operational concern.
 
 Transformations should be composable without creating unnecessary dependencies between format adapters.
 

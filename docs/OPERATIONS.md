@@ -251,6 +251,16 @@ The process-wide XLSX thread pool has two slots and rejects excess admission imm
 
 `openpyxl` is opened with `read_only=True` and closed in a `finally` path. Read-only mode still loads shared strings and workbook-level metadata into memory; the parser also validates and decodes shared strings within configured byte limits. The worksheet pass is streamed, but the normalized result and database output consume memory. The timeout cannot forcibly stop a Python thread, and configured bytes/cell/output bounds do not guarantee hard CPU/RSS limits or an OS sandbox. Apply container/OS restrictions if hard isolation is required. The original workbook is never modified.
 
+## Transformation engine safety and limits
+
+Every discovered transformation is admitted through the source file's project and the existing `XLSX_CSV_TRANSFORMATION` processing operation. PostgreSQL owns request state, retry scheduling, lease generations, and output publication metadata; Redis and workers are not authoritative. The worker validates the source format and availability, verifies the immutable source checksum before CSV/JSON conversion, and requires completed checksum-matched XLSX extraction for XLSX → JSON. Existing fenced completion and storage write intents prevent stale workers from publishing competing results.
+
+CSV/JSON transformation inputs use the configured `PROCESSING_CSV_MAX_INPUT_BYTES`, `PROCESSING_CSV_MAX_ROWS`, `PROCESSING_CSV_MAX_COLUMNS`, `PROCESSING_CSV_MAX_CELLS`, and `PROCESSING_CSV_MAX_CELL_BYTES` limits. CSV, JSON, and HTML output uses `PROCESSING_CSV_MAX_OUTPUT_BYTES`; XLSX output uses `PROCESSING_XLSX_MAX_OUTPUT_BYTES`. JSON nesting is capped at 64 levels. XLSX generation additionally respects spreadsheet row/column maxima. These application bounds do not provide a hard process RSS/CPU quota; very large but permitted inputs still consume parser and output memory, and deployment-level container limits remain advisable.
+
+The registry-backed endpoints are `GET /projects/{project_id}/transformation-capabilities`, `POST /files/{file_asset_id}/transformations`, `GET /files/{file_asset_id}/transformations/{transformation_id}`, and the matching `/content` route. Submission requires an idempotency key and project writer access; status/download require file reader access. A user-visible retry creates a new idempotent transformation request rather than mutating an existing terminal operation. Downloads verify the published asset's configured maximum size and SHA-256 in a private temporary directory; generated filenames and extensions come from the trusted capability and persisted output metadata.
+
+CSV-to-XLSX explicitly writes all cell values as strings, and JSON-to-XLSX also retains JSON-to-CSV formula-prefix protections; neither evaluates formulas. XLSX-to-JSON returns sparse row/column coordinates and cached values only. JSON/CSV-to-HTML escapes untrusted content, emits no scripts or source-generated links, and uses a restrictive CSP. There is no HTML-to-file conversion, format chaining, PDF/DOCX conversion, or inline output preview in M6.
+
 ## Known limitations
 
 - No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.

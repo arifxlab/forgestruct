@@ -113,6 +113,78 @@ describe("transformation capability discovery", () => {
     expect(screen.getByRole("button", { name: "Convert JSON to CSV" })).toBeVisible();
   });
 
+  it("shows safe CSV HTML options including its header setting", async () => {
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse({
+      items: [{
+        identifier: "csv-to-html",
+        source_format: "csv",
+        target_format: "html",
+        output_extension: ".html",
+        output_media_type: "text/html",
+      }],
+      source_formats: ["csv"],
+      target_formats: ["html"],
+    })));
+    renderDiscovery("csv");
+
+    expect(await screen.findByText("CSV → HTML")).toBeVisible();
+    expect(screen.getByLabelText("Encoding")).toBeVisible();
+    expect(screen.getByLabelText("Delimiter")).toHaveValue(",");
+    expect(screen.getByRole("checkbox", { name: "First CSV row contains headers" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Transform to HTML" })).toBeVisible();
+  });
+
+  it("submits a newly registered transformation with an idempotency key", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
+      if (String(input).includes("transformation-capabilities")) {
+        return Promise.resolve(jsonResponse({
+          items: [{
+            identifier: "csv-to-xlsx",
+            source_format: "csv",
+            target_format: "xlsx",
+            output_extension: ".xlsx",
+            output_media_type: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          }],
+          source_formats: ["csv"],
+          target_formats: ["xlsx"],
+        }));
+      }
+      return Promise.resolve(jsonResponse({
+        id: "transformation-1",
+        source_file_asset_id: "file-1",
+        transformation_identifier: "csv-to-xlsx",
+        transformation_options: {},
+        worksheet_id: null,
+        worksheet_name: null,
+        processing_operation_id: "operation-1",
+        processing_operation_status: "queued",
+        processing_operation_attempt_count: 0,
+        processing_operation_last_error_code: null,
+        output_file_asset_id: null,
+        output_file_asset: null,
+        created_at: "2026-01-01T00:00:00Z",
+        updated_at: "2026-01-01T00:00:00Z",
+      }, 202));
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("crypto", { randomUUID: () => "stable-request-key" });
+    renderDiscovery("csv");
+
+    fireEvent.click(await screen.findByRole("button", { name: "Transform to XLSX" }));
+
+    expect(await screen.findByText("CSV → XLSX")).toBeVisible();
+    const request = fetchMock.mock.calls.find(([input]) =>
+      String(input) === "/api/files/file-1/transformations",
+    );
+    expect(request).toBeDefined();
+    expect(new Headers(request?.[1]?.headers).get("Idempotency-Key")).toBe("stable-request-key");
+    expect(JSON.parse(String(request?.[1]?.body))).toEqual({
+      transformation_identifier: "csv-to-xlsx",
+      worksheet_id: null,
+      options: { encoding: "utf-8-sig", delimiter: "," },
+    });
+  });
+
   it("shows an error and retries capability discovery", async () => {
     const fetchMock = vi.fn()
       .mockResolvedValueOnce(jsonResponse({ error: "failure" }, 503))

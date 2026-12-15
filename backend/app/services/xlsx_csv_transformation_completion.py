@@ -26,13 +26,17 @@ from backend.app.services.json_csv_transformer import (
     JsonCsvTransformationResult,
 )
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.registered_transformation import RegisteredTransformationResult
 from backend.app.services.storage_write_intents import (
     attach_transformation_output_intent,
     begin_transformation_storage_write,
     mark_transformation_storage_published,
 )
 from backend.app.services.transformation_engine import TransformationExecutionResult
-from backend.app.services.xlsx_csv_transformer import XlsxCsvTransformationResult
+from backend.app.services.xlsx_csv_transformer import (
+    XLSX_CSV_TRANSFORMATION_REGISTRY,
+    XlsxCsvTransformationResult,
+)
 from backend.app.storage.factory import create_storage_backend_for
 from backend.app.storage.types import StoredObjectMetadata
 
@@ -103,13 +107,43 @@ def _transformation_output_filename(
 
 def _validate_transformation_output(
     result: (
-        XlsxCsvTransformationResult | CsvJsonTransformationResult | JsonCsvTransformationResult
+        XlsxCsvTransformationResult
+        | CsvJsonTransformationResult
+        | JsonCsvTransformationResult
+        | RegisteredTransformationResult
     ),
 ) -> tuple[str, str]:
-    if isinstance(result, CsvJsonTransformationResult):
+    if isinstance(result, RegisteredTransformationResult):
+        registered_output = result.transformation_output
+        content = registered_output.content
+        capability = next(
+            (
+                item
+                for item in XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities()
+                if item.identifier == registered_output.transformation_id
+            ),
+            None,
+        )
+        if capability is None:
+            raise XlsxCsvTransformationCompletionIntegrityError(
+                "Transformation output does not match a registered capability."
+            )
+        expected = (
+            capability.identifier,
+            capability.source_format.value,
+            capability.target_format.value,
+            capability.output_extension,
+            capability.output_media_type,
+        )
+    elif isinstance(result, CsvJsonTransformationResult):
         content = result.json_bytes
+        expected = (CSV_TO_JSON_TRANSFORMATION_ID, "csv", "json", ".json", "application/json")
     else:
         content = result.csv_bytes
+        if isinstance(result, XlsxCsvTransformationResult):
+            expected = ("xlsx-to-csv", "xlsx", "csv", ".csv", "text/csv")
+        else:
+            expected = (JSON_TO_CSV_TRANSFORMATION_ID, "json", "csv", ".csv", "text/csv")
     if not isinstance(content, bytes):
         raise XlsxCsvTransformationCompletionIntegrityError(
             "Transformation output must contain serialized bytes."
@@ -119,12 +153,6 @@ def _validate_transformation_output(
         raise XlsxCsvTransformationCompletionIntegrityError(
             "Transformation output is missing registry metadata."
         )
-    if isinstance(result, XlsxCsvTransformationResult):
-        expected = ("xlsx-to-csv", "xlsx", "csv", ".csv", "text/csv")
-    elif isinstance(result, CsvJsonTransformationResult):
-        expected = (CSV_TO_JSON_TRANSFORMATION_ID, "csv", "json", ".json", "application/json")
-    else:
-        expected = (JSON_TO_CSV_TRANSFORMATION_ID, "json", "csv", ".csv", "text/csv")
     transformation_id, source_format, target_format, output_extension, output_media_type = expected
     if transformation_output is not None and (
         transformation_output.transformation_id != transformation_id
@@ -147,6 +175,7 @@ def _validate_output_provenance(
     *,
     source_file_asset_id: UUID,
     source_worksheet_id: UUID | None,
+    source_sha256: str | None = None,
 ) -> None:
     if transformation_output is not None and (
         transformation_output.provenance.get("source_file_asset_id")
@@ -160,6 +189,10 @@ def _validate_output_provenance(
             source_worksheet_id is None
             and "source_worksheet_id" in transformation_output.provenance
         )
+        or (
+            source_sha256 is not None
+            and transformation_output.provenance.get("source_sha256") != source_sha256
+        )
     ):
         raise XlsxCsvTransformationCompletionIntegrityError(
             "Transformation provenance does not match its source asset."
@@ -170,7 +203,10 @@ async def complete_xlsx_csv_transformation(
     session: AsyncSession,
     claim: ProcessingClaim,
     result: (
-        XlsxCsvTransformationResult | CsvJsonTransformationResult | JsonCsvTransformationResult
+        XlsxCsvTransformationResult
+        | CsvJsonTransformationResult
+        | JsonCsvTransformationResult
+        | RegisteredTransformationResult
     ),
     *,
     settings: Settings,
@@ -183,14 +219,21 @@ async def complete_xlsx_csv_transformation(
         )
     if not isinstance(
         result,
-        (XlsxCsvTransformationResult, CsvJsonTransformationResult, JsonCsvTransformationResult),
+        (
+            XlsxCsvTransformationResult,
+            CsvJsonTransformationResult,
+            JsonCsvTransformationResult,
+            RegisteredTransformationResult,
+        ),
     ):
         raise XlsxCsvTransformationCompletionIntegrityError(
             "Transformation output must contain serialized bytes."
         )
     transformation_output = result.transformation_output
     output_extension, output_media_type = _validate_transformation_output(result)
-    if isinstance(result, CsvJsonTransformationResult):
+    if isinstance(result, RegisteredTransformationResult):
+        content = result.transformation_output.content
+    elif isinstance(result, CsvJsonTransformationResult):
         content = result.json_bytes
     else:
         content = result.csv_bytes
@@ -226,6 +269,9 @@ async def complete_xlsx_csv_transformation(
                     "The selected worksheet no longer belongs to the source file."
                 )
         expected_identifier = (
+            result.transformation_output.transformation_id
+            if isinstance(result, RegisteredTransformationResult)
+            else
             "xlsx-to-csv"
             if isinstance(result, XlsxCsvTransformationResult)
             else CSV_TO_JSON_TRANSFORMATION_ID
@@ -240,6 +286,7 @@ async def complete_xlsx_csv_transformation(
             transformation_output,
             source_file_asset_id=source_asset.id,
             source_worksheet_id=worksheet.id if worksheet is not None else None,
+            source_sha256=source_asset.sha256,
         )
         if source_asset.status != FileAssetStatus.AVAILABLE:
             raise XlsxCsvTransformationCompletionAssetNotAvailableError(
@@ -255,6 +302,7 @@ async def complete_xlsx_csv_transformation(
             )
         source_project_id = source_asset.project_id
         source_filename = source_asset.original_filename
+        source_sha256 = source_asset.sha256
         storage_backend_name = source_asset.storage_backend
         worksheet_name = worksheet.name if worksheet is not None else None
         storage_key = str(transformation.id)
@@ -405,6 +453,10 @@ async def complete_xlsx_csv_transformation(
                 raise XlsxCsvTransformationCompletionIntegrityError(
                     "The source project changed during transformation completion."
                 )
+            if locked_source_asset.sha256 != source_sha256:
+                raise XlsxCsvTransformationCompletionIntegrityError(
+                    "The immutable source checksum changed during transformation completion."
+                )
 
             if locked_transformation.worksheet_id is not None:
                 locked_worksheet = await session.scalar(
@@ -422,10 +474,10 @@ async def complete_xlsx_csv_transformation(
                     raise XlsxCsvTransformationCompletionIntegrityError(
                         "The selected worksheet no longer belongs to the source extraction."
                     )
-            elif locked_transformation.transformation_identifier not in {
-                CSV_TO_JSON_TRANSFORMATION_ID,
-                JSON_TO_CSV_TRANSFORMATION_ID,
-            }:
+            elif not any(
+                capability.identifier == locked_transformation.transformation_identifier
+                for capability in XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities()
+            ):
                 raise XlsxCsvTransformationCompletionIntegrityError(
                     "A transformation without a worksheet must be a registered file conversion."
                 )

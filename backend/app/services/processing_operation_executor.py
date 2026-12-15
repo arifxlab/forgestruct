@@ -37,6 +37,7 @@ from backend.app.services.csv_json_transformer import (
     CSV_TO_JSON_TRANSFORMATION_ID,
     CsvJsonMalformedInputError,
     CsvJsonResourceLimitError,
+    CsvJsonSourceIntegrityError,
     CsvJsonTransformationResult,
     transform_csv_file,
 )
@@ -57,6 +58,7 @@ from backend.app.services.json_csv_transformer import (
     JSON_TO_CSV_TRANSFORMATION_ID,
     JsonCsvMalformedInputError,
     JsonCsvResourceLimitError,
+    JsonCsvSourceIntegrityError,
     JsonCsvTransformationResult,
     transform_json_file,
 )
@@ -104,6 +106,22 @@ from backend.app.services.project_inventory_completion import (
     ProjectInventoryCompletionAlreadyExistsError,
     complete_project_inventory,
 )
+from backend.app.services.registered_transformation import (
+    RegisteredTransformationIntegrityError,
+    RegisteredTransformationResult,
+    RegisteredTransformationSourceUnavailableError,
+    execute_registered_transformation,
+)
+from backend.app.services.transformation_adapters import (
+    CSV_TO_HTML_TRANSFORMATION_ID,
+    CSV_TO_XLSX_TRANSFORMATION_ID,
+    JSON_TO_HTML_TRANSFORMATION_ID,
+    JSON_TO_XLSX_TRANSFORMATION_ID,
+    XLSX_TO_JSON_TRANSFORMATION_ID,
+    TransformationAdapterError,
+    TransformationAdapterResourceLimitError,
+)
+from backend.app.services.transformation_engine import UnsupportedTransformationError
 from backend.app.services.txt_asset_extraction import extract_file_asset_txt
 from backend.app.services.txt_extraction import (
     TxtExtractionResult,
@@ -121,6 +139,7 @@ from backend.app.services.xlsx_csv_transformation_completion import (
     complete_xlsx_csv_transformation,
 )
 from backend.app.services.xlsx_csv_transformer import (
+    XLSX_TO_CSV_TRANSFORMATION_ID,
     XlsxCsvTransformationIntegrityError,
     XlsxCsvTransformationResourceLimitError,
     XlsxCsvTransformationResult,
@@ -354,6 +373,33 @@ def _classify_failure(
         )
 
     if operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION:
+        if isinstance(
+            error,
+            (CsvJsonSourceIntegrityError, JsonCsvSourceIntegrityError),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "TRANSFORMATION_SOURCE_INTEGRITY_ERROR",
+                "Transformation could not verify the immutable source file.",
+            )
+        if isinstance(error, UnsupportedTransformationError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "TRANSFORMATION_UNSUPPORTED",
+                "The requested transformation is no longer supported.",
+            )
+        if isinstance(error, TransformationAdapterResourceLimitError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "TRANSFORMATION_RESOURCE_LIMIT_EXCEEDED",
+                "The transformation input or output exceeds a configured resource limit.",
+            )
+        if isinstance(error, TransformationAdapterError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "TRANSFORMATION_MALFORMED_INPUT",
+                "The source file is malformed or incompatible with the selected transformation.",
+            )
         if isinstance(error, JsonCsvResourceLimitError):
             return (
                 ProcessingFailureDisposition.PERMANENT,
@@ -390,6 +436,8 @@ def _classify_failure(
                 XlsxCsvTransformationIntegrityError,
                 XlsxCsvTransformationCompletionIntegrityError,
                 XlsxCsvTransformationCompletionAssetNotAvailableError,
+                RegisteredTransformationIntegrityError,
+                RegisteredTransformationSourceUnavailableError,
                 IntegrityError,
             ),
         ):
@@ -642,6 +690,7 @@ class ProcessingOperationExecutor:
                             XlsxCsvTransformationResult,
                             CsvJsonTransformationResult,
                             JsonCsvTransformationResult,
+                            RegisteredTransformationResult,
                         ),
                     ):
                         await complete_xlsx_csv_transformation(
@@ -735,6 +784,7 @@ class ProcessingOperationExecutor:
         | TxtExtractionResult
         | ProjectInventoryResult
         | AIAnalysisExecutionResult
+        | RegisteredTransformationResult
     ):
         if claim.operation_type == ProcessingOperationType.AI_ANALYSIS.value:
             return await execute_ai_analysis(
@@ -800,10 +850,28 @@ class ProcessingOperationExecutor:
                         claim,
                         settings=self._settings,
                     )
-                return await transform_persisted_xlsx_worksheet(
+                if transformation_identifier in {
+                    CSV_TO_XLSX_TRANSFORMATION_ID,
+                    JSON_TO_XLSX_TRANSFORMATION_ID,
+                    XLSX_TO_JSON_TRANSFORMATION_ID,
+                    JSON_TO_HTML_TRANSFORMATION_ID,
+                    CSV_TO_HTML_TRANSFORMATION_ID,
+                }:
+                    return await execute_registered_transformation(
+                        session,
+                        claim,
+                        settings=self._settings,
+                    )
+                if transformation_identifier in {None, XLSX_TO_CSV_TRANSFORMATION_ID}:
+                    return await transform_persisted_xlsx_worksheet(
+                        session,
+                        claim,
+                        max_output_bytes=self._settings.processing_xlsx_max_output_bytes,
+                    )
+                return await execute_registered_transformation(
                     session,
                     claim,
-                    max_output_bytes=self._settings.processing_xlsx_max_output_bytes,
+                    settings=self._settings,
                 )
             raise ValueError("The processing executor does not support this operation type.")
 

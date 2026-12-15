@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV; and optional, durable AI analysis. Registration and processing use separate worker processes and operation lifecycles.
+The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; a registry-backed transformation engine for XLSX → CSV, CSV → JSON, JSON → CSV, CSV → XLSX, JSON → XLSX, XLSX → JSON, JSON → HTML, and CSV → HTML; and optional, durable AI analysis. Registration and processing use separate worker processes and operation lifecycles.
 
 ## 2. Architectural Principles
 
@@ -681,6 +681,7 @@ The current architecture includes several reliability and security-oriented boun
 - File asset availability checks before extraction
 - Immutable transformation source assets and validation of generated outputs before publication
 - Bounded CSV/JSON transformation parsing and serialization
+- Source checksum verification, formula-safe XLSX output, escaped HTML rendering, and bounded transformed-output downloads
 - Temporary processing copies
 - Bounded DOCX parser admission and package/output limits
 - Bounded XLSX parser admission, OOXML package validation, and cell/output limits
@@ -753,15 +754,15 @@ HTTP request IDs and trusted tenant/resource IDs flow through context variables 
 
 Readiness performs bounded PostgreSQL, Redis, and local-storage checks; liveness is process-only. PDF parsing is isolated to a spawned child process with input-byte, page-count, extracted-text-byte, and wall-time limits. Wall-time expiry triggers bounded termination attempts; a child that survives is retained by the process-wide PDF reaper with its process handle and result directory until confirmed exit. Parser execution admission and shutdown draining are process-wide and bounded, while caller cancellation does not release worker/input ownership. No hard memory/CPU quota or OS sandbox is implemented.
 
-## 19. Sprint 19 Transformation Engine
+## 19. M6 Transformation Engine
 
-`backend/app/services/transformation_engine.py` defines the shared deterministic transformation contract: explicit source and target formats, a transformation identifier, validated planning, registry-backed capability discovery, execution, output metadata, SHA-256, and provenance. Format-specific handlers are registered once; capability responses are derived from that registry rather than duplicated in API or frontend definitions.
+`backend/app/services/transformation_engine.py` defines the shared deterministic transformation contract: explicit source and target formats, a transformation identifier, validated planning, registry-backed capability discovery, execution, output metadata, SHA-256, and provenance. Format-specific handlers are registered once; capability responses and generic UI actions are derived from that registry rather than maintaining a second capability matrix.
 
-The supported transformations are XLSX → CSV, CSV → JSON, and JSON → CSV. The existing XLSX worksheet-selection and CSV serialization behavior remains the XLSX handler. CSV and JSON handlers validate encodings and options, enforce bounded parsing/output, and produce deterministic output; CSV-producing transformations retain formula-injection protections.
+The supported transformations are XLSX → CSV, CSV → JSON, JSON → CSV, CSV → XLSX, JSON → XLSX, XLSX → JSON, JSON → HTML, and CSV → HTML. XLSX → CSV retains worksheet selection and serializes only persisted values. XLSX → JSON retains sparse coordinates and cached formula values without emitting formula expressions. CSV/JSON-to-XLSX writes untrusted values as spreadsheet text; JSON-to-CSV retains its formula-injection protections, and HTML adapters escape all source values and emit a restrictive content-security policy.
 
-Project-authorized API requests admit work into the existing PostgreSQL processing-operation lifecycle. The processing worker dispatches by the persisted transformation identifier and reuses leases, fencing, retries, and failure diagnostics. Completion validates the result, writes output through the configured storage abstraction and publication-intent flow, and records the output asset, transformation metadata, and provenance without modifying the source asset. Capability discovery, status, and output retrieval remain project-scoped and authorization-protected.
+Project-authorized API requests admit work into the existing PostgreSQL processing-operation lifecycle. The processing worker dispatches by the persisted transformation identifier and reuses leases, fencing, retries, and failure diagnostics. Completion validates the registered result format, writes output through the configured storage abstraction and publication-intent flow, and records the output asset, transformation metadata, and provenance without modifying the source asset. Source bytes are checksum-verified before execution; downloads are authorized, size-bounded, and checksum-verified before delivery. Capability discovery, submission, status, and output retrieval remain project-scoped and authorization-protected.
 
-The frontend discovers transformations from the capability API and provides conversion actions, configuration where relevant, status monitoring, preview where supported, and download. The XLSX → CSV status page currently has no inline preview; its output remains available for download. Additional transformation pairs and chaining are not yet implemented.
+The frontend discovers transformations from the capability API and provides conversion actions, configuration where relevant, shared pending/queued/running/completed/failed status monitoring, output metadata, retry-by-resubmission, and download. No inline preview is promised by the M6 API. Chaining, PDF/DOCX conversions, and conversions from HTML are intentionally outside the M6 contract.
 
 ## 20. AI Intelligence Boundary
 

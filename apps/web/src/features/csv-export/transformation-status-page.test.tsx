@@ -35,6 +35,8 @@ function transformationResponse(
   return {
     id: "transformation-1",
     source_file_asset_id: "asset-1",
+    transformation_identifier: "xlsx-to-csv",
+    transformation_options: {},
     worksheet_id: "worksheet-1",
     worksheet_name: "Summary",
     processing_operation_id: "operation-1",
@@ -70,8 +72,8 @@ describe("CSV transformation status", () => {
     ));
     renderTransformationStatus();
 
-    expect(await screen.findByText("The CSV output is not available for download yet.")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Download CSV" })).toBeDisabled();
+    expect(await screen.findByText("The transformed output is not available for download yet.")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Download transformed file" })).toBeDisabled();
   });
 
   it("shows terminal transformation failure codes", async () => {
@@ -81,17 +83,17 @@ describe("CSV transformation status", () => {
     renderTransformationStatus();
 
     expect(await screen.findByText("Failure code: csv_write_failed")).toBeVisible();
-    expect(screen.getByRole("button", { name: "Download CSV" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Download transformed file" })).toBeDisabled();
   });
 
   it("downloads a completed CSV with bearer auth and its attachment filename", async () => {
     const fetchMock = vi.fn((input: RequestInfo | URL, _init?: RequestInit) => {
-      if (String(input) === "/api/files/asset-1/xlsx-csv-transformations/transformation-1") {
+      if (String(input) === "/api/files/asset-1/transformations/transformation-1") {
         return Promise.resolve(new Response(JSON.stringify(transformationResponse("completed", "available")), {
           status: 200,
         }));
       }
-      if (String(input) === "/api/files/asset-1/xlsx-csv-transformations/transformation-1/content") {
+      if (String(input) === "/api/files/asset-1/transformations/transformation-1/content") {
         return Promise.resolve(new Response("name,value\nalpha,1\n", {
           status: 200,
           headers: {
@@ -113,10 +115,10 @@ describe("CSV transformation status", () => {
     });
     renderTransformationStatus();
 
-    fireEvent.click(await screen.findByRole("button", { name: "Download CSV" }));
+    fireEvent.click(await screen.findByRole("button", { name: "Download transformed file" }));
 
     expect(await screen.findByText("Output: summary.csv · 20 bytes")).toBeVisible();
-    expect(await screen.findByRole("button", { name: "Download CSV" })).toBeEnabled();
+    expect(await screen.findByRole("button", { name: "Download transformed file" })).toBeEnabled();
     await screen.findByRole("heading", { name: "CSV transformation" });
     expect(fetchMock).toHaveBeenCalledTimes(2);
     const contentRequest = fetchMock.mock.calls.find(([input]) => String(input).endsWith("/content"));
@@ -126,5 +128,51 @@ describe("CSV transformation status", () => {
     expect(createObjectURL).toHaveBeenCalledOnce();
     expect(clickedAnchors[0]?.download).toBe("summary.csv");
     expect(clickedAnchors[0]?.href).toBe("blob:csv-download");
+  });
+
+  it("retries a failed transformation with its original options", async () => {
+    const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit) => {
+      const path = String(input);
+      if (path === "/api/files/asset-1/transformations/transformation-1") {
+        return Promise.resolve(new Response(JSON.stringify(transformationResponse(
+          "failed",
+          null,
+          "TRANSFORMATION_MALFORMED_INPUT",
+        )), { status: 200 }));
+      }
+      if (path === "/api/files/asset-1/transformations") {
+        expect(init?.method).toBe("POST");
+        expect(JSON.parse(String(init?.body))).toEqual({
+          transformation_identifier: "xlsx-to-csv",
+          worksheet_id: "worksheet-1",
+          options: {},
+        });
+        return Promise.resolve(new Response(JSON.stringify({
+          ...transformationResponse("queued", null),
+          id: "transformation-2",
+          worksheet_id: null,
+          worksheet_name: null,
+        }), { status: 202 }));
+      }
+      if (path === "/api/files/asset-1/transformations/transformation-2") {
+        return Promise.resolve(new Response(JSON.stringify({
+          ...transformationResponse("queued", null),
+          id: "transformation-2",
+          worksheet_id: null,
+          worksheet_name: null,
+        }), { status: 200 }));
+      }
+      throw new Error(`Unexpected request: ${path}`);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    vi.stubGlobal("crypto", { randomUUID: () => "retry-key" });
+    renderTransformationStatus();
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry transformation" }));
+
+    expect(await screen.findByText("Status: queued")).toBeVisible();
+    expect(fetchMock.mock.calls.some(([, init]) =>
+      new Headers(init?.headers).get("Idempotency-Key") === "retry-key",
+    )).toBe(true);
   });
 });

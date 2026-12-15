@@ -13,6 +13,7 @@ class TransformationFormat(StrEnum):
     XLSX = "xlsx"
     CSV = "csv"
     JSON = "json"
+    HTML = "html"
 
 
 class TransformationEngineError(ValueError):

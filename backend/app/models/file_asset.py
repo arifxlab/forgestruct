@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import (
     BigInteger,
     CheckConstraint,
+    DateTime,
     ForeignKey,
     ForeignKeyConstraint,
     Index,
@@ -111,7 +112,10 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         index=True,
     )
 
-    deleted_at: Mapped[datetime | None] = mapped_column(nullable=True)
+    deleted_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
 
     original_filename: Mapped[str | None] = mapped_column(
         String(255),

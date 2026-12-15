@@ -142,7 +142,11 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
         [source_asset, foreign_asset, unavailable_asset, incomplete_asset, other_asset]
     )
     await db_session.flush()
-    source_extraction = XlsxExtraction(file_asset=source_asset, date_system="1900")
+    source_extraction = XlsxExtraction(
+        file_asset=source_asset,
+        date_system="1900",
+        source_sha256=content_hash,
+    )
     source_worksheet = XlsxExtractionWorksheet(
         extraction=source_extraction,
         ordinal=0,

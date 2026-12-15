@@ -38,9 +38,9 @@ The following capabilities are implemented in the current codebase.
 
 ### Transformations
 
-- Registry-backed, deterministic XLSX → CSV, CSV → JSON, and JSON → CSV transformations.
-- Project-scoped capability discovery and authorized execution through durable processing operations.
-- Configurable, bounded CSV/JSON parsing and serialization, with output validation, provenance, preview where supported, and download.
+- Registry-backed deterministic transformations: XLSX → CSV, CSV → JSON, JSON → CSV, CSV → XLSX, JSON → XLSX, XLSX → JSON, JSON → HTML, and CSV → HTML.
+- Project-scoped capability discovery and authorized, idempotent execution through the shared PostgreSQL processing-operation lifecycle.
+- Bounded parsing, source checksum verification, output-format validation, provenance, and safe output downloads.
 - Original uploaded assets remain unchanged; generated outputs are published through the storage abstraction.
 
 ### PDF Intelligence
@@ -138,6 +138,10 @@ The endpoint also supports:
 - Durable staging before registration admission.
 
 Registration admission creates a durable operation. A separate registration worker processes eligible operations and publishes files to permanent storage.
+
+## Transformation API
+
+Discover transformations available for a project's file format with `GET /projects/{project_id}/transformation-capabilities?source_format={format}`. Submit any discovered capability through `POST /files/{file_asset_id}/transformations` with an `Idempotency-Key` and a JSON body containing `transformation_identifier`, optional `options`, and the `worksheet_id` required only by XLSX → CSV. The API returns `202 Accepted`; use `GET /files/{file_asset_id}/transformations/{transformation_id}` to follow the shared operation status and output metadata, then download a completed result from `/content`. See [`docs/TRANSFORMATIONS.md`](docs/TRANSFORMATIONS.md) for pair semantics, limits, and examples.
 
 ### Retrieve registration status
 

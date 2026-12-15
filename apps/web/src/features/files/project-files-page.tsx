@@ -67,6 +67,13 @@ function supportsProjectInventory(file: FileAsset): boolean {
     || PROJECT_INVENTORY_EXTENSIONS.has(file.original_extension?.toLowerCase() ?? "");
 }
 
+function getTransformationSourceFormat(
+  extension: string | null,
+): "csv" | "json" | "xlsx" | null {
+  const format = extension?.toLowerCase().replace(/^\./, "");
+  return format === "csv" || format === "json" || format === "xlsx" ? format : null;
+}
+
 export function ProjectFilesPage() {
   const { workspaceId = "", projectId = "" } = useParams();
   const navigate = useNavigate();
@@ -407,12 +414,13 @@ export function ProjectFilesPage() {
                               : "Build inventory"}
                           </Button>
                         )}
-                        {file.original_extension?.toLowerCase() === ".json" && file.status === "available" && (
+                        {getTransformationSourceFormat(file.original_extension) && file.status === "available" && (
                           <Link
+                            aria-label={`Transform ${file.original_filename}`}
                             className="font-medium text-slate-700 underline-offset-4 hover:underline"
-                            to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/json-transformations`}
+                            to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/transformation-capabilities?source_format=${getTransformationSourceFormat(file.original_extension)}`}
                           >
-                            Transform JSON
+                            Transform
                           </Link>
                         )}
                         {canWrite && (

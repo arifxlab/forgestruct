@@ -65,7 +65,7 @@ def test_capability_contract_lists_registry_formats_and_metadata(
         f"/projects/{project_id}/transformation-capabilities?source_format=xlsx"
     )
 
-    capability = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="xlsx")[0]
+    capabilities = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="xlsx")
     assert response.status_code == 200
     assert response.json() == {
         "items": [
@@ -76,9 +76,10 @@ def test_capability_contract_lists_registry_formats_and_metadata(
                 "output_extension": capability.output_extension,
                 "output_media_type": capability.output_media_type,
             }
+            for capability in capabilities
         ],
         "source_formats": ["xlsx"],
-        "target_formats": ["csv"],
+        "target_formats": ["csv", "json"],
     }
 
 
@@ -87,48 +88,42 @@ def test_capability_discovery_exposes_csv_to_json_from_registry(client: TestClie
         f"/projects/{uuid4()}/transformation-capabilities?source_format=csv"
     )
 
-    csv_json = next(
-        item
-        for item in XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="csv")
-        if item.identifier == "csv-to-json"
-    )
+    capabilities = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="csv")
     assert response.status_code == 200
     assert response.json() == {
         "items": [
             {
-                "identifier": csv_json.identifier,
-                "source_format": "csv",
-                "target_format": "json",
-                "output_extension": ".json",
-                "output_media_type": "application/json",
+                "identifier": capability.identifier,
+                "source_format": capability.source_format.value,
+                "target_format": capability.target_format.value,
+                "output_extension": capability.output_extension,
+                "output_media_type": capability.output_media_type,
             }
+            for capability in capabilities
         ],
         "source_formats": ["csv"],
-        "target_formats": ["json"],
+        "target_formats": ["json", "xlsx", "html"],
     }
 
 
 def test_capability_discovery_exposes_json_to_csv_from_registry(client: TestClient) -> None:
     response = client.get(f"/projects/{uuid4()}/transformation-capabilities?source_format=json")
 
-    json_csv = next(
-        item
-        for item in XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="json")
-        if item.identifier == "json-to-csv"
-    )
+    capabilities = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="json")
     assert response.status_code == 200
     assert response.json() == {
         "items": [
             {
-                "identifier": json_csv.identifier,
-                "source_format": "json",
-                "target_format": "csv",
-                "output_extension": ".csv",
-                "output_media_type": "text/csv",
+                "identifier": capability.identifier,
+                "source_format": capability.source_format.value,
+                "target_format": capability.target_format.value,
+                "output_extension": capability.output_extension,
+                "output_media_type": capability.output_media_type,
             }
+            for capability in capabilities
         ],
         "source_formats": ["json"],
-        "target_formats": ["csv"],
+        "target_formats": ["csv", "xlsx", "html"],
     }
 
 

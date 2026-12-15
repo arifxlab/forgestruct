@@ -5,7 +5,8 @@ import json
 import sys
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -24,6 +25,20 @@ _CSV_FIELD_SIZE_LIMIT_MAX = min(
     sys.maxsize,
     (1 << (ctypes.sizeof(ctypes.c_long) * 8 - 1)) - 1,
 )
+
+
+@contextmanager
+def csv_field_size_limit(max_cell_bytes: int) -> Iterator[None]:
+    """Set the process-global CSV parser field cap without racing other parsers."""
+
+    field_size_limit = min(max_cell_bytes + 1, sys.maxsize, _CSV_FIELD_SIZE_LIMIT_MAX)
+    with _CSV_FIELD_SIZE_LIMIT_LOCK:
+        previous_field_size_limit = csv.field_size_limit()
+        try:
+            csv.field_size_limit(field_size_limit)
+            yield
+        finally:
+            csv.field_size_limit(previous_field_size_limit)
 
 
 class CsvExtractionError(Exception):

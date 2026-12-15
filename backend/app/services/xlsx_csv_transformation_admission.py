@@ -1,3 +1,4 @@
+from collections.abc import Mapping
 from uuid import UUID, uuid4
 
 from sqlalchemy import select
@@ -20,6 +21,17 @@ from backend.app.models.xlsx_extraction import (
 )
 from backend.app.services.csv_json_transformer import CSV_TO_JSON_TRANSFORMATION_ID
 from backend.app.services.json_csv_transformer import JSON_TO_CSV_TRANSFORMATION_ID
+from backend.app.services.transformation_adapters import (
+    CSV_TO_HTML_TRANSFORMATION_ID,
+    CSV_TO_XLSX_TRANSFORMATION_ID,
+    JSON_TO_HTML_TRANSFORMATION_ID,
+    JSON_TO_XLSX_TRANSFORMATION_ID,
+    XLSX_TO_JSON_TRANSFORMATION_ID,
+)
+from backend.app.services.transformation_engine import (
+    InvalidTransformationFormatError,
+    UnsupportedTransformationError,
+)
 
 
 class XlsxCsvTransformationAdmissionError(Exception):
@@ -232,6 +244,7 @@ async def _admit_file_transformation(
     options: dict[str, object],
     transformation_identifier: str,
     source_extension: str,
+    requires_xlsx_extraction: bool = False,
 ) -> XlsxCsvTransformation:
     """Persist an idempotent file transformation on the existing durable worker path."""
 
@@ -291,6 +304,24 @@ async def _admit_file_transformation(
                 raise TransformationSourceNotAvailableError(
                     f"File asset '{source_file_asset_id}' has no stored source content."
                 )
+            if requires_xlsx_extraction:
+                extraction = await session.scalar(
+                    select(XlsxExtraction).where(
+                        XlsxExtraction.file_asset_id == source_file_asset_id
+                    )
+                )
+                completed_operation_id = await session.scalar(
+                    select(ProcessingOperation.id).where(
+                        ProcessingOperation.file_asset_id == source_file_asset_id,
+                        ProcessingOperation.operation_type
+                        == ProcessingOperationType.XLSX_EXTRACTION,
+                        ProcessingOperation.status == ProcessingOperationStatus.COMPLETED,
+                    )
+                )
+                if extraction is None or completed_operation_id is None:
+                    raise XlsxExtractionNotCompletedError(
+                        "XLSX to JSON requires a completed workbook extraction."
+                    )
 
             transformation_id = uuid4()
             operation = ProcessingOperation(
@@ -404,3 +435,123 @@ async def admit_json_csv_transformation(
         transformation_identifier=JSON_TO_CSV_TRANSFORMATION_ID,
         source_extension="json",
     )
+
+
+def _normalize_registered_options(
+    transformation_identifier: str,
+    options: Mapping[str, object],
+) -> dict[str, object]:
+    defaults: dict[str, dict[str, object]] = {
+        CSV_TO_JSON_TRANSFORMATION_ID: {
+            "encoding": "utf-8-sig",
+            "delimiter": ",",
+            "has_header": True,
+        },
+        JSON_TO_CSV_TRANSFORMATION_ID: {
+            "encoding": "utf-8-sig",
+            "delimiter": ",",
+            "include_header": True,
+        },
+        CSV_TO_XLSX_TRANSFORMATION_ID: {
+            "encoding": "utf-8-sig",
+            "delimiter": ",",
+        },
+        JSON_TO_XLSX_TRANSFORMATION_ID: {"encoding": "utf-8-sig"},
+        JSON_TO_HTML_TRANSFORMATION_ID: {"encoding": "utf-8-sig"},
+        CSV_TO_HTML_TRANSFORMATION_ID: {
+            "encoding": "utf-8-sig",
+            "delimiter": ",",
+            "has_header": True,
+        },
+        XLSX_TO_JSON_TRANSFORMATION_ID: {},
+    }
+    if transformation_identifier not in defaults:
+        raise UnsupportedTransformationError("The selected transformation is not available.")
+    normalized = {**defaults[transformation_identifier], **options}
+    if set(normalized) != set(defaults[transformation_identifier]):
+        raise XlsxCsvTransformationAdmissionError("Transformation options are invalid.")
+    encoding = normalized.get("encoding")
+    if encoding is not None and encoding not in {"utf-8", "utf-8-sig"}:
+        raise XlsxCsvTransformationAdmissionError("Transformation encoding is invalid.")
+    if "delimiter" in normalized:
+        delimiter = normalized["delimiter"]
+        if (
+            not isinstance(delimiter, str)
+            or len(delimiter) != 1
+            or delimiter in {'"', "\r", "\n", "\x00"}
+        ):
+            raise XlsxCsvTransformationAdmissionError("Transformation delimiter is invalid.")
+    for name in ("has_header", "include_header"):
+        if name in normalized and not isinstance(normalized[name], bool):
+            raise XlsxCsvTransformationAdmissionError("Transformation header option is invalid.")
+    return normalized
+
+
+async def admit_registered_transformation(
+    session: AsyncSession,
+    *,
+    source_file_asset_id: UUID,
+    transformation_identifier: str,
+    idempotency_key: str,
+    options: Mapping[str, object],
+    worksheet_id: UUID | None = None,
+) -> XlsxCsvTransformation:
+    """Admit one discovered transformation through the existing durable operation path."""
+
+    from backend.app.services.xlsx_csv_transformer import (
+        XLSX_CSV_TRANSFORMATION_REGISTRY,
+        XLSX_TO_CSV_TRANSFORMATION_ID,
+    )
+
+    capability = next(
+        (
+            item
+            for item in XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities()
+            if item.identifier == transformation_identifier
+        ),
+        None,
+    )
+    if capability is None:
+        raise UnsupportedTransformationError("The selected transformation is not available.")
+
+    if transformation_identifier == XLSX_TO_CSV_TRANSFORMATION_ID:
+        if options:
+            raise XlsxCsvTransformationAdmissionError("Transformation options are invalid.")
+        if worksheet_id is None:
+            raise XlsxCsvTransformationAdmissionError("An XLSX worksheet must be selected.")
+        return await admit_xlsx_csv_transformation(
+            session,
+            source_file_asset_id=source_file_asset_id,
+            worksheet_id=worksheet_id,
+            idempotency_key=idempotency_key,
+        )
+
+    if worksheet_id is not None:
+        raise XlsxCsvTransformationAdmissionError(
+            "A worksheet can only be selected for XLSX to CSV transformation."
+        )
+    normalized_options = _normalize_registered_options(transformation_identifier, options)
+
+    if capability.source_format.value == "xlsx" and (
+        transformation_identifier != XLSX_TO_JSON_TRANSFORMATION_ID
+    ):
+        raise UnsupportedTransformationError(
+            "The selected XLSX transformation is not available."
+        )
+
+    try:
+        return await _admit_file_transformation(
+            session,
+            source_file_asset_id=source_file_asset_id,
+            idempotency_key=idempotency_key,
+            options=normalized_options,
+            transformation_identifier=transformation_identifier,
+            source_extension=capability.source_format.value,
+            requires_xlsx_extraction=(
+                transformation_identifier == XLSX_TO_JSON_TRANSFORMATION_ID
+            ),
+        )
+    except InvalidTransformationFormatError as error:
+        raise TransformationSourceFormatError(
+            "Source format does not match the transformation."
+        ) from error

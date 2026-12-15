@@ -637,6 +637,57 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}/transformations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Create Transformation Endpoint */
+        post: operations["create_transformation_endpoint_files__file_asset_id__transformations_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/transformations/{transformation_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transformation Endpoint */
+        get: operations["get_transformation_endpoint_files__file_asset_id__transformations__transformation_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/files/{file_asset_id}/transformations/{transformation_id}/content": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Transformation Content Endpoint */
+        get: operations["get_transformation_content_endpoint_files__file_asset_id__transformations__transformation_id__content_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/{file_asset_id}/csv-extraction": {
         parameters: {
             query?: never;
@@ -1892,7 +1943,93 @@ export interface components {
          * TransformationFormat
          * @enum {string}
          */
-        TransformationFormat: "pdf" | "docx" | "xlsx" | "csv" | "json";
+        TransformationFormat: "pdf" | "docx" | "xlsx" | "csv" | "json" | "html";
+        /** TransformationOutputAssetResponse */
+        TransformationOutputAssetResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /** Original Filename */
+            original_filename: string;
+            /** Original Extension */
+            original_extension: string | null;
+            /** Declared Media Type */
+            declared_media_type: string | null;
+            /** Size Bytes */
+            size_bytes: number;
+            /** Sha256 */
+            sha256: string;
+            status: components["schemas"]["FileAssetStatus"];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** TransformationRequest */
+        TransformationRequest: {
+            /** Transformation Identifier */
+            transformation_identifier: string;
+            /** Worksheet Id */
+            worksheet_id?: string | null;
+            /** Options */
+            options?: {
+                [key: string]: string | boolean;
+            };
+        };
+        /** TransformationResponse */
+        TransformationResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Source File Asset Id
+             * Format: uuid
+             */
+            source_file_asset_id: string;
+            /** Transformation Identifier */
+            transformation_identifier: string;
+            /** Transformation Options */
+            transformation_options: {
+                [key: string]: unknown;
+            };
+            /** Worksheet Id */
+            worksheet_id: string | null;
+            /** Worksheet Name */
+            worksheet_name: string | null;
+            /**
+             * Processing Operation Id
+             * Format: uuid
+             */
+            processing_operation_id: string;
+            processing_operation_status: components["schemas"]["ProcessingOperationStatus"];
+            /** Processing Operation Attempt Count */
+            processing_operation_attempt_count: number;
+            /** Processing Operation Last Error Code */
+            processing_operation_last_error_code: string | null;
+            /** Output File Asset Id */
+            output_file_asset_id: string | null;
+            output_file_asset: components["schemas"]["TransformationOutputAssetResponse"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
         /** TxtExtractionLineResponse */
         TxtExtractionLineResponse: {
             /** Sequence Number */
@@ -3551,6 +3688,105 @@ export interface operations {
         };
     };
     get_json_csv_transformation_content_endpoint_files__file_asset_id__json_csv_transformations__transformation_id__content_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_transformation_endpoint_files__file_asset_id__transformations_post: {
+        parameters: {
+            query?: never;
+            header: {
+                "Idempotency-Key": string;
+            };
+            path: {
+                file_asset_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TransformationRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transformation_endpoint_files__file_asset_id__transformations__transformation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                file_asset_id: string;
+                transformation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TransformationResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_transformation_content_endpoint_files__file_asset_id__transformations__transformation_id__content_get: {
         parameters: {
             query?: never;
             header?: never;

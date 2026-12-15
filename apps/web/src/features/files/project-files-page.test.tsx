@@ -120,9 +120,13 @@ describe("project files page", () => {
       "accept",
       expect.stringContaining(".zip"),
     );
-    expect(screen.getByRole("link", { name: "Transform JSON" })).toHaveAttribute(
+    expect(screen.getByRole("link", { name: "Transform data.csv" })).toHaveAttribute(
       "href",
-      "/workspaces/workspace-1/projects/project-1/files/file-json/json-transformations",
+      "/workspaces/workspace-1/projects/project-1/files/file-csv/transformation-capabilities?source_format=csv",
+    );
+    expect(screen.getByRole("link", { name: "Transform records.json" })).toHaveAttribute(
+      "href",
+      "/workspaces/workspace-1/projects/project-1/files/file-json/transformation-capabilities?source_format=json",
     );
     expect(screen.getAllByRole("link", { name: "Activity" })[0]).toHaveAttribute(
       "href",

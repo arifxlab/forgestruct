@@ -236,6 +236,8 @@ describe("extraction results", () => {
     const transformation = {
       id: "transformation-1",
       source_file_asset_id: "asset-1",
+      transformation_identifier: "xlsx-to-csv",
+      transformation_options: {},
       worksheet_id: "worksheet-1",
       worksheet_name: "Summary",
       processing_operation_id: "operation-1",
@@ -314,7 +316,7 @@ describe("extraction results", () => {
       if (url === "/api/files/asset-1/xlsx-csv-transformations" && init?.method === "POST") {
         return Promise.resolve(jsonResponse(transformation, 202));
       }
-      if (url === "/api/files/asset-1/xlsx-csv-transformations/transformation-1") {
+      if (url === "/api/files/asset-1/transformations/transformation-1") {
         return Promise.resolve(jsonResponse(transformation));
       }
       throw new Error(`Unexpected request: ${url}`);

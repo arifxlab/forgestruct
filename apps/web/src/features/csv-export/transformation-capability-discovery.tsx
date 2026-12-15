@@ -12,6 +12,7 @@ import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { CsvExportAction } from "@/features/csv-export/csv-export-action";
 import { CsvJsonTransformationAction } from "@/features/csv-export/csv-json-transformation-action";
 import { JsonCsvTransformationAction } from "@/features/csv-export/json-csv-transformation-action";
+import { RegisteredTransformationAction } from "@/features/csv-export/registered-transformation-action";
 
 interface TransformationCapabilityDiscoveryProps {
   canWrite: boolean;
@@ -46,6 +47,7 @@ function TransformationCapabilityCard({
   const canStartXlsxCsv = capability.identifier === XLSX_TO_CSV_TRANSFORMATION_ID;
   const canStartCsvJson = capability.identifier === CSV_TO_JSON_TRANSFORMATION_ID;
   const canStartJsonCsv = capability.identifier === JSON_TO_CSV_TRANSFORMATION_ID;
+  const canStartRegistered = !canStartXlsxCsv && !canStartCsvJson && !canStartJsonCsv;
 
   return (
     <li className="space-y-3 rounded-lg border border-slate-200 bg-white p-5">
@@ -87,6 +89,14 @@ function TransformationCapabilityCard({
           workspaceId={workspaceId}
         />
       )}
+      {canStartRegistered && canWrite && (
+        <RegisteredTransformationAction
+          capability={capability}
+          fileAssetId={fileAssetId}
+          projectId={projectId}
+          workspaceId={workspaceId}
+        />
+      )}
       {canStartXlsxCsv && !canWrite && isViewer && (
         <p className="text-sm text-slate-600" role="status">CSV transformation is unavailable to viewers.</p>
       )}
@@ -105,7 +115,13 @@ function TransformationCapabilityCard({
       {canStartJsonCsv && !canWrite && isArchived && (
         <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
       )}
-      {!canStartXlsxCsv && !canStartCsvJson && !canStartJsonCsv && (
+      {canStartRegistered && !canWrite && isViewer && (
+        <p className="text-sm text-slate-600" role="status">Transformation is unavailable to viewers.</p>
+      )}
+      {canStartRegistered && !canWrite && isArchived && (
+        <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
+      )}
+      {!canStartXlsxCsv && !canStartCsvJson && !canStartJsonCsv && !canStartRegistered && (
         <p className="text-sm text-slate-600" role="status">
           This transformation can be discovered but cannot yet be started from this interface.
         </p>
