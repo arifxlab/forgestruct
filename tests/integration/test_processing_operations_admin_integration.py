@@ -352,6 +352,16 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
         storage_key=f"operations-api/{uuid4()}.pdf",
         status=FileAssetStatus.AVAILABLE,
     )
+    attention_asset = FileAsset(
+        project=project,
+        original_filename="attention.pdf",
+        original_extension=".pdf",
+        declared_media_type="application/pdf",
+        size_bytes=1,
+        sha256="e" * 64,
+        storage_key=f"operations-api/{uuid4()}.pdf",
+        status=FileAssetStatus.AVAILABLE,
+    )
     failed = ProcessingOperation(
         file_asset=failed_asset,
         operation_type=ProcessingOperationType.PDF_EXTRACTION,
@@ -364,12 +374,23 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
         file_asset=pending_asset,
         operation_type=ProcessingOperationType.PDF_EXTRACTION,
     )
+    attention = ProcessingOperation(
+        file_asset=attention_asset,
+        operation_type=ProcessingOperationType.PDF_EXTRACTION,
+        status=ProcessingOperationStatus.NEEDS_ATTENTION,
+        attempt_count=8,
+        lease_generation=5,
+        recovery_count=2,
+        last_error_code="PROCESSING_ATTEMPTS_EXHAUSTED",
+        last_error="A safe intervention-required diagnostic.",
+    )
     async with AsyncSessionFactory() as session:
-        session.add_all([operator, regular_user, failed, pending])
+        session.add_all([operator, regular_user, failed, pending, attention])
         await session.flush()
         operator_id, regular_user_id = operator.id, regular_user.id
         workspace_id = workspace.id
         failed_id, pending_id = failed.id, pending.id
+        attention_id = attention.id
         await session.commit()
 
     settings = get_settings()
@@ -384,6 +405,63 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
                 headers={"Authorization": f"Bearer {regular_token}"},
             )
             assert denied.status_code == 403
+            dashboard_unauthenticated = await client.get(
+                "/platform/processing-operations/dashboard"
+            )
+            dashboard_denied = await client.get(
+                "/platform/processing-operations/dashboard",
+                headers={"Authorization": f"Bearer {regular_token}"},
+            )
+            assert dashboard_unauthenticated.status_code == 401
+            assert dashboard_denied.status_code == 403
+            dashboard_response = await client.get(
+                "/platform/processing-operations/dashboard",
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert dashboard_response.status_code == 200
+            dashboard_body = dashboard_response.json()
+            assert "due_retry_count" in dashboard_body
+            assert "oldest_due_retry_age_seconds" in dashboard_body
+            assert dashboard_body["workers"]["active_worker_count"] >= 0
+            assert dashboard_body["workers"]["stale_worker_count"] >= 0
+            assert any(
+                item["id"] == str(attention_id) for item in dashboard_body["recent_failures"]
+            )
+
+            attention_retry = await client.post(
+                f"/platform/processing-operations/{attention_id}/retry",
+                headers={"Authorization": f"Bearer {regular_token}"},
+            )
+            assert attention_retry.status_code == 403
+            attention_retry = await client.post(
+                f"/platform/processing-operations/{attention_id}/retry",
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert attention_retry.status_code == 409
+            attention_details = await client.get(
+                f"/platform/processing-operations/{attention_id}",
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert attention_details.status_code == 200
+            assert attention_details.json()["status"] == "needs_attention"
+            assert attention_details.json()["attempt_count"] == 8
+            assert attention_details.json()["lease_generation"] == 5
+            assert attention_details.json()["recovery_count"] == 2
+
+            metrics_unauthenticated = await client.get("/health/metrics")
+            metrics_denied = await client.get(
+                "/health/metrics",
+                headers={"Authorization": f"Bearer {regular_token}"},
+            )
+            metrics_response = await client.get(
+                "/health/metrics",
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert metrics_unauthenticated.status_code == 401
+            assert metrics_denied.status_code == 403
+            assert metrics_response.status_code == 200
+            assert "worker_processes" in metrics_response.json()
+
             filtered = await client.get(
                 "/platform/processing-operations",
                 params={"status": "failed", "workspace_id": str(workspace_id), "limit": 1},
@@ -404,22 +482,32 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
                 params={"workspace_id": str(workspace_id), "limit": 1, "offset": 1},
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
+            third_page = await client.get(
+                "/platform/processing-operations",
+                params={"workspace_id": str(workspace_id), "limit": 1, "offset": 2},
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
             assert first_page.status_code == second_page.status_code == 200
-            assert first_page.json()["total"] == second_page.json()["total"] == 2
+            assert first_page.status_code == third_page.status_code == 200
+            assert first_page.json()["total"] == second_page.json()["total"] == 3
+            assert third_page.json()["total"] == 3
             assert first_page.json()["items"][0]["id"] != second_page.json()["items"][0]["id"]
             assert {
                 first_page.json()["items"][0]["id"],
                 second_page.json()["items"][0]["id"],
-            } == {str(failed_id), str(pending_id)}
+                third_page.json()["items"][0]["id"],
+            } == {str(failed_id), str(pending_id), str(attention_id)}
     finally:
         async with AsyncSessionFactory() as session, session.begin():
             await session.execute(
                 delete(ProcessingOperation).where(
-                    ProcessingOperation.id.in_([failed_id, pending_id])
+                    ProcessingOperation.id.in_([failed_id, pending_id, attention_id])
                 )
             )
             await session.execute(
-                delete(FileAsset).where(FileAsset.id.in_([failed_asset.id, pending_asset.id]))
+                delete(FileAsset).where(
+                    FileAsset.id.in_([failed_asset.id, pending_asset.id, attention_asset.id])
+                )
             )
             await session.execute(delete(Project).where(Project.id == project.id))
             await session.execute(delete(Workspace).where(Workspace.id == workspace.id))

@@ -117,11 +117,31 @@ async def claim_next_processing_operation(
             if operation is None:
                 return None
 
+            database_now: datetime | None = await session.scalar(select(func.clock_timestamp()))
+            if database_now is None:
+                raise RuntimeError(
+                    "Database clock returned no timestamp while claiming an operation."
+                )
+
+            recovered_expired_lease = operation.status == ProcessingOperationStatus.PROCESSING
+            if recovered_expired_lease:
+                operation.recovery_count += 1
+                operation.last_recovered_at = database_now
+                operation.last_attempt_finished_at = database_now
+
             if operation.attempt_count >= effective_settings.processing_worker_max_attempts:
                 operation.status = ProcessingOperationStatus.NEEDS_ATTENTION
+                if recovered_expired_lease:
+                    operation.lease_generation += 1
                 operation.lease_owner = None
                 operation.lease_expires_at = None
                 operation.next_attempt_at = None
+                operation.last_error_code = (
+                    operation.last_error_code or "PROCESSING_ATTEMPTS_EXHAUSTED"
+                )
+                operation.last_error = operation.last_error or (
+                    "The processing operation exhausted its configured attempt limit."
+                )
                 logger.warning(
                     "Processing operation exhausted its attempts",
                     extra={
@@ -135,12 +155,6 @@ async def claim_next_processing_operation(
                 await session.flush()
                 continue
 
-            database_now: datetime | None = await session.scalar(select(func.clock_timestamp()))
-            if database_now is None:
-                raise RuntimeError(
-                    "Database clock returned no timestamp while claiming an operation."
-                )
-
             lease_expires_at = database_now + timedelta(seconds=lease_seconds)
             operation.status = ProcessingOperationStatus.PROCESSING
             operation.attempt_count += 1
@@ -151,6 +165,19 @@ async def claim_next_processing_operation(
             operation.last_attempt_started_at = database_now
             operation.last_attempt_finished_at = None
             await session.flush()
+
+            if recovered_expired_lease:
+                logger.warning(
+                    "Processing operation reclaimed after its lease expired",
+                    extra={
+                        "event": "processing_operation_lease_recovered",
+                        "operation_id": operation.id,
+                        "worker_id": normalized_worker_id,
+                        "lease_generation": operation.lease_generation,
+                        "recovery_count": operation.recovery_count,
+                        "outcome": "reclaimed",
+                    },
+                )
 
             return ProcessingClaim(
                 operation_id=operation.id,

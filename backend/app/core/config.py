@@ -58,6 +58,8 @@ class Settings(BaseSettings):
     processing_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
     processing_worker_max_attempts: int = Field(default=8, gt=0)
     processing_worker_poll_interval_seconds: int = Field(default=2, gt=0)
+    worker_heartbeat_interval_seconds: int = Field(default=10, gt=0, le=300)
+    worker_stale_after_seconds: int = Field(default=45, gt=0, le=3600)
     processing_retry_initial_delay_seconds: int = Field(default=5, gt=0)
     processing_retry_backoff_multiplier: float = Field(
         default=2.0,
@@ -288,6 +290,12 @@ class Settings(BaseSettings):
             raise ValueError(
                 "PROCESSING_RETRY_MAX_DELAY_SECONDS must be greater than "
                 "or equal to PROCESSING_RETRY_INITIAL_DELAY_SECONDS."
+            )
+
+        if self.worker_stale_after_seconds < self.worker_heartbeat_interval_seconds * 2:
+            raise ValueError(
+                "WORKER_STALE_AFTER_SECONDS must be at least twice "
+                "WORKER_HEARTBEAT_INTERVAL_SECONDS."
             )
 
     def validate_storage_boundaries(self) -> None:

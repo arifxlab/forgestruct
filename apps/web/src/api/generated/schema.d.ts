@@ -1248,6 +1248,10 @@ export interface components {
             sha256: string;
             /** Attempt Count */
             attempt_count: number;
+            /** Recovery Count */
+            recovery_count: number;
+            /** Last Recovered At */
+            last_recovered_at: string | null;
             /** Last Error Code */
             last_error_code: string | null;
             /**

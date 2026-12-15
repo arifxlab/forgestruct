@@ -20,6 +20,7 @@ from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.services.processing_operation_failure import calculate_processing_retry_delay
+from backend.app.services.processing_worker_registry import worker_processes_health
 
 logger = get_logger(__name__)
 
@@ -88,6 +89,23 @@ async def processing_operations_dashboard(session: AsyncSession) -> dict[str, An
             ProcessingOperation.lease_expires_at <= func.clock_timestamp(),
         )
     )
+    due_retries = await session.scalar(
+        select(func.count()).where(
+            ProcessingOperation.status == ProcessingOperationStatus.RETRY_WAIT,
+            ProcessingOperation.next_attempt_at <= func.clock_timestamp(),
+        )
+    )
+    oldest_due_retry_age = await session.scalar(
+        select(
+            func.extract(
+                "epoch",
+                func.clock_timestamp() - func.min(ProcessingOperation.next_attempt_at),
+            )
+        ).where(
+            ProcessingOperation.status == ProcessingOperationStatus.RETRY_WAIT,
+            ProcessingOperation.next_attempt_at <= func.clock_timestamp(),
+        )
+    )
     failures = await session.execute(
         select(
             ProcessingOperation.id,
@@ -116,6 +134,14 @@ async def processing_operations_dashboard(session: AsyncSession) -> dict[str, An
         if pending_age is not None
         else None,
         "expired_lease_count": int(expired_leases or 0),
+        "due_retry_count": int(due_retries or 0),
+        "oldest_due_retry_age_seconds": round(float(oldest_due_retry_age), 3)
+        if oldest_due_retry_age is not None
+        else None,
+        "workers": await worker_processes_health(
+            session,
+            stale_after_seconds=get_settings().worker_stale_after_seconds,
+        ),
         "recent_failures": [
             {
                 "id": operation_id,

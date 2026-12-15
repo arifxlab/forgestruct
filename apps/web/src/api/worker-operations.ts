@@ -45,6 +45,9 @@ export interface WorkerDashboard {
   processing_count: number;
   oldest_pending_age_seconds: number | null;
   expired_lease_count: number;
+  due_retry_count: number;
+  oldest_due_retry_age_seconds: number | null;
+  workers: ProcessingWorkerHealth;
   recent_failures: Array<{
     id: string;
     file_asset_id: string;
@@ -54,6 +57,28 @@ export interface WorkerDashboard {
     last_error_code: string | null;
     last_error: string | null;
     updated_at: string;
+  }>;
+}
+
+export interface ProcessingWorkerHealth {
+  active_worker_count: number;
+  stale_worker_count: number;
+  state_counts: Record<"starting" | "ready" | "stopping" | "stopped", number>;
+  by_type: Record<"registration" | "processing", {
+    active_worker_count: number;
+    stale_worker_count: number;
+    state_counts: Record<"starting" | "ready" | "stopping" | "stopped", number>;
+  }>;
+  workers: Array<{
+    worker_id: string;
+    worker_type: "registration" | "processing";
+    state: "starting" | "ready" | "stopping" | "stopped";
+    started_at: string;
+    heartbeat_at: string;
+    stopped_at: string | null;
+    heartbeat_age_seconds: number;
+    is_stale: boolean;
+    active_operation_count: number;
   }>;
 }
 

@@ -9,11 +9,17 @@ from uuid import uuid4
 from backend.app.core.config import get_settings
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.models.enums import WorkerState, WorkerType
 from backend.app.services.pdf_extraction import shutdown_pdf_parser_executions
 from backend.app.services.processing_operation_executor import ProcessingExecutionResult
 from backend.app.services.processing_operation_worker import (
     ProcessingOperationExecutionError,
     ProcessingOperationWorker,
+)
+from backend.app.services.processing_worker_registry import (
+    heartbeat_worker,
+    register_worker,
+    set_worker_state,
 )
 
 logger = logging.getLogger("forgestruct.processing_worker")
@@ -74,6 +80,30 @@ async def _run_worker_loop(
                 )
 
 
+async def _worker_heartbeat_loop(
+    worker_id: str,
+    shutdown_event: asyncio.Event,
+    *,
+    heartbeat_interval_seconds: float,
+) -> None:
+    while True:
+        state = WorkerState.STOPPING if shutdown_event.is_set() else None
+        try:
+            await heartbeat_worker(AsyncSessionFactory, worker_id, state=state)
+        except Exception as error:
+            logger.error(
+                "Processing worker heartbeat failed",
+                extra={
+                    "event": "processing_worker_heartbeat_failed",
+                    "worker_id": worker_id,
+                    "outcome": "heartbeat_failed",
+                    "error_code": "processing_worker_heartbeat_failed",
+                    "exception_type": type(error).__name__,
+                },
+            )
+        await asyncio.sleep(heartbeat_interval_seconds)
+
+
 async def run_worker() -> None:
     """Run the processing worker until SIGINT or SIGTERM requests shutdown."""
 
@@ -84,6 +114,8 @@ async def run_worker() -> None:
     loop = asyncio.get_running_loop()
     previous_signal_handlers = {}
     primary_error: BaseException | None = None
+    worker_registered = False
+    heartbeat_task: asyncio.Task[None] | None = None
 
     try:
         worker = ProcessingOperationWorker(
@@ -98,9 +130,28 @@ async def run_worker() -> None:
                 lambda _signum, _frame: loop.call_soon_threadsafe(shutdown_event.set),
             )
 
+        await register_worker(AsyncSessionFactory, worker_id, WorkerType.PROCESSING)
+        worker_registered = True
+        await set_worker_state(
+            AsyncSessionFactory,
+            worker_id,
+            WorkerState.READY,
+        )
+        heartbeat_task = asyncio.create_task(
+            _worker_heartbeat_loop(
+                worker_id,
+                shutdown_event,
+                heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
+            ),
+            name=f"processing-worker-heartbeat-{worker_id}",
+        )
         logger.info(
             "Processing worker started",
-            extra={"event": "processing_worker_started", "worker_id": worker_id},
+            extra={
+                "event": "processing_worker_started",
+                "worker_id": worker_id,
+                "state": WorkerState.READY.value,
+            },
         )
         await _run_worker_loop(
             worker,
@@ -112,6 +163,7 @@ async def run_worker() -> None:
         primary_error = error
         raise
     finally:
+        shutdown_event.set()
         cleanup_errors: list[tuple[str, BaseException]] = []
         for shutdown_signal, previous_handler in previous_signal_handlers.items():
             try:
@@ -123,6 +175,24 @@ async def run_worker() -> None:
             await shutdown_pdf_parser_executions(settings.processing_pdf_shutdown_drain_seconds)
         except BaseException as drain_error:
             cleanup_errors.append(("draining PDF parser executions", drain_error))
+
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+
+        if worker_registered:
+            for worker_state in (WorkerState.STOPPING, WorkerState.STOPPED):
+                try:
+                    await set_worker_state(
+                        AsyncSessionFactory,
+                        worker_id,
+                        worker_state,
+                    )
+                except BaseException as state_error:
+                    cleanup_errors.append(
+                        (f"recording worker state {worker_state.value}", state_error)
+                    )
 
         try:
             logger.info(

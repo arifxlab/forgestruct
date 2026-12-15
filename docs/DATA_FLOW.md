@@ -138,6 +138,14 @@ The worker serializes only persisted cell values, ordered by row and column, ret
 
 The CSV is registered as a separate normal `FileAsset` in the same project. Its transformation record retains the source asset and worksheet provenance, while the source asset, source bytes, and persisted extraction rows remain unchanged.
 
+### 2.4 Worker lifecycle and recovery
+
+Both worker entrypoints register a process identity and lifecycle state in PostgreSQL. They report `ready` only after database registration succeeds, heartbeat at the configured interval, stop polling after `SIGINT`/`SIGTERM`, and record `stopping`/`stopped` as shutdown proceeds. A heartbeat older than the configured stale threshold is reported as stale; this diagnostic does not grant or revoke operation ownership.
+
+Operation claims remain authoritative in the operation tables. A PostgreSQL transaction locks one eligible row, uses database time to validate lease expiry, and increments the fencing generation before returning the claim. Registration recoveries persist `recovery_count` and `last_recovered_at`; exhausted or incomplete registration records move to `needs_attention`. An expired processing lease is either reclaimed with a new owner and generation or moved to `needs_attention` when its attempt limit is exhausted. Retry schedules persist in `next_attempt_at`, so a worker restart does not reset due times. Stale workers cannot commit completion, failure, retry, or publication after their generation is superseded.
+
+Platform operators can inspect the aggregate dashboard and paginated operation records, inspect one operation's safe failure and recovery details, schedule an eligible failed operation for retry, or recover an expired processing lease. These actions recheck state under a row lock; recovery does not bypass fencing or remove storage objects. Existing M2 storage write intents and cleanup remain responsible for reconciling interrupted publication.
+
 ## 3. File Upload and Registration
 
 ### 3.1 Upload Endpoint

@@ -216,6 +216,13 @@ async def test_expired_lease_is_reclaimed_with_new_generation() -> None:
         assert second_claim.lease_generation > first_claim.lease_generation
         assert second_claim.lease_owner == "processing-worker-b"
         assert second_claim.lease_expires_at > datetime.now(UTC)
+        async with AsyncSessionFactory() as session:
+            recovered_operation = await session.scalar(
+                select(ProcessingOperation).where(ProcessingOperation.id == operation_id)
+            )
+        assert recovered_operation is not None
+        assert recovered_operation.recovery_count == 1
+        assert recovered_operation.last_recovered_at is not None
     finally:
         await cleanup_file_asset(*fixture)
 
@@ -264,11 +271,14 @@ async def test_expired_max_attempt_lease_needs_attention() -> None:
         assert target.status == ProcessingOperationStatus.NEEDS_ATTENTION
         assert target.attempt_count == max_attempts
         assert target.last_attempt_started_at is not None
-        assert target.last_attempt_finished_at is None
-        assert target.lease_generation == target_claim.lease_generation
+        assert target.last_attempt_finished_at is not None
+        assert target.lease_generation == target_claim.lease_generation + 1
         assert target.lease_owner is None
         assert target.lease_expires_at is None
         assert target.next_attempt_at is None
+        assert target.recovery_count == 1
+        assert target.last_recovered_at is not None
+        assert target.last_error_code == "PROCESSING_ATTEMPTS_EXHAUSTED"
 
         assert unrelated is not None
         assert unrelated.status == ProcessingOperationStatus.PROCESSING

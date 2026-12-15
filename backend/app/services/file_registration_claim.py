@@ -19,6 +19,23 @@ class RegistrationClaimTransactionError(RuntimeError):
     """Raised when the claim service does not own the session transaction."""
 
 
+def _mark_needs_attention(
+    operation: FileRegistrationOperation,
+    *,
+    error_code: str,
+    error_message: str,
+    expired_processing_lease: bool,
+) -> None:
+    operation.status = FileRegistrationStatus.NEEDS_ATTENTION
+    if expired_processing_lease:
+        operation.lease_generation += 1
+    operation.lease_owner = None
+    operation.lease_expires_at = None
+    operation.next_attempt_at = None
+    operation.last_error_code = operation.last_error_code or error_code
+    operation.last_error = operation.last_error or error_message
+
+
 async def claim_next_registration(
     session: AsyncSession,
     *,
@@ -71,11 +88,25 @@ async def claim_next_registration(
             if operation is None:
                 return None
 
+            database_now = await session.scalar(select(func.clock_timestamp()))
+            if database_now is None:
+                raise RuntimeError("PostgreSQL did not return the current timestamp.")
+
+            expired_processing_lease = operation.status == FileRegistrationStatus.PROCESSING
+            if expired_processing_lease:
+                operation.recovery_count += 1
+                operation.last_recovered_at = database_now
+                operation.last_attempt_finished_at = database_now
+
             if operation.attempt_count >= max_attempts:
-                operation.status = FileRegistrationStatus.NEEDS_ATTENTION
-                operation.lease_owner = None
-                operation.lease_expires_at = None
-                operation.next_attempt_at = None
+                _mark_needs_attention(
+                    operation,
+                    error_code="REGISTRATION_ATTEMPTS_EXHAUSTED",
+                    error_message=(
+                        "The file registration operation exhausted its configured attempt limit."
+                    ),
+                    expired_processing_lease=expired_processing_lease,
+                )
                 logger.warning(
                     "Registration operation exhausted its attempts",
                     extra={
@@ -84,15 +115,46 @@ async def claim_next_registration(
                         "worker_id": worker_id,
                         "outcome": FileRegistrationStatus.NEEDS_ATTENTION.value,
                         "error_code": "REGISTRATION_ATTEMPTS_EXHAUSTED",
+                        "lease_generation": operation.lease_generation,
+                        "recovered_expired_lease": expired_processing_lease,
                     },
                 )
                 await session.flush()
                 continue
 
-            database_now = await session.scalar(select(func.clock_timestamp()))
-
-            if database_now is None:
-                raise RuntimeError("PostgreSQL did not return the current timestamp.")
+            staging_key = operation.staging_key
+            original_filename = operation.original_filename
+            sha256 = operation.sha256
+            storage_backend = operation.storage_backend
+            storage_key = operation.storage_key
+            if (
+                staging_key is None
+                or original_filename is None
+                or sha256 is None
+                or storage_backend is None
+                or storage_key is None
+            ):
+                _mark_needs_attention(
+                    operation,
+                    error_code="REGISTRATION_OPERATION_DATA_INVALID",
+                    error_message=(
+                        "The file registration operation is missing required persisted metadata."
+                    ),
+                    expired_processing_lease=expired_processing_lease,
+                )
+                logger.error(
+                    "Registration operation has incomplete persisted metadata",
+                    extra={
+                        "event": "registration_operation_data_invalid",
+                        "operation_id": operation.id,
+                        "worker_id": worker_id,
+                        "outcome": FileRegistrationStatus.NEEDS_ATTENTION.value,
+                        "error_code": "REGISTRATION_OPERATION_DATA_INVALID",
+                        "lease_generation": operation.lease_generation,
+                    },
+                )
+                await session.flush()
+                continue
 
             operation.status = FileRegistrationStatus.PROCESSING
             operation.attempt_count += 1
@@ -105,18 +167,31 @@ async def claim_next_registration(
 
             await session.flush()
 
+            if expired_processing_lease:
+                logger.warning(
+                    "Registration operation reclaimed after its lease expired",
+                    extra={
+                        "event": "registration_operation_lease_recovered",
+                        "operation_id": operation.id,
+                        "worker_id": worker_id,
+                        "lease_generation": operation.lease_generation,
+                        "recovery_count": operation.recovery_count,
+                        "outcome": "reclaimed",
+                    },
+                )
+
             return RegistrationClaim(
                 operation_id=operation.id,
                 project_id=operation.project_id,
                 ingestion_batch_id=operation.ingestion_batch_id,
-                staging_key=operation.staging_key,
-                original_filename=operation.original_filename,
+                staging_key=staging_key,
+                original_filename=original_filename,
                 original_extension=operation.original_extension,
                 declared_media_type=operation.declared_media_type,
                 size_bytes=operation.size_bytes,
-                sha256=operation.sha256,
-                storage_backend=operation.storage_backend,
-                storage_key=operation.storage_key,
+                sha256=sha256,
+                storage_backend=storage_backend,
+                storage_key=storage_key,
                 attempt_count=operation.attempt_count,
                 lease_generation=operation.lease_generation,
                 lease_owner=operation.lease_owner,

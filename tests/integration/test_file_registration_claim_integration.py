@@ -186,6 +186,8 @@ async def test_reclaims_expired_processing_lease_with_higher_generation(
     assert persisted.status == FileRegistrationStatus.PROCESSING
     assert persisted.lease_generation == 5
     assert persisted.lease_owner == "replacement-worker"
+    assert persisted.recovery_count == 1
+    assert persisted.last_recovered_at is not None
 
 
 @pytest.mark.asyncio
@@ -279,7 +281,49 @@ async def test_exhausted_operation_moves_to_attention_without_blocking_work(
     assert recovered_persisted is not None
     assert recovered_persisted.status == FileRegistrationStatus.NEEDS_ATTENTION
     assert recovered_persisted.last_attempt_started_at is not None
-    assert recovered_persisted.last_attempt_finished_at is None
+    assert recovered_persisted.last_attempt_finished_at is not None
+    assert recovered_persisted.lease_generation == 4
+    assert recovered_persisted.recovery_count == 1
+    assert recovered_persisted.last_recovered_at is not None
+    assert recovered_persisted.last_error_code == "REGISTRATION_ATTEMPTS_EXHAUSTED"
+
+
+@pytest.mark.asyncio
+async def test_missing_claim_metadata_moves_operation_to_attention_without_poisoning_queue(
+    db_session: AsyncSession,
+) -> None:
+    project = await create_project(db_session)
+    invalid = await create_operation(
+        db_session,
+        project,
+        created_at=datetime.now(UTC) - timedelta(minutes=2),
+    )
+    eligible = await create_operation(
+        db_session,
+        project,
+        created_at=datetime.now(UTC) - timedelta(minutes=1),
+    )
+    invalid.staging_key = None
+    await db_session.commit()
+
+    claim = await claim_next_registration(
+        db_session,
+        worker_id="worker-after-invalid-registration",
+        lease_seconds=120,
+        max_attempts=8,
+    )
+
+    assert claim is not None
+    assert claim.operation_id == eligible.id
+    invalid_persisted = await db_session.get(FileRegistrationOperation, invalid.id)
+    assert invalid_persisted is not None
+    assert invalid_persisted.status == FileRegistrationStatus.NEEDS_ATTENTION
+    assert invalid_persisted.attempt_count == 0
+    assert invalid_persisted.lease_owner is None
+    assert invalid_persisted.lease_expires_at is None
+    assert invalid_persisted.last_error_code == "REGISTRATION_OPERATION_DATA_INVALID"
+    assert invalid_persisted.recovery_count == 0
+    assert invalid_persisted.last_recovered_at is None
 
 
 async def create_committed_operations(

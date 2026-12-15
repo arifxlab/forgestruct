@@ -143,12 +143,41 @@ export function OperationsDashboardPage() {
       {dashboard.isError && <ErrorState error={dashboard.error} onRetry={() => void dashboard.refetch()} />}
       {dashboard.data && (
         <>
-          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
+          <div className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
             <MetricCard labelText="Pending / retry wait" value={dashboard.data.pending_count} />
             <MetricCard labelText="Processing" value={dashboard.data.processing_count} />
             <MetricCard labelText="Expired leases" value={dashboard.data.expired_lease_count} />
             <MetricCard labelText="Oldest pending age" value={formatAge(dashboard.data.oldest_pending_age_seconds)} />
+            <MetricCard labelText="Due retries" value={dashboard.data.due_retry_count} />
+            <MetricCard labelText="Oldest due retry" value={formatAge(dashboard.data.oldest_due_retry_age_seconds)} />
           </div>
+          <Card>
+            <CardHeader>
+              <CardTitle>Worker processes</CardTitle>
+              <p className="text-sm text-slate-600">
+                {dashboard.data.workers.by_type.processing.active_worker_count} processing ready · {dashboard.data.workers.by_type.registration.active_worker_count} registration ready · {dashboard.data.workers.stale_worker_count} stale
+              </p>
+            </CardHeader>
+            <CardContent>
+              {dashboard.data.workers.workers.length === 0
+                ? <EmptyState>No worker processes have registered.</EmptyState>
+                : (
+                  <ul className="divide-y divide-slate-200">
+                    {dashboard.data.workers.workers.map((worker) => (
+                      <li key={worker.worker_id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
+                        <div>
+                          <p className="font-mono text-xs text-slate-800">{worker.worker_id}</p>
+                          <p className="mt-1 text-slate-600">
+                            {label(worker.worker_type)} worker · {worker.is_stale ? "stale · " : ""}{label(worker.state)} · {worker.active_operation_count} active operations
+                          </p>
+                        </div>
+                        <span className="text-xs text-slate-600">Heartbeat {formatAge(worker.heartbeat_age_seconds)} ago</span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+            </CardContent>
+          </Card>
           <Card>
             <CardHeader><CardTitle>Lifecycle counts</CardTitle></CardHeader>
             <CardContent>
@@ -249,9 +278,15 @@ export function OperationsDashboardPage() {
               <Detail labelText="Lease generation" value={details.data.lease_generation} />
               <Detail labelText="Next attempt" value={details.data.next_attempt_at ? new Date(details.data.next_attempt_at).toLocaleString() : "—"} />
               <Detail labelText="Recovery count" value={details.data.recovery_count} />
+              <Detail labelText="Last recovered" value={details.data.last_recovered_at ? new Date(details.data.last_recovered_at).toLocaleString() : "—"} />
             </dl>
             {details.data.last_error_code && <p className="text-sm font-medium text-red-900">Failure code: {details.data.last_error_code}</p>}
             {details.data.last_error && <p className="whitespace-pre-wrap rounded-md bg-red-50 p-3 text-sm text-red-900">{details.data.last_error}</p>}
+            {details.data.status === "needs_attention" && (
+              <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-950" role="status">
+                Manual intervention is required. Review the failure details and reconcile the underlying issue before taking further action; retry is intentionally unavailable for this state.
+              </p>
+            )}
             {details.data.status === "failed" && (
               <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
                 {action.isPending ? "Scheduling…" : "Retry failed operation"}

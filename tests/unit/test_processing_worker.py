@@ -6,11 +6,21 @@ from uuid import uuid4
 
 import pytest
 from backend.app.core.config import Settings
+from backend.app.models.enums import WorkerState
 from backend.app.services.processing_operation_executor import (
     ProcessingExecutionOutcome,
     ProcessingExecutionResult,
 )
 from backend.app.workers import processing as processing_module
+
+
+@pytest.fixture(autouse=True)
+def processing_worker_registry(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    state_update = AsyncMock()
+    monkeypatch.setattr(processing_module, "register_worker", AsyncMock())
+    monkeypatch.setattr(processing_module, "set_worker_state", state_update)
+    monkeypatch.setattr(processing_module, "heartbeat_worker", AsyncMock())
+    return state_update
 
 
 def build_settings() -> Settings:
@@ -30,6 +40,7 @@ def build_settings() -> Settings:
 async def test_worker_stops_after_signal_without_claiming_again_and_disposes_engine(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
+    processing_worker_registry: AsyncMock,
 ) -> None:
     settings = build_settings()
     handlers: dict[signal.Signals, object] = {}
@@ -82,6 +93,11 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
     assert len(worker_calls) == 1
     assert len(signal_changes) == 4
     assert cleanup_order == ["drain", "dispose"]
+    assert [call.args[2] for call in processing_worker_registry.await_args_list] == [
+        WorkerState.READY,
+        WorkerState.STOPPING,
+        WorkerState.STOPPED,
+    ]
     processed_record = next(
         record for record in caplog.records if record.message == "Processing operation processed"
     )

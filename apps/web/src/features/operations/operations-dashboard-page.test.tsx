@@ -43,6 +43,18 @@ const dashboard = {
   processing_count: 0,
   oldest_pending_age_seconds: null,
   expired_lease_count: 0,
+  due_retry_count: 0,
+  oldest_due_retry_age_seconds: null,
+  workers: {
+    active_worker_count: 0,
+    stale_worker_count: 0,
+    state_counts: { starting: 0, ready: 0, stopping: 0, stopped: 0 },
+    by_type: {
+      processing: { active_worker_count: 0, stale_worker_count: 0, state_counts: { starting: 0, ready: 0, stopping: 0, stopped: 0 } },
+      registration: { active_worker_count: 0, stale_worker_count: 0, state_counts: { starting: 0, ready: 0, stopping: 0, stopped: 0 } },
+    },
+    workers: [],
+  },
   recent_failures: [{
     id: operation.id,
     file_asset_id: operation.file_asset_id,
@@ -109,6 +121,9 @@ describe("worker operations dashboard", () => {
 
     renderDashboard();
     expect(await screen.findByText("Pending / retry wait")).toBeVisible();
+    expect(screen.getByText("Worker processes")).toBeVisible();
+    expect(screen.getByText("0 processing ready · 0 registration ready · 0 stale")).toBeVisible();
+    expect(screen.getByText("No worker processes have registered.")).toBeVisible();
     expect(await screen.findByText("EXTRACTION_FAILED")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "failed" } });
     await waitFor(() => expect(requests.some((request) => request.includes("status=failed"))).toBe(true));
@@ -155,6 +170,45 @@ describe("worker operations dashboard", () => {
 
     expect(await screen.findByText("No operations match these filters.")).toBeVisible();
     expect(screen.getByText("No failed or attention-required operations.")).toBeVisible();
+  });
+
+  it("requires manual intervention for needs-attention operations", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const attentionOperation = {
+      ...operation,
+      status: "needs_attention" as const,
+      attempt_count: 8,
+      last_error_code: "PROCESSING_ATTEMPTS_EXHAUSTED",
+    };
+    const attentionDashboard = {
+      ...dashboard,
+      recent_failures: [{
+        ...dashboard.recent_failures[0],
+        status: "needs_attention" as const,
+        last_error_code: attentionOperation.last_error_code,
+      }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response(attentionDashboard);
+      if (url.endsWith(`/${attentionOperation.id}`)) return response(attentionOperation);
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [attentionOperation], total: 1, limit: 50, offset: 0 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    renderDashboard();
+
+    expect(await screen.findByText("PROCESSING_ATTEMPTS_EXHAUSTED")).toBeVisible();
+    fireEvent.click(await screen.findByRole("button", { name: "View" }));
+    expect(await screen.findByText(/Manual intervention is required/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry failed operation" })).not.toBeInTheDocument();
   });
 
   it("shows permission denied when the server rejects an operator request", async () => {

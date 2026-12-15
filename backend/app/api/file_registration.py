@@ -78,6 +78,8 @@ class FileRegistrationStatusResponse(BaseModel):
     size_bytes: int
     sha256: str
     attempt_count: int
+    recovery_count: int
+    last_recovered_at: datetime | None
     last_error_code: str | None
     created_at: datetime
     updated_at: datetime

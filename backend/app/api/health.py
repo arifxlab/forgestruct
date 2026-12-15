@@ -21,6 +21,7 @@ from backend.app.models.file_registration_operation import FileRegistrationOpera
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.user import User
 from backend.app.schemas.errors import ErrorResponse
+from backend.app.services.processing_worker_registry import worker_processes_health
 
 router = APIRouter(tags=["Health"])
 logger = get_logger(__name__)
@@ -220,11 +221,16 @@ async def metrics_snapshot(
                     ProcessingOperation.lease_expires_at <= func.clock_timestamp(),
                 )
             )
+            workers = await worker_processes_health(
+                session,
+                stale_after_seconds=settings.worker_stale_after_seconds,
+            )
         return {
             "window_days": METRICS_WINDOW_DAYS,
             "registration_operations": registrations,
             "processing_operations": processing,
             "expired_processing_leases": int(expired_leases or 0),
+            "worker_processes": workers,
         }
 
     try:

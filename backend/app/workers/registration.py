@@ -7,15 +7,45 @@ from uuid import uuid4
 from backend.app.core.config import get_settings
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.models.enums import WorkerState, WorkerType
 from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
+)
+from backend.app.services.processing_worker_registry import (
+    heartbeat_worker,
+    register_worker,
+    set_worker_state,
 )
 from backend.app.staging.factory import create_staging_backend
 from backend.app.storage.factory import create_storage_backend
 
 logger = logging.getLogger("forgestruct.registration_worker")
 POLL_INTERVAL_SECONDS = 2
+
+
+async def _worker_heartbeat_loop(
+    worker_id: str,
+    shutdown_event: asyncio.Event,
+    *,
+    heartbeat_interval_seconds: float,
+) -> None:
+    while True:
+        state = WorkerState.STOPPING if shutdown_event.is_set() else None
+        try:
+            await heartbeat_worker(AsyncSessionFactory, worker_id, state=state)
+        except Exception as error:
+            logger.error(
+                "Registration worker heartbeat failed",
+                extra={
+                    "event": "registration_worker_heartbeat_failed",
+                    "worker_id": worker_id,
+                    "outcome": "heartbeat_failed",
+                    "error_code": "registration_worker_heartbeat_failed",
+                    "exception_type": type(error).__name__,
+                },
+            )
+        await asyncio.sleep(heartbeat_interval_seconds)
 
 
 async def run_worker() -> None:
@@ -28,6 +58,8 @@ async def run_worker() -> None:
     loop = asyncio.get_running_loop()
     previous_signal_handlers = {}
     primary_error: BaseException | None = None
+    worker_registered = False
+    heartbeat_task: asyncio.Task[None] | None = None
 
     try:
         worker = FileRegistrationWorker(
@@ -43,9 +75,24 @@ async def run_worker() -> None:
                 lambda _signum, _frame: loop.call_soon_threadsafe(shutdown_event.set),
             )
 
+        await register_worker(AsyncSessionFactory, worker_id, WorkerType.REGISTRATION)
+        worker_registered = True
+        await set_worker_state(AsyncSessionFactory, worker_id, WorkerState.READY)
+        heartbeat_task = asyncio.create_task(
+            _worker_heartbeat_loop(
+                worker_id,
+                shutdown_event,
+                heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
+            ),
+            name=f"registration-worker-heartbeat-{worker_id}",
+        )
         logger.info(
             "Registration worker started",
-            extra={"event": "registration_worker_started", "worker_id": worker_id},
+            extra={
+                "event": "registration_worker_started",
+                "worker_id": worker_id,
+                "state": WorkerState.READY.value,
+            },
         )
 
         while not shutdown_event.is_set():
@@ -83,12 +130,27 @@ async def run_worker() -> None:
         primary_error = error
         raise
     finally:
+        shutdown_event.set()
         cleanup_errors: list[tuple[str, BaseException]] = []
         for shutdown_signal, previous_handler in previous_signal_handlers.items():
             try:
                 signal.signal(shutdown_signal, previous_handler)
             except BaseException as restoration_error:
                 cleanup_errors.append((f"restoring {shutdown_signal.name}", restoration_error))
+
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with suppress(asyncio.CancelledError):
+                await heartbeat_task
+
+        if worker_registered:
+            for worker_state in (WorkerState.STOPPING, WorkerState.STOPPED):
+                try:
+                    await set_worker_state(AsyncSessionFactory, worker_id, worker_state)
+                except BaseException as state_error:
+                    cleanup_errors.append(
+                        (f"recording worker state {worker_state.value}", state_error)
+                    )
 
         try:
             logger.info(

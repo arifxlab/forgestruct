@@ -76,6 +76,10 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="lease_generation_non_negative",
         ),
         CheckConstraint(
+            "recovery_count >= 0",
+            name="recovery_count_non_negative",
+        ),
+        CheckConstraint(
             "("
             "status = 'processing' "
             "AND lease_owner IS NOT NULL "
@@ -204,6 +208,18 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
         default=0,
         server_default="0",
+    )
+
+    recovery_count: Mapped[int] = mapped_column(
+        Integer,
+        nullable=False,
+        default=0,
+        server_default="0",
+    )
+
+    last_recovered_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
     )
 
     last_attempt_started_at: Mapped[datetime | None] = mapped_column(

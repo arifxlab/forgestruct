@@ -2,7 +2,7 @@
 
 **Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-14
+**Last Updated:** 2026-12-15
 
 ## 1. Product Vision
 
@@ -322,7 +322,7 @@ Transformations should be composable without creating unnecessary dependencies b
 
 ## 12. M7 — Asynchronous Processing Infrastructure
 
-**Status: Implemented — Sprint 18 worker operations and recovery; PostgreSQL integration verification pending**
+**Status: Complete — M7 acceptance verification passed on 2026-12-15**
 
 ### Objectives
 
@@ -340,13 +340,20 @@ Expand the existing durable worker foundation into a reusable processing executi
 - Transactional recovery that uses PostgreSQL time and row locks, advances the worker fencing generation, respects retry policy, and preserves file tombstones.
 - React operations dashboard with automatic/manual refresh, filters, diagnostics, and confirmed retry/recovery controls.
 
-### Remaining capabilities
+### M7 reliability closeout
+
+- PostgreSQL worker-process registry for registration and processing readiness, lifecycle, heartbeats, stale detection, and bounded operational history.
+- Graceful worker shutdown, continued polling after recoverable iteration errors, and worker health visibility in operator dashboard and metrics.
+- Automatic expired-lease reclaim records recovery history and advances fencing; exhausted stale work transitions to `needs_attention` with a safe diagnostic code.
+- Dashboard exposes due retry backlog, oldest due retry, worker counts by type, and active operation counts; operator endpoints retain fenced, state-checked retry/recovery.
+
+### Deferred beyond M7
 
 - Generalized reusable scheduling beyond the current operation-specific worker dispatch.
+- Deployment-level process supervision, alert delivery, and Prometheus-compatible time-series export.
 - Broader scheduling/orchestration for additional worker types.
-- Additional queue health metrics and alerting policies.
 
-The durable processing worker currently executes PDF, DOCX, XLSX, CSV, transformation, and file-purge operations. Sprint 18 adds operator visibility and safe recovery without introducing another queue or changing PostgreSQL as the source of truth.
+The processing worker currently executes PDF, DOCX, XLSX, CSV, TXT, transformation, and file-purge operations. Worker liveness is diagnostic; durable operation and lease state remains PostgreSQL-authoritative. M7 does not introduce another queue or microservice.
 
 ## 13. M8 — AI Intelligence Integration
 

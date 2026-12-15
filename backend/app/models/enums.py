@@ -65,6 +65,18 @@ class ProcessingOperationStatus(StrEnum):
     CANCELLED = "cancelled"
 
 
+class WorkerState(StrEnum):
+    STARTING = "starting"
+    READY = "ready"
+    STOPPING = "stopping"
+    STOPPED = "stopped"
+
+
+class WorkerType(StrEnum):
+    REGISTRATION = "registration"
+    PROCESSING = "processing"
+
+
 class StorageWriteIntentObjectKind(StrEnum):
     PERSISTENT_STORAGE = "persistent_storage"
     STAGING_READY = "staging_ready"

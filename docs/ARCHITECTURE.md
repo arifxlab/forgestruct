@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Extraction and transformations reuse the existing processing-operation worker.
+The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Registration and processing use separate worker processes and operation lifecycles.
 
 ## 2. Architectural Principles
 
@@ -142,6 +142,8 @@ ForgeStruct has API request handling, background file registration, and durable 
 The diagram represents logical responsibilities and interactions. It does not represent every internal service call or transaction.
 
 The registration and processing workers are separate processes. Starting the FastAPI application does not automatically start either worker.
+
+Both worker types register `starting`, `ready`, `stopping`, and `stopped` lifecycle states in the PostgreSQL `worker_processes` table and refresh a database-clock heartbeat. This registry is operational diagnostics only: operation ownership remains in each durable operation row, protected by its lease expiration and fencing generation. Redis does not own worker readiness, operation status, retries, or recovery.
 
 ## 5. Application Structure
 
@@ -359,6 +361,8 @@ Retry scheduling uses configurable parameters:
 - Jitter ratio
 
 Fenced transitions prevent stale workers from completing or failing operations after losing ownership.
+
+Claims are selected and acquired transactionally with row locking and `SKIP LOCKED`. When an expired processing lease is reclaimed, the claim transaction increments the fencing generation before assigning the new owner. An expired operation at its configured attempt limit moves to `needs_attention` rather than being claimed again. Recovery preserves storage objects and write intents; it never treats lease expiry as permission to delete or overwrite a possibly valid output.
 
 ### 6.6 Registration Completion
 

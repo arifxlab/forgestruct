@@ -159,7 +159,11 @@ def test_max_upload_size_can_be_configured_using_environment_name(
     assert settings.max_upload_size_bytes == 209715200
 
 
-def test_default_staging_path_is_separate_from_storage() -> None:
+def test_default_staging_path_is_separate_from_storage(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.delenv("STORAGE_LOCAL_PATH", raising=False)
+    monkeypatch.delenv("STAGING_LOCAL_PATH", raising=False)
     settings = build_settings()
 
     assert settings.storage_local_path == "./data/storage"

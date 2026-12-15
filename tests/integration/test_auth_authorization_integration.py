@@ -275,8 +275,11 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 "registration_operations",
                 "processing_operations",
                 "expired_processing_leases",
+                "worker_processes",
             }
             assert metrics_payload["window_days"] == 30
+            assert metrics_payload["worker_processes"]["active_worker_count"] >= 0
+            assert metrics_payload["worker_processes"]["stale_worker_count"] >= 0
             assert metrics_payload["registration_operations"]["by_status"].get("pending", 0) >= 1
             assert metrics_payload["processing_operations"]["by_status"].get("pending", 0) >= 1
             assert (

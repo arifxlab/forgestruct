@@ -17,6 +17,23 @@ Security and runtime settings:
 | `AUTH_LOGIN_ACCOUNT_LIMIT_PER_MINUTE` | `10` | Maximum login requests for one HMAC-pseudonymized account key per minute |
 | `AUTH_LOGIN_MAX_CONCURRENT_VERIFICATIONS` | `4` | Per-process upper bound for concurrent Argon2 verifications |
 | `AUTH_LOGIN_VERIFICATION_WAIT_SECONDS` | `1.0` | Maximum time a login waits for a verification slot |
+| `REGISTRATION_WORKER_LEASE_SECONDS` | `120` | Registration lease duration; renewed while work is active |
+| `REGISTRATION_WORKER_LEASE_RENEWAL_SECONDS` | `30` | Registration lease-renewal interval |
+| `REGISTRATION_WORKER_MAX_ATTEMPTS` | `8` | Maximum registration execution attempts before intervention |
+| `REGISTRATION_RETRY_INITIAL_DELAY_SECONDS` | `5` | Initial bounded registration retry delay |
+| `REGISTRATION_RETRY_BACKOFF_MULTIPLIER` | `2.0` | Registration retry backoff multiplier |
+| `REGISTRATION_RETRY_MAX_DELAY_SECONDS` | `900` | Maximum registration retry delay before jitter |
+| `REGISTRATION_RETRY_JITTER_RATIO` | `0.2` | Bounded random jitter ratio for registration retry delays |
+| `PROCESSING_WORKER_POLL_INTERVAL_SECONDS` | `2` | Delay after an empty processing-worker poll |
+| `PROCESSING_WORKER_LEASE_SECONDS` | `120` | Processing lease duration; renewed while work is active |
+| `PROCESSING_WORKER_LEASE_RENEWAL_SECONDS` | `30` | Processing lease-renewal interval |
+| `PROCESSING_WORKER_MAX_ATTEMPTS` | `8` | Maximum processing execution attempts before intervention |
+| `PROCESSING_RETRY_INITIAL_DELAY_SECONDS` | `5` | Initial bounded processing retry delay |
+| `PROCESSING_RETRY_BACKOFF_MULTIPLIER` | `2.0` | Processing retry backoff multiplier |
+| `PROCESSING_RETRY_MAX_DELAY_SECONDS` | `900` | Maximum processing retry delay before jitter |
+| `PROCESSING_RETRY_JITTER_RATIO` | `0.2` | Bounded random jitter ratio for processing retry delays |
+| `WORKER_HEARTBEAT_INTERVAL_SECONDS` | `10` | Database heartbeat interval for both worker types |
+| `WORKER_STALE_AFTER_SECONDS` | `45` | Liveness threshold; must be at least twice the heartbeat interval |
 | `PROCESSING_PDF_MAX_INPUT_BYTES` | `104857600` | Maximum parser input (100 MiB) |
 | `PROCESSING_PDF_MAX_PAGES` | `1000` | Maximum accepted page count |
 | `PROCESSING_PDF_MAX_OUTPUT_BYTES` | `20971520` | Maximum total extracted UTF-8 text (20 MiB) |
@@ -149,11 +166,13 @@ uv run python -m backend.app.workers.processing
 
 Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX and XLSX threads are not forcibly cancelled at the per-operation timeout; they retain temporary inputs and parser slots until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
 
+Apply Alembic migrations before starting API or worker processes; workers do not run migrations. Both workers register in `worker_processes` with `starting`, `ready`, `stopping`, and `stopped` states. The default heartbeat interval is 10 seconds and the default stale threshold is 45 seconds; the threshold must be at least twice the heartbeat interval. Heartbeat failures are logged and surfaced as stale diagnostics; the worker does not claim that a failed heartbeat canceled work. The registry is PostgreSQL-backed and diagnostic, while operation leases and fencing generations remain the ownership authority. Stopped worker records older than 30 days are pruned on worker startup; dashboards return at most 50 recent process records.
+
 ## Health and metrics
 
 - `GET /health/live` is liveness only and does not query external dependencies.
 - `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
-- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, plus expired processing leases. Restrict this operational endpoint at the network ingress as well as requiring an operator token.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, and worker-process readiness/staleness by type with recent heartbeat ages. Restrict this operational endpoint at the network ingress as well as requiring an operator token.
 
 Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. There is no Prometheus exporter, external metrics service, or high-cardinality time-series retention. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
 
@@ -165,9 +184,11 @@ The formatter does not emit raw log messages, interpolation arguments, exception
 
 ## Retry and stuck-operation investigation
 
-Use the authenticated `/health/metrics` snapshot to see retry totals, status counts, oldest pending/retry age, and currently expired processing leases. Inspect individual durable operation rows using a restricted database account when a specific ID needs investigation. `NEEDS_ATTENTION` indicates attempts were exhausted; the workers emit `registration_attempts_exhausted` or `processing_attempts_exhausted` events. Reconcile only through a reviewed operational procedure—do not manually clear leases or increment fencing generations while workers may still be running.
+Use the platform-operator dashboard and `/health/metrics` to see queue counts, due retry backlog, oldest due retry age, expired processing leases, worker readiness, stale heartbeats, and recent safe failures. The operator endpoints `GET /platform/processing-operations`, `GET /platform/processing-operations/{operation_id}`, and `GET /platform/processing-operations/dashboard` provide bounded inspection; the detail response includes lease generation, recovery count, last recovery time, and sanitized failure information. Ordinary workspace users cannot access these platform-wide routes.
 
-Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. There is no automatic administrative retry/reset API. A lease is recovered by the corresponding worker using database time and existing fencing.
+`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
+
+Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. Do not manually clear leases, edit generations, or remove possibly valid objects to recover work. `needs_attention` requires an operator decision; there is no action that bypasses the normal fenced worker publication path.
 
 ## PDF processing safety and limits
 
@@ -219,6 +240,8 @@ Downgrading revision `3e7268d45f91` removes DOCX result tables. It also restores
 Downgrading revision `a11c5c7e902d` removes XLSX result tables and restores the PDF/DOCX-only operation constraint. Its preflight refuses downgrade while any XLSX operation history or extraction result exists; it does not delete durable rows. Before rollback, export required XLSX results/history and follow an approved retention procedure. An offline SQL-only downgrade is refused because it cannot perform the data-loss preflight.
 
 Downgrading revision `4d91c73a8ef2` removes the project-scoped XLSX-to-CSV idempotency column and restores globally unique idempotency keys. Its preflight refuses the downgrade if any idempotency key is used by more than one project, because global uniqueness could not be restored; the refused downgrade leaves transformation records and generated assets intact. Do not remove transformation or output-asset records merely to make this rollback pass without an approved data-retention procedure.
+
+Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Stop API and worker processes before applying this downgrade; it does not delete durable operation rows, retry schedules, storage objects, or storage write intents.
 
 ## Durable storage-intent cutover and inventory
 
