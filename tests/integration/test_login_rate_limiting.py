@@ -59,7 +59,8 @@ async def test_login_account_throttle_skips_password_verification(
     app.dependency_overrides[get_settings_dependency] = lambda: settings
     verifier = Mock(return_value=False)
     monkeypatch.setattr(auth_api, "verify_password", verifier)
-    source_ip = f"198.51.100.{1 + uuid4().int % 254}"
+    source_octets = uuid4().int.to_bytes(16, "big")
+    source_ip = f"10.{source_octets[-3]}.{source_octets[-2]}.{1 + source_octets[-1] % 254}"
     try:
         transport = ASGITransport(app=app, client=(source_ip, 6123))
         async with AsyncClient(transport=transport, base_url="http://test") as client:

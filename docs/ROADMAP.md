@@ -83,13 +83,13 @@ Establish a reproducible development environment and maintainable repository.
 - Initial engineering documentation.
 - Docker-based infrastructure foundation.
 - Linting, testing, and static type-checking tools.
+- Locked dependency installation instructions and `.env.example` storage/staging paths.
+- GitHub Actions CI for backend lint/format/mypy/migrations/tests and frontend tests/build/OpenAPI checks.
 
 ### Remaining
 
-- Consolidated documentation and milestone alignment.
-- GitHub Actions CI workflow.
-- Clean-checkout verification.
-- Final production-oriented development workflow.
+- Verify a clean-checkout installation after the hosted CI workflow runs; local Windows `npm ci` was blocked by a locked native dependency file.
+- Verify the final setup instructions on a fresh machine, without relying on existing `.venv`, `node_modules`, or running processes.
 
 ## 6. M1 — Backend Foundation
 
@@ -144,17 +144,17 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 - Atomic registration completion.
 - Registration status API.
 - File asset retrieval API.
+- Authenticated original-content retrieval with available-state enforcement, SHA-256/size verification, and post-deletion access revocation.
+- Safe local orphan inventory and explicit dry-run/apply cleanup through the existing storage-write-intent mechanism.
 - Separate registration worker process.
 
 ### Remaining
 
 - Deployment-managed worker supervision and restart policies.
-- Automated staging cleanup.
-- Abandoned upload cleanup.
-- Automated storage/database reconciliation.
-- Full interruption and ambiguous-commit recovery testing.
+- Scheduled staging cleanup and abandoned-upload cleanup (the operator-run inventory/cleanup command is not an automatic scheduler).
+- Automated periodic storage/database reconciliation (safe inventory and cleanup are available as an explicit operator command).
+- Full controlled worker interruption and ambiguous-commit recovery verification.
 - Operational repair tooling.
-- Complete authenticated file-management API.
 - Additional storage backend implementations.
 
 The registration worker currently runs as a separate process and continuously polls for eligible operations. Deployment supervision, operational automation, and broader recovery tooling remain future work.

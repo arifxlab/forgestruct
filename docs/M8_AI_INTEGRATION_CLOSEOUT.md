@@ -18,7 +18,7 @@ Supported settings are:
 
 | Variable | Default | Description |
 |---|---:|---|
-| `AI_PROVIDER` | `none` | `none` or `gemini`; no silent fallback. |
+| `AI_PROVIDER` | `none` | `none`, development/testing-only `mock`, or `gemini`; no silent fallback. |
 | `GEMINI_API_KEY` | unset | Backend-only secret; load from the deployment secret manager. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Gemini model identifier. |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `45` | Provider request timeout. |
@@ -30,7 +30,7 @@ Supported settings are:
 | `AI_MAX_FILES_PER_ANALYSIS` | `10` | Maximum selected project sources. |
 | `AI_MAX_DAILY_REQUESTS_PER_PROJECT` | `25` | Rolling per-project admission limit; idempotent repeats are returned without consuming another request. |
 
-`AI_PROVIDER=none` is fully supported and requires no key. With `AI_PROVIDER=gemini` and no key, application startup and deterministic features remain available while `/ai/capabilities` reports AI as unavailable and analysis submission returns `503`. No provider call occurs at startup. Provider quota, free-tier availability, model support, and data-processing terms may change; verify current Google terms for the deployment account and region.
+`AI_PROVIDER=none` is fully supported and requires no key. The deterministic mock provider performs no network calls and is accepted only with `APP_ENV=development` or `APP_ENV=testing`; staging/production configuration rejects it. With `AI_PROVIDER=gemini` and no key, application startup and deterministic features remain available while `/ai/capabilities` reports AI as unavailable and analysis submission returns `503`. No provider call occurs at startup. Provider quota, free-tier availability, model support, and data-processing terms may change; verify current Google terms for the deployment account and region.
 
 ## Durable lifecycle and consistency
 
@@ -51,6 +51,8 @@ The M8 migration `c8d41e7f2a90` (down revision `7a34d9c2e501`) adds `ai_analyses
 
 ## Verification
 
+The figures below are the original M8 closeout evidence; the stabilization revalidation at the end of this document is the current verification record.
+
 - Backend: `uv run pytest -q` — **965 passed, 15 skipped** in 58.24 seconds. The skips are Windows symbolic-link creation limitations.
 - PostgreSQL integration: durable AI admission/idempotency and project daily limit; actual PostgreSQL claim plus worker executor; checksum-verified text excerpt and deterministic extracted text; secret redaction and prompt-injection boundaries; fenced completion and stale completion rejection; retryable rate limit and permanent quota failure; authorization/tenant isolation; and source-deletion revocation all passed.
 - Frontend: Vitest — **102 passed across 22 files**; TypeScript check and Vite production build passed (`127` modules, Vite `6.4.6`).
@@ -58,7 +60,7 @@ The M8 migration `c8d41e7f2a90` (down revision `7a34d9c2e501`) adds `ai_analyses
 - Static checks: `ruff check backend tests` passed; `ruff format --check` passed for all **26 M8-touched Python files**; `mypy backend` passed for **150 source files**.
 - Database: Alembic current is `c8d41e7f2a90 (head)`; upgrade from M7 head succeeded on the disposable PostgreSQL 17 database. The shared development database was not modified.
 - Runtime: FastAPI started with AI disabled and with Gemini selected but no API key; `/health/live` and `/health/ready` returned `200` in both runs. Mock-provider integration tests completed and persisted an AI result through the real operation worker path.
-- No live Gemini request or browser journey was performed. No API credential was available, and no automated test makes a paid/live provider call.
+- No live Gemini request was performed because no credential was available; no automated test makes a paid/live provider call. The final Edge replay exercised deterministic mock AI but did not complete the entire M0–M8 application journey.
 
 ## Known limitations and deferred work
 
@@ -66,5 +68,12 @@ The M8 migration `c8d41e7f2a90` (down revision `7a34d9c2e501`) adds `ai_analyses
 - No Claude/OpenAI/local adapters, embeddings, vector database, RAG subsystem, autonomous tools, or executable reconstruction.
 - Daily quotas are project-scoped and concurrency is per worker process; there is no cross-worker global limiter or hard token-based billing ledger. Usage metadata is persisted when the provider supplies it.
 - Prompt injection remains a residual probabilistic-model risk despite bounded evidence, redaction, schema validation, citation checks, and the absence of tools/execution.
-- Repository-wide `ruff format --check backend tests` reports 36 files requiring reformatting; `ruff check backend tests` passes, and the M8 integration test updated during the 2026-12-15 audit is formatted. The audit migrated an empty PostgreSQL 17 database to head and `alembic check` reported no schema operations. SQLAlchemy still warns about the existing mutually dependent foreign-key cycle between `file_assets` and `processing_operations`.
+- The earlier audit found 36 Ruff formatting differences and an Alembic cycle warning. Final stabilization formatted all 264 backend/test files, passed lint and format checks, and removed the metadata cycle warning using the existing named FK with `use_alter=True`; fresh migrations and `alembic check` passed without modifying migration history.
 - Full universal software project reconstruction, generated files, and additional providers remain later milestones.
+
+## M0–M8 stabilization revalidation (2026-12-15)
+
+- Backend suite: 1,000 passed, 15 Windows symbolic-link skips; mypy passed for 154 source files.
+- Frontend suite: 113 passed across 23 files; production build and OpenAPI parity passed (46 paths, 57 operations, 81 schemas, 180 local references).
+- Deterministic mock analysis returned structured facts/evidence and model metadata in the Edge replay; provider usage behavior and rejection of mock mode outside development/testing are covered by backend tests.
+- Live Gemini remains unverified; no credential was requested or supplied. Full browser replay and clean frontend installation remain incomplete; see `docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md`.

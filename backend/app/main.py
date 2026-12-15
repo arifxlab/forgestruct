@@ -10,6 +10,7 @@ from backend.app.api.csv_extraction import router as csv_extraction_router
 from backend.app.api.csv_json_transformation import router as csv_json_transformation_router
 from backend.app.api.docx_extraction import router as docx_extraction_router
 from backend.app.api.file_activity import router as file_activity_router
+from backend.app.api.file_content import router as file_content_router
 from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
@@ -56,6 +57,7 @@ app.include_router(project_search_router)
 app.include_router(transformation_capabilities_router)
 app.include_router(project_inventory_router)
 app.include_router(file_activity_router, prefix="/files")
+app.include_router(file_content_router, prefix="/files")
 
 app.include_router(
     pdf_extraction_router,

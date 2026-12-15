@@ -61,9 +61,7 @@ def test_capability_contract_lists_registry_formats_and_metadata(
 ) -> None:
     project_id = uuid4()
 
-    response = client.get(
-        f"/projects/{project_id}/transformation-capabilities?source_format=xlsx"
-    )
+    response = client.get(f"/projects/{project_id}/transformation-capabilities?source_format=xlsx")
 
     capabilities = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="xlsx")
     assert response.status_code == 200
@@ -84,9 +82,7 @@ def test_capability_contract_lists_registry_formats_and_metadata(
 
 
 def test_capability_discovery_exposes_csv_to_json_from_registry(client: TestClient) -> None:
-    response = client.get(
-        f"/projects/{uuid4()}/transformation-capabilities?source_format=csv"
-    )
+    response = client.get(f"/projects/{uuid4()}/transformation-capabilities?source_format=csv")
 
     capabilities = XLSX_CSV_TRANSFORMATION_REGISTRY.capabilities(source_format="csv")
     assert response.status_code == 200
@@ -128,9 +124,7 @@ def test_capability_discovery_exposes_json_to_csv_from_registry(client: TestClie
 
 
 def test_unsupported_format_filter_is_rejected(client: TestClient) -> None:
-    response = client.get(
-        f"/projects/{uuid4()}/transformation-capabilities?source_format=pptx"
-    )
+    response = client.get(f"/projects/{uuid4()}/transformation-capabilities?source_format=pptx")
 
     assert response.status_code == 422
 
@@ -139,8 +133,7 @@ def test_supported_formats_without_a_registered_pair_return_no_capabilities(
     client: TestClient,
 ) -> None:
     response = client.get(
-        f"/projects/{uuid4()}/transformation-capabilities"
-        "?source_format=xlsx&target_format=pdf"
+        f"/projects/{uuid4()}/transformation-capabilities?source_format=xlsx&target_format=pdf"
     )
 
     assert response.status_code == 200

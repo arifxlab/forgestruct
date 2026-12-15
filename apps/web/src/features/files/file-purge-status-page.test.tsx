@@ -25,7 +25,6 @@ function renderStatusPage(status: string, lastErrorCode: string | null = null) {
   render(
     <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: false } } })}>
       <MemoryRouter
-        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
         initialEntries={["/workspaces/workspace-1/projects/project-1/file-purges/purge-1"]}
       >
         <Routes>

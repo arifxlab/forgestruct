@@ -27,6 +27,7 @@ The following capabilities are implemented in the current codebase.
 - Local filesystem storage backend.
 - Storage abstraction designed for additional backends.
 - File registration status and asset retrieval endpoints.
+- Authenticated original-content retrieval with SHA-256 verification, no-store headers, and deleted-asset revocation.
 - Password-based authentication with Argon2id hashes and signed bearer tokens.
 - Workspace membership roles enforced on project, file, registration, processing, and extraction APIs.
 
@@ -199,10 +200,10 @@ Set `AI_PROVIDER=none` for the default AI-disabled mode; no AI credential is nee
 
 ### Prerequisites
 
-- Python 3.12
+- Python 3.12.x (the repository pins 3.12.14 through `.python-version`)
 - uv
 - Docker Desktop
-- Node.js and npm
+- Node.js 22.12+ (22.x) or 24.x, with npm
 - Git
 
 ### Configure and install
@@ -217,7 +218,7 @@ Keep the existing `.env` if you already have one. For a new local database, repl
 Install the Python and frontend dependencies from the repository root:
 
 ```powershell
-uv sync
+uv sync --locked
 npm --prefix apps\web ci
 ```
 
@@ -306,6 +307,7 @@ Run linting:
 
 ```powershell
 uv run ruff check backend tests
+uv run ruff format --check backend tests
 ```
 
 Run static type checking:
@@ -318,6 +320,9 @@ Run the test suite:
 
 ```powershell
 uv run pytest -v
+npm --prefix apps\web test
+npm --prefix apps\web run build
+npm --prefix apps\web run check:api
 ```
 
 Check database migration consistency:
@@ -328,7 +333,7 @@ uv run alembic check
 
 ## Project Status
 
-**Current implementation:** M8 — optional AI intelligence is integrated with durable asynchronous processing. See [`docs/M8_AI_INTEGRATION_CLOSEOUT.md`](docs/M8_AI_INTEGRATION_CLOSEOUT.md) for scope and verification. Hard parser memory/CPU isolation and full project reconstruction remain deferred.
+**Current implementation:** M8 — optional AI intelligence is integrated with durable asynchronous processing. M0/M2 stabilization remains in progress; do not begin M9 until the limitations in [`docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md`](docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md) are closed. Hard parser memory/CPU isolation and full project reconstruction remain deferred.
 
 ### Completed engineering work
 
@@ -338,6 +343,7 @@ uv run alembic check
 - Durable registration lifecycle and worker infrastructure.
 - Permanent storage publication and recovery handling.
 - File asset retrieval API.
+- Authenticated original file-content retrieval with post-deletion access revocation.
 - Content-based format detection.
 - PDF extraction engine.
 - Storage-backed PDF asset processing.
@@ -350,27 +356,29 @@ uv run alembic check
 
 ### Current verification
 
-**Last verified:** 2026-12-15, Windows x64, Python 3.12.x.
+**Last verified:** 2026-12-15, Windows x64, Python 3.12.14, Node 24.19.0.
 
 | Check | Result |
 |---|---|
-| Full backend suite on fresh PostgreSQL 17 | 965 passed, 15 skipped, 0 failed |
-| Frontend Vitest suite | 102 passed across 22 files |
-| TypeScript and Vite production build | Passed |
-| OpenAPI contract check | Passed: 42 paths, 53 operations, 78 schemas, 170 local references |
-| Targeted Ruff, format, and mypy checks | Passed for M8 modules |
-| Fresh database migration from M7 head | Passed; M8 revision `c8d41e7f2a90` |
-| Repository-wide `ruff format --check` | Reports legacy formatting differences outside the M8-touched files |
-| Alembic `check` | Reports the existing `file_assets.deleted_at` timezone type drift; M8 itself matches the fresh database schema |
+| Full backend suite on disposable PostgreSQL 17/Redis | 1,000 passed, 15 Windows symlink skips, 0 failed |
+| Frontend Vitest suite | 113 passed across 23 files |
+| TypeScript and Vite production build | Passed; 137 modules transformed |
+| OpenAPI contract check | Passed: 46 paths, 57 operations, 81 schemas, 180 local references |
+| Frontend dependency audit | 0 vulnerabilities; patched React Router 7.18.7 and Vitest 5.1.2 |
+| Ruff lint and format checks | Passed across `backend` and `tests`; 264 files formatted, no exclusions |
+| Mypy | Passed; 154 source files |
+| Fresh database migration | Passed through `c8d41e7f2a90`; `alembic check` reports no schema drift or cycle warning |
+| CI workflow | Added for Python and Node 22.12/24; hosted GitHub execution remains pending |
+| Clean frontend reinstall | `npm ci` could not replace locked native `lightningcss`/Rollup files in the existing Windows worktree; no process was force-killed |
 | Gemini live request | Not run; no API credential was available |
 
-All 15 skips are Windows symbolic-link creation checks. Integration coverage includes real PostgreSQL claim/completion/fencing with a deterministic provider and does not make paid provider calls. No browser journey or live Gemini request was performed.
+All 15 skips are Windows symbolic-link creation checks. Integration coverage includes PostgreSQL claim/completion/fencing and deterministic mock-provider analysis; no paid Gemini request was made. Edge covered a partial local journey, but the complete controlled replay (including deletion and worker interruption) was not completed; see the stabilization closeout.
 
-The focused checks overlap with the full-suite result. Migration was applied only to a disposable database; the shared development database was not modified. No OS-level parser sandbox or live Gemini integration is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+The focused checks overlap with the full-suite result. Migrations were applied only to disposable databases; the shared development database was not modified. No clean frontend reinstall, complete browser replay, live Gemini integration, or OS-level parser sandbox is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md) and the [final stabilization closeout](docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md).
 
 ## Roadmap
 
-The next development increments build on the completed M8 AI integration.
+M9 remains planned and must not begin until M0–M8 stabilization acceptance is complete.
 
 Planned areas include:
 

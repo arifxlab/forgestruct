@@ -107,9 +107,7 @@ def _check_cell_limits(
 ) -> None:
     if any(len(value.encode("utf-8")) > max_cell_bytes for value in row):
         raise TransformationAdapterResourceLimitError("CSV input exceeds the cell size limit.")
-    if max_cell_characters is not None and any(
-        len(value) > max_cell_characters for value in row
-    ):
+    if max_cell_characters is not None and any(len(value) > max_cell_characters for value in row):
         raise TransformationAdapterResourceLimitError(
             "CSV input exceeds the XLSX cell character limit."
         )
@@ -285,11 +283,11 @@ def serialize_xlsx_as_json(request: TransformationInput) -> bytes:
 
 def _html_document(content: str) -> bytes:
     return (
-        "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\">"
-        "<meta http-equiv=\"Content-Security-Policy\" "
+        '<!doctype html><html lang="en"><head><meta charset="utf-8">'
+        '<meta http-equiv="Content-Security-Policy" '
         "content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; "
         "form-action 'none'; frame-ancestors 'none'\">"
-        "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">"
+        '<meta name="viewport" content="width=device-width, initial-scale=1">'
         "<title>Transformed file</title><style>body{font-family:system-ui,sans-serif;"
         "margin:2rem;color:#1f2937}table{border-collapse:collapse}th,td{border:1px solid "
         "#cbd5e1;padding:.4rem .6rem;text-align:left;white-space:pre-wrap}pre{white-space:pre-wrap;"

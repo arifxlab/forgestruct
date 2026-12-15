@@ -107,7 +107,12 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     deletion_operation_id: Mapped[UUID | None] = mapped_column(
-        ForeignKey("processing_operations.id", ondelete="RESTRICT"),
+        ForeignKey(
+            "processing_operations.id",
+            name="fk_file_assets_deletion_operation_id_processing_operations",
+            ondelete="RESTRICT",
+            use_alter=True,
+        ),
         nullable=True,
         index=True,
     )

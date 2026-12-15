@@ -1,10 +1,12 @@
 # ForgeStruct M0–M8 Comprehensive QA Audit
 
+> **Status:** The initial audit below is retained as historical evidence. Its final verdict and the Ruff/Alembic findings are superseded by the final stabilization addendum at the end of this document.
+
 - **Audit date:** 2026-12-15
 - **Baseline:** `022c2ebed592a8f6d371983b83f4648e0aedbb04` (`origin/main` at audit start and after final fetch)
 - **Working copy:** Isolated worktree `junie/m0-m8-qa-audit`; original checkout was not edited.
 
-**Overall verdict:** **PASS WITH LIMITATIONS** — backend and prior M6 browser evidence verify the core paths, and no unresolved P0/P1 code defect was found. The current M0–M8 Edge replay was blocked by conflicting QA worker processes; M0 and M2 also remain explicitly incomplete.
+**Historical verdict (superseded):** **PASS WITH LIMITATIONS** — see the final stabilization addendum for the current acceptance decision.
 
 ## Executive assessment
 
@@ -126,8 +128,43 @@ This is not a production-readiness approval. M0 and M2 are still `In Progress` i
 - `docs/M8_AI_INTEGRATION_CLOSEOUT.md` and `docs/ROADMAP.md` — replace stale Alembic-drift and Ruff-format counts with current audit evidence; existing milestone statuses remain unchanged.
 - `docs/M0_M8_COMPREHENSIVE_QA_AUDIT.md` — this report.
 
-## Final milestone and release-readiness verdict
+## Historical milestone and release-readiness verdict (superseded)
 
 **PASS WITH LIMITATIONS.** No unresolved critical or high defects were found, and the essential local file, extraction, search, transformation, authorization, deletion, and deterministic-AI-disabled workflows were verified. The M6 activity-route defect is fixed with regression coverage.
 
-M0 and M2 must remain **In Progress**, and M3/M4 closeout remains pending as the roadmap states. Proceeding to M9 feature development is reasonable with this evidence, but production release readiness is **not** established until the documented M0/M2 operational gaps, the single-worker/shared-staging Edge replay, and deferred verification are addressed.
+M0 and M2 must remain **In Progress**, and M3/M4 closeout remains pending as the roadmap states. The recommendation to proceed to M9 has been superseded by the stabilization addendum below.
+
+## Final stabilization addendum (2026-12-15)
+
+**Current baseline:** `ec90834c5a31a5df2f6b299760f2150be6667701` (`origin/main` at stabilization start).
+**Current verdict: M0–M8 NOT COMPLETE.** M9 was not started.
+
+### Updated findings
+
+- **M0:** Added `.github/workflows/ci.yml`, locked setup instructions, Node engine metadata, staging configuration, and full local verification. Clean `npm ci` remained blocked by locked native `lightningcss`/Rollup files in the existing Windows worktree; hosted CI and a new clone remain unverified. M0 stays In Progress.
+- **M2:** Added `GET /files/{file_asset_id}/content` with existing reader authorization, available-state enforcement, pre-copy storage metadata checks, bounded size, SHA-256 verification before and after the private temporary copy, attachment/no-store/nosniff headers, and cleanup. Automated tests cover tampering, oversized content, unauthenticated/cross-workspace access, and denial after deletion. The existing operator orphan inventory/cleanup command was confirmed; it is not a scheduled service. M2 stays In Progress pending full controlled Edge lifecycle and worker-interruption acceptance.
+- **Interrupted `staging_object_missing`:** the earlier failure was not reproduced in a fresh controlled browser replay, so its root cause remains unconfirmed and it is not declared fixed. The local QA database contained multiple prior browser/stabilization databases; further repeated browser runs were stopped rather than adding competing workers.
+- **Alembic:** all 19 historical revisions applied to a fresh PostgreSQL 17 database through `c8d41e7f2a90`. `alembic check` reports no schema drift or cycle warning after `use_alter=True` was added to the existing named FK; no migration history was changed.
+- **Ruff:** the 36-file formatting backlog was formatted; `ruff check` and `ruff format --check` pass across all 264 Python files with no exclusions.
+- **Frontend dependency security:** the original npm lockfile had two critical, one high, and two moderate audit findings. React Router `7.18.7` and Vitest `5.1.2` were applied with a refreshed lockfile; `npm audit` now reports zero vulnerabilities and the frontend suite/build pass.
+- **Rate-limit regression isolation:** the test-only source address now uses a much larger private IPv4 space after a stale Redis key caused a collision; assertions were preserved.
+
+### Current verification
+
+| Check | Current result |
+|---|---|
+| Backend | 1,000 passed, 15 Windows symlink skips, 0 failed (54.42s) on disposable PostgreSQL 17/Redis |
+| Focused M2/AI/auth regressions | 27 passed in 5.36s |
+| Frontend | 113 Vitest tests passed across 23 files |
+| TypeScript / production build | Passed; 137 modules transformed |
+| OpenAPI parity | Passed: 46 paths, 57 operations, 81 schemas, 180 local references |
+| Mypy | Passed for 154 backend source files |
+| Ruff | Lint and format passed across 264 files; no exclusions |
+| Migration | Fresh upgrade through head; `alembic check` reports no new operations or FK-cycle warning |
+| Browser | Partial Edge evidence only; full clean upload/extraction/transformation/search/AI/deletion/worker-recovery journey not completed |
+| Live Gemini | Not run; no credential requested or supplied |
+| Clean install / hosted CI | Pending; local Windows `npm ci` was blocked by the locked native file, and hosted CI has not run |
+
+Edge did verify authentication, project creation, partial extraction/transformation/search/AI paths, and a 27-byte original-content response with matching SHA-256 and expected security headers. This does not satisfy the requested complete browser replay. The full acceptance matrix and remaining limitations are in `docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md` and `docs/M2_FILE_MANAGEMENT_CLOSEOUT.md`.
+
+**Final milestone decision:** M0, M2, and M3/M4 closeout are not fully accepted; do not begin M9 until clean-checkout setup and the remaining M2 browser/operational acceptance are complete.

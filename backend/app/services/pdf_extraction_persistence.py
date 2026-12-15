@@ -41,15 +41,11 @@ async def persist_pdf_extraction(
 
     async with session.begin():
         asset = await session.scalar(
-            select(FileAsset)
-            .where(FileAsset.id == file_asset_id)
-            .with_for_update()
+            select(FileAsset).where(FileAsset.id == file_asset_id).with_for_update()
         )
 
         if asset is None:
-            raise PdfExtractionAssetNotFoundError(
-                f"File asset '{file_asset_id}' does not exist."
-            )
+            raise PdfExtractionAssetNotFoundError(f"File asset '{file_asset_id}' does not exist.")
 
         if asset.status != FileAssetStatus.AVAILABLE:
             raise PdfExtractionAssetNotAvailableError(
@@ -57,9 +53,7 @@ async def persist_pdf_extraction(
             )
 
         existing_extraction = await session.scalar(
-            select(PdfExtraction.id).where(
-                PdfExtraction.file_asset_id == file_asset_id
-            )
+            select(PdfExtraction.id).where(PdfExtraction.file_asset_id == file_asset_id)
         )
 
         if existing_extraction is not None:

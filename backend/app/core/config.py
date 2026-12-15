@@ -166,7 +166,7 @@ class Settings(BaseSettings):
     project_inventory_max_nesting_depth: int = Field(default=64, gt=0, le=256)
 
     # Optional AI analysis
-    ai_provider: Literal["none", "gemini"] = "none"
+    ai_provider: Literal["none", "gemini", "mock"] = "none"
     gemini_api_key: SecretStr | None = None
     gemini_model: str = "gemini-3.8-flash"
     ai_request_timeout_seconds: float = Field(default=45.0, gt=0.0, le=300.0)
@@ -254,6 +254,9 @@ class Settings(BaseSettings):
 
             if len(self.secret_key.get_secret_value()) < 32:
                 raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
+
+        if self.ai_provider == "mock" and self.app_env not in {"development", "testing"}:
+            raise ValueError("AI_PROVIDER=mock is only available in development or testing.")
 
         if self.jwt_signing_key is not None:
             signing_key = self.jwt_signing_key.get_secret_value()

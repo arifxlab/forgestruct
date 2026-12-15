@@ -165,9 +165,7 @@ def supported_project_file(filename: str) -> bool:
     basename = filename.replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip().casefold()
     suffix = Path(basename).suffix.casefold()
     return (
-        basename.endswith(".zip")
-        or basename in _SOURCE_FILE_NAMES
-        or suffix in _SOURCE_FILE_TYPES
+        basename.endswith(".zip") or basename in _SOURCE_FILE_NAMES or suffix in _SOURCE_FILE_TYPES
     )
 
 

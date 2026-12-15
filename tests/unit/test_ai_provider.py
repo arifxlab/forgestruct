@@ -13,7 +13,7 @@ from backend.app.ai.providers import gemini as gemini_module
 from backend.app.ai.providers.base import AIProviderError
 from backend.app.ai.providers.gemini import GeminiProvider, _http_error
 from backend.app.ai.providers.mock import DeterministicMockProvider
-from backend.app.ai.providers.registry import provider_diagnostics
+from backend.app.ai.providers.registry import create_ai_provider, provider_diagnostics
 from backend.app.ai.safety import is_sensitive_filename, redact_sensitive_content
 from backend.app.core.config import Settings
 from pydantic import SecretStr, ValidationError
@@ -121,6 +121,38 @@ def test_gemini_api_key_is_secret_and_model_is_configurable() -> None:
 def test_unknown_provider_is_rejected_without_fallback() -> None:
     with pytest.raises(ValidationError):
         build_settings(ai_provider="openai")
+
+
+@pytest.mark.asyncio
+async def test_deterministic_mock_provider_is_available_without_network_access() -> None:
+    settings = build_settings(ai_provider="mock", app_env="testing")
+
+    assert provider_diagnostics(settings) == {
+        "provider": "mock",
+        "model": "deterministic-test-provider",
+        "status": "configured",
+        "available": True,
+        "configured": True,
+    }
+
+    response = await create_ai_provider(settings).analyze(provider_request())
+
+    assert response.provider == "mock"
+    assert response.model == "deterministic-test-provider"
+    assert response.usage.input_tokens == 0
+    assert response.usage.output_tokens == 0
+
+
+@pytest.mark.parametrize("app_env", ["staging", "production"])
+def test_deterministic_mock_provider_is_rejected_outside_local_environments(
+    app_env: str,
+) -> None:
+    with pytest.raises(ValidationError, match="only available in development or testing"):
+        build_settings(
+            ai_provider="mock",
+            app_env=app_env,
+            secret_key="test-secret-key-long-enough-for-production-validation",
+        )
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,7 @@ function renderResults() {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <CsvExtractionResults
           fileAssetId="file-1"
           workspaceId="workspace-1"

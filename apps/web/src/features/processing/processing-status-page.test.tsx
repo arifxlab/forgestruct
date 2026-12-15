@@ -33,7 +33,6 @@ describe("processing status page", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           initialEntries={[
             "/workspaces/workspace-1/projects/project-1/files/asset-1/operations/operation-1",
           ]}
@@ -76,7 +75,6 @@ describe("processing status page", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           initialEntries={[
             "/workspaces/workspace-1/projects/project-1/files/asset-1/operations/csv-operation",
           ]}
@@ -117,7 +115,6 @@ describe("processing status page", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           initialEntries={[
             "/workspaces/workspace-1/projects/project-1/files/asset-1/operations/csv-operation",
           ]}
@@ -156,7 +153,6 @@ describe("processing status page", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           initialEntries={[
             "/workspaces/workspace-1/projects/project-1/files/asset-1/operations/csv-operation",
           ]}
@@ -196,7 +192,6 @@ describe("processing status page", () => {
     render(
       <QueryClientProvider client={queryClient}>
         <MemoryRouter
-          future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
           initialEntries={[
             "/workspaces/workspace-1/projects/project-1/files/asset-1/operations/text-operation",
           ]}

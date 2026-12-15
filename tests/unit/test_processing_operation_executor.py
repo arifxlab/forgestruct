@@ -723,9 +723,7 @@ async def test_registered_transformation_uses_shared_worker_and_completion(
         target_format=TransformationFormat.XLSX,
         content=b"xlsx-content",
         output_extension=".xlsx",
-        output_media_type=(
-            "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-        ),
+        output_media_type=("application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"),
         size_bytes=12,
         sha256="0" * 64,
         provenance={"source_file_asset_id": str(claim.file_asset_id)},

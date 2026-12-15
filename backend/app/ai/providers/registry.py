@@ -2,11 +2,15 @@ from collections.abc import Callable
 
 from backend.app.ai.providers.base import AIProvider, AIProviderUnavailableError
 from backend.app.ai.providers.gemini import GeminiProvider
+from backend.app.ai.providers.mock import DeterministicMockProvider
 from backend.app.core.config import Settings
 
 ProviderFactory = Callable[[Settings], AIProvider]
 
-PROVIDER_REGISTRY: dict[str, ProviderFactory] = {"gemini": GeminiProvider}
+PROVIDER_REGISTRY: dict[str, ProviderFactory] = {
+    "gemini": GeminiProvider,
+    "mock": lambda _settings: DeterministicMockProvider(),
+}
 
 
 def provider_diagnostics(settings: Settings) -> dict[str, object]:
@@ -17,6 +21,14 @@ def provider_diagnostics(settings: Settings) -> dict[str, object]:
             "status": "disabled",
             "available": False,
             "configured": False,
+        }
+    if settings.ai_provider == "mock":
+        return {
+            "provider": "mock",
+            "model": "deterministic-test-provider",
+            "status": "configured",
+            "available": True,
+            "configured": True,
         }
     if settings.ai_provider == "gemini" and settings.gemini_api_key is None:
         return {

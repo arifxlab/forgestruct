@@ -48,12 +48,21 @@ The following verification was reported for the completed M5 implementation:
 
 Migration `f0e2d17c8a9b` (`add_extraction_provenance_and_txt`) was applied and verified on a disposable PostgreSQL database only. It adds shared extraction provenance and TXT extraction persistence and operation support. No shared development database was migrated.
 
-Schema comparison also reported the existing `file_assets.deleted_at` timezone-type mismatch (`TIMESTAMP(timezone=True)` versus `DateTime()`); this unrelated drift was not changed. Alembic additionally warned about unresolved foreign-key cycles between `file_assets` and `processing_operations` during that check. No follow-up migration was generated for these pre-existing schema issues.
+The original M5 verification reported `file_assets.deleted_at` timezone drift and an Alembic foreign-key-cycle warning. Final stabilization revalidation on a fresh PostgreSQL 17 database found no schema drift or cycle warning after making the existing named deletion-operation foreign key use `use_alter=True`; no migration revision or history was changed.
 
 ## Limitations and deferred work
 
 - TXT currently supports UTF-8 and BOM-marked UTF-16 only.
 - Timeouts on thread-backed parsers bound the caller's wait but do not forcibly terminate a thread that is already running; parser ownership and resources remain tracked until it exits.
-- The existing `file_assets.deleted_at` timezone-type drift remains unchanged; Alembic also reported the foreign-key-cycle warning noted above.
+- OS-level parser sandboxing and hard memory/CPU limits remain outside M5; the historical Alembic warning is resolved as documented above.
 - OCR, scanned-document recognition, image extraction, advanced reconstruction, AI extraction, embeddings, and XLS/XLSB processing remain future work outside M5.
 - Spreadsheet editing, formatting, charts, and formula calculation also remain future work outside M5.
+
+## Stabilization revalidation (2026-12-15)
+
+- Backend: 1,000 passed, 15 Windows symbolic-link skips, 0 failed on the disposable PostgreSQL 17/Redis setup.
+- Frontend: 113 Vitest tests passed across 23 files; TypeScript and the production Vite build passed.
+- Static checks: Ruff lint and format passed across all 264 Python files; mypy passed for 154 backend source files.
+- OpenAPI parity passed with 46 paths, 57 operations, 81 schemas, and 180 local references.
+- `alembic upgrade head` applied all 19 revisions to a fresh database; `alembic check` reported no new upgrade operations and no cycle warning.
+- The complete browser extraction replay was not repeated; see `docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md` for current browser evidence and limitations.

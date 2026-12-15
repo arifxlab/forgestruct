@@ -185,6 +185,37 @@ Operation claims remain authoritative in the operation tables. A PostgreSQL tran
 
 Platform operators can inspect the aggregate dashboard and paginated operation records, inspect one operation's safe failure and recovery details, schedule an eligible failed operation for retry, or recover an expired processing lease. These actions recheck state under a row lock; recovery does not bypass fencing or remove storage objects. Existing M2 storage write intents and cleanup remain responsible for reconciling interrupted publication.
 
+### 2.6 Authenticated original file-content retrieval
+
+```text
+GET /files/{file_asset_id}/content
+       |
+       v
+Require authenticated workspace reader
+       |
+       v
+Load AVAILABLE FileAsset and recorded storage location
+       |
+       v
+Inspect actual stored size/SHA-256 under object gate; enforce upload limit
+       |
+       v
+Copy original bytes to generated private temporary path
+       |
+       v
+Verify copied byte count and SHA-256 again
+       |
+       v
+Return application/octet-stream attachment
+  Cache-Control: private, no-store
+  X-Content-Type-Options: nosniff
+       |
+       v
+Remove temporary copy after response delivery
+```
+
+Missing, deleted, tombstoned, or cross-workspace assets return the same `404`. A missing stored object returns `404`; an integrity mismatch returns `409`. The route never exposes the storage key, never serves content inline, and never modifies the persistent original.
+
 ## 3. File Upload and Registration
 
 ### 3.1 Upload Endpoint

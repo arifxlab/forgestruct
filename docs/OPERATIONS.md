@@ -152,7 +152,11 @@ Roles and capabilities:
 
 Owners/admins use `GET` and `POST /workspaces/{workspace_id}/members`, `PATCH /workspaces/{workspace_id}/members/{membership_id}`, and `DELETE` on the same membership path. A workspace must retain at least one owner. Only provisioned users can be added; membership operations do not create credentials.
 
-All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata, processing-operation polling, PDF, DOCX, and XLSX extraction admission/results, and membership administration. XLSX worksheet-cell queries are scoped through the supplied file asset and its extraction; a guessed worksheet ID from another asset returns 404. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
+All existing tenant routes check workspace membership at the API boundary: project upload/registration polling, file metadata and original-content retrieval, processing-operation polling, PDF, DOCX, and XLSX extraction admission/results, and membership administration. XLSX worksheet-cell queries are scoped through the supplied file asset and its extraction; a guessed worksheet ID from another asset returns 404. A user outside a workspace gets the same generic 404 for guessed and nonexistent tenant resource IDs. An authenticated viewer attempting a write, or a non-manager accessing membership administration inside their workspace, receives 403. Authentication is intentionally a compatibility change: callers must now supply bearer tokens.
+
+## Original file-content retrieval
+
+`GET /files/{file_asset_id}/content` requires an authenticated workspace reader and serves only an `AVAILABLE` asset. The API resolves the storage backend recorded on the asset and inspects actual stored size/SHA-256 under the existing object gate before allocating a temporary copy. It rejects metadata/limit mismatches, copies the original into a private generated temporary directory, verifies the copied bytes again, then returns an attachment as `application/octet-stream` with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. It does not modify the source object. Missing, deleted, tombstoned, or cross-workspace assets return the same `404`; inconsistent stored bytes return `409`. The temporary copy is removed after response delivery.
 
 ## API, worker lifecycle, and shutdown
 
@@ -192,11 +196,11 @@ Registration and processing attempt counts, lease state, `next_attempt_at`, safe
 
 ## Optional AI analysis
 
-AI is opt-in. The default `AI_PROVIDER=none` requires no provider key and leaves upload, registration, deterministic extraction, transformations, and project inventory fully functional. `AI_PROVIDER=gemini` configures the official Gemini Interactions REST adapter; missing credentials do not prevent application startup, but `/ai/capabilities` reports `unavailable` and admission returns `503` until credentials are configured. No provider request is made during startup or by the normal deterministic-processing paths.
+AI is opt-in. The default `AI_PROVIDER=none` requires no provider key and leaves upload, registration, deterministic extraction, transformations, and project inventory fully functional. `AI_PROVIDER=mock` selects the deterministic no-network provider and is permitted only with `APP_ENV=development` or `APP_ENV=testing`; staging/production configuration rejects it. `AI_PROVIDER=gemini` configures the official Gemini Interactions REST adapter; missing credentials do not prevent application startup, but `/ai/capabilities` reports `unavailable` and admission returns `503` until credentials are configured. No provider request is made during startup or by the normal deterministic-processing paths.
 
 | Environment variable | Default | Purpose |
 |---|---:|---|
-| `AI_PROVIDER` | `none` | `none` or `gemini`; no implicit fallback is performed. |
+| `AI_PROVIDER` | `none` | `none`, local/test-only `mock`, or `gemini`; no implicit fallback is performed. |
 | `GEMINI_API_KEY` | unset | Backend-only secret for Gemini; load it through the deployment secret manager. |
 | `GEMINI_MODEL` | `gemini-3.8-flash` | Provider model identifier. |
 | `AI_REQUEST_TIMEOUT_SECONDS` | `45` | Bounded provider request timeout. |
@@ -267,6 +271,7 @@ CSV-to-XLSX explicitly writes all cell values as strings, and JSON-to-XLSX also 
 - Membership management is workspace-wide; there is no invitation lifecycle or audit-history table.
 - Metrics are synchronous aggregate database queries over a 30-day indexed rolling window and should also be protected from public high-rate traffic by ingress controls.
 - Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
+- Staging/orphan inventory and safe cleanup are operator-run maintenance commands, not a scheduled reconciliation service; review and apply the dry-run plan explicitly.
 - PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
 - DOCX parsing runs in bounded threads, but timeout cannot forcibly stop a running parser and does not provide hard memory/CPU isolation.
 - XLSX parsing runs in a separate bounded thread pool, but read-only mode and application limits do not provide hard memory/CPU isolation; shared strings and workbook metadata remain in memory.

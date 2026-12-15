@@ -94,14 +94,17 @@ def _transformation_output_filename(
 ) -> str:
     if worksheet_name is not None:
         return _output_filename(source_filename, worksheet_name)
-    source_stem = re.sub(
-        r'[<>:"/\\|?*\x00-\x1f]',
-        "_",
-        Path(source_filename).stem,
-    ).strip(" .") or "file"
+    source_stem = (
+        re.sub(
+            r'[<>:"/\\|?*\x00-\x1f]',
+            "_",
+            Path(source_filename).stem,
+        ).strip(" .")
+        or "file"
+    )
     filename = f"{source_stem}{output_extension}"
     if len(filename) > 255:
-        filename = f"{filename[:255 - len(output_extension)]}{output_extension}"
+        filename = f"{filename[: 255 - len(output_extension)]}{output_extension}"
     return filename
 
 
@@ -178,8 +181,7 @@ def _validate_output_provenance(
     source_sha256: str | None = None,
 ) -> None:
     if transformation_output is not None and (
-        transformation_output.provenance.get("source_file_asset_id")
-        != str(source_file_asset_id)
+        transformation_output.provenance.get("source_file_asset_id") != str(source_file_asset_id)
         or (
             source_worksheet_id is not None
             and transformation_output.provenance.get("source_worksheet_id")
@@ -271,8 +273,7 @@ async def complete_xlsx_csv_transformation(
         expected_identifier = (
             result.transformation_output.transformation_id
             if isinstance(result, RegisteredTransformationResult)
-            else
-            "xlsx-to-csv"
+            else "xlsx-to-csv"
             if isinstance(result, XlsxCsvTransformationResult)
             else CSV_TO_JSON_TRANSFORMATION_ID
             if isinstance(result, CsvJsonTransformationResult)

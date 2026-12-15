@@ -255,9 +255,7 @@ async def test_parser_timeout_retains_temporary_input_until_thread_finishes(
     input_directory = DocxInputDirectory()
     path = input_directory.path / "input.docx"
     path.write_bytes(b"parser fixture")
-    execution = asyncio.create_task(
-        extract_docx(path, settings, input_directory=input_directory)
-    )
+    execution = asyncio.create_task(extract_docx(path, settings, input_directory=input_directory))
     try:
         assert await asyncio.to_thread(parser_started.wait, 1)
         with pytest.raises(DocxResourceLimitError) as timeout_error:

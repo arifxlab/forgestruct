@@ -408,6 +408,10 @@ The extraction service obtains a temporary local copy of the stored object. PDF 
 
 This separates document processing from permanent storage implementation details.
 
+### 7.4 Original File-Content Retrieval
+
+`GET /files/{file_asset_id}/content` uses the asset's recorded storage backend and is guarded by the shared file-reader authorization dependency. It serves only available assets, inspects actual size/SHA-256 under the storage object's existing gate before allocating a temporary path, then copies and verifies the response bytes again before returning an attachment. The response is `application/octet-stream`, `private, no-store`, and `nosniff`; a background task removes the temporary copy after delivery. Deleted/tombstoned assets are not retrievable, and the original object is never modified.
+
 ## 8. PDF Processing Architecture
 
 PDF processing is divided into three primary responsibilities.

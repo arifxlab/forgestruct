@@ -320,9 +320,7 @@ async def test_added_registered_pairs_publish_outputs_through_the_worker(
         settings=settings,
         worker_id=f"registered-pairs-worker-{uuid4()}",
     )
-    for index, (asset, identifier, options, extension, media_type) in enumerate(
-        conversions
-    ):
+    for index, (asset, identifier, options, extension, media_type) in enumerate(conversions):
         transformation = await admit_registered_transformation(
             db_session,
             source_file_asset_id=asset.id,

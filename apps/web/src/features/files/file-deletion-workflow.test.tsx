@@ -89,7 +89,6 @@ function renderFileRoutes(queryClient = new QueryClient({
   render(
     <QueryClientProvider client={queryClient}>
       <MemoryRouter
-        future={{ v7_startTransition: true, v7_relativeSplatPath: true }}
         initialEntries={["/workspaces/workspace-1/projects/project-1/files"]}
       >
         <Routes>

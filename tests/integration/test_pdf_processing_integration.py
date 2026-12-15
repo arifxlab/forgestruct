@@ -84,9 +84,7 @@ async def test_process_file_asset_pdf_extracts_and_persists_pdf(
 
     storage_root = tmp_path / "storage"
     storage = LocalStorageBackend(storage_root)
-    settings = get_settings().model_copy(
-        update={"storage_local_path": str(storage_root)}
-    )
+    settings = get_settings().model_copy(update={"storage_local_path": str(storage_root)})
     asset = await register_staged_file(
         db_session,
         storage,

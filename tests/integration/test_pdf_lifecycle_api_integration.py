@@ -231,6 +231,23 @@ async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
             assert "storage_key" not in asset_data
             assert "storage_backend" not in asset_data
 
+            content_response = await client.get(f"/files/{asset.id}/content")
+            assert content_response.status_code == 200
+            assert content_response.content == pdf_content
+            assert content_response.headers["content-type"] == "application/octet-stream"
+            assert content_response.headers["x-content-type-options"] == "nosniff"
+            assert content_response.headers["cache-control"] == "private, no-store"
+
+            storage_path = Path(settings.storage_local_path) / asset.storage_key
+            storage_path.write_bytes(b"x" * len(pdf_content))
+            tampered_content_response = await client.get(f"/files/{asset.id}/content")
+            assert tampered_content_response.status_code == 409
+
+            storage_path.write_bytes(b"x" * (settings.max_upload_size_bytes + 1))
+            oversized_content_response = await client.get(f"/files/{asset.id}/content")
+            assert oversized_content_response.status_code == 409
+            storage_path.write_bytes(pdf_content)
+
             # 6. Trigger real PDF extraction through the API.
             extraction_response = await client.post(f"/files/{asset.id}/pdf-extraction")
 
@@ -342,6 +359,8 @@ async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
 
             deleted_asset_response = await client.get(f"/files/{asset_id}")
             assert deleted_asset_response.status_code == 404
+            deleted_content_response = await client.get(f"/files/{asset_id}/content")
+            assert deleted_content_response.status_code == 404
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)

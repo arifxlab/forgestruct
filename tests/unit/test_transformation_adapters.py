@@ -219,7 +219,7 @@ def test_xlsx_to_json_preserves_sparse_coordinates_and_cached_values_only() -> N
             coordinate="B3",
             value_type="formula",
             value=None,
-            formula="=HYPERLINK(\"bad\",\"click\")",
+            formula='=HYPERLINK("bad","click")',
             cached_value_type="string",
             cached_value="cached",
         ),

@@ -9,7 +9,7 @@ function renderDiscovery(sourceFormat: "csv" | "json" | "xlsx" = "xlsx") {
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false } } });
   return render(
     <QueryClientProvider client={queryClient}>
-      <MemoryRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+      <MemoryRouter>
         <TransformationCapabilityDiscovery
           canWrite
           fileAssetId="file-1"

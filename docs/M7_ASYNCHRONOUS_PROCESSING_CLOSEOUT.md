@@ -32,6 +32,15 @@ The platform-operator routes are `GET /platform/processing-operations/dashboard`
 - Runtime: a locally launched Uvicorn API returned `200 {"status":"alive"}` from `/health/live` and `200` from `/health/ready` with PostgreSQL, Redis, and local storage all available. Verification used disposable PostgreSQL 17/Redis 8 containers and temporary storage; the existing development containers/database were not modified.
 - Browser journey was not run; dashboard behavior was verified with Vitest and a production build.
 
+## M0–M8 stabilization revalidation (2026-12-15)
+
+- Backend: 1,000 passed, 15 Windows symbolic-link skips, 0 failed on disposable PostgreSQL 17/Redis; stale-lease fencing, retries, and operator APIs remain covered by the suite.
+- Frontend: 113 Vitest tests passed across 23 files; TypeScript, production build, and OpenAPI parity passed.
+- Ruff lint/format passed across all 264 Python files; mypy passed for 154 backend source files.
+- Fresh migrations through `c8d41e7f2a90` and `alembic check` passed without schema drift or the previous FK-cycle warning.
+- Edge exercised login, project/file routes, operations, and mock AI, but the complete controlled journey and live worker interruption/restart were not performed. This is not a browser-based M7 recovery acceptance.
+- The hosted GitHub Actions workflow was added but has not yet run on GitHub.
+
 ## Known limitations
 
 - Process supervision, automatic process restart, alert delivery, and Prometheus-compatible time-series export are deployment concerns and are not introduced by M7.

@@ -535,9 +535,7 @@ async def admit_registered_transformation(
     if capability.source_format.value == "xlsx" and (
         transformation_identifier != XLSX_TO_JSON_TRANSFORMATION_ID
     ):
-        raise UnsupportedTransformationError(
-            "The selected XLSX transformation is not available."
-        )
+        raise UnsupportedTransformationError("The selected XLSX transformation is not available.")
 
     try:
         return await _admit_file_transformation(
@@ -547,9 +545,7 @@ async def admit_registered_transformation(
             options=normalized_options,
             transformation_identifier=transformation_identifier,
             source_extension=capability.source_format.value,
-            requires_xlsx_extraction=(
-                transformation_identifier == XLSX_TO_JSON_TRANSFORMATION_ID
-            ),
+            requires_xlsx_extraction=(transformation_identifier == XLSX_TO_JSON_TRANSFORMATION_ID),
         )
     except InvalidTransformationFormatError as error:
         raise TransformationSourceFormatError(

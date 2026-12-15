@@ -313,13 +313,19 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             )
 
             missing_auth = await client.get(f"/files/{asset.id}")
+            unauthenticated_content = await client.get(f"/files/{asset.id}/content")
             unauthenticated_xlsx_result = await client.get(f"/files/{asset.id}/xlsx-extraction")
             unauthenticated_xlsx_admission = await client.post(f"/files/{asset.id}/xlsx-extraction")
             invalid_auth = await client.get(
                 f"/files/{asset.id}",
                 headers={"Authorization": "Bearer invalid.token.value"},
             )
-            assert missing_auth.status_code == invalid_auth.status_code == 401
+            assert (
+                missing_auth.status_code
+                == unauthenticated_content.status_code
+                == invalid_auth.status_code
+                == 401
+            )
             assert (
                 unauthenticated_xlsx_result.status_code
                 == unauthenticated_xlsx_admission.status_code
@@ -491,6 +497,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                     headers=owner_headers,
                 ),
                 await client.get(f"/files/{asset.id}", headers=owner_headers),
+                await client.get(f"/files/{asset.id}/content", headers=owner_headers),
                 await client.get(f"/files/{unknown_asset_id}", headers=owner_headers),
                 await client.delete(f"/files/{asset.id}", headers=owner_headers),
                 await client.get(
