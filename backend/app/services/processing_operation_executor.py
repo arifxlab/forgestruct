@@ -10,9 +10,22 @@ from sqlalchemy import select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.ai.analysis import (
+    AIAnalysisExecutionResult,
+    AIAnalysisInputTooLargeError,
+    AIAnalysisNotFoundError,
+    AIAnalysisSourceUnavailableError,
+    execute_ai_analysis,
+)
+from backend.app.ai.providers.base import AIProviderError
 from backend.app.core.config import Settings
 from backend.app.models.enums import ProcessingOperationType
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.services.ai_analysis import (
+    AIAnalysisAlreadyCompletedError,
+    AIAnalysisLeaseLostError,
+    complete_ai_analysis,
+)
 from backend.app.services.csv_asset_extraction import extract_file_asset_csv
 from backend.app.services.csv_extraction import (
     CsvExtractionResult,
@@ -140,6 +153,41 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if operation_type == ProcessingOperationType.AI_ANALYSIS:
+        if isinstance(error, AIProviderError):
+            disposition = (
+                ProcessingFailureDisposition.RETRYABLE
+                if error.retryable
+                else ProcessingFailureDisposition.PERMANENT
+            )
+            return disposition, error.error_code, "AI provider analysis could not be completed."
+        if isinstance(error, AIAnalysisInputTooLargeError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "AI_INPUT_LIMIT_EXCEEDED",
+                "The selected deterministic evidence exceeds the configured AI input limit.",
+            )
+        if isinstance(
+            error,
+            (
+                AIAnalysisNotFoundError,
+                AIAnalysisSourceUnavailableError,
+                AIAnalysisAlreadyCompletedError,
+                IntegrityError,
+            ),
+        ):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "AI_ANALYSIS_INTEGRITY_ERROR",
+                "AI analysis could not complete because its operation or source data "
+                "is inconsistent.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "AI_ANALYSIS_FAILED",
+            "AI analysis failed unexpectedly and will follow the configured retry policy.",
+        )
+
     if operation_type == ProcessingOperationType.PROJECT_INVENTORY:
         if isinstance(error, ProjectInventoryLimitError):
             limit_code = {
@@ -537,6 +585,7 @@ class ProcessingOperationExecutor:
     ) -> None:
         self._session_factory = session_factory
         self._settings = settings
+        self._ai_semaphore = asyncio.Semaphore(settings.ai_max_concurrent_requests)
 
     async def process_claim(self, claim: ProcessingClaim) -> ProcessingExecutionResult:
         """Extract and persist one claimed operation using fenced services."""
@@ -552,6 +601,7 @@ class ProcessingOperationExecutor:
             ProcessingOperationType.CSV_EXTRACTION.value,
             ProcessingOperationType.TXT_EXTRACTION.value,
             ProcessingOperationType.PROJECT_INVENTORY.value,
+            ProcessingOperationType.AI_ANALYSIS.value,
         }:
             raise ValueError("The processing executor does not support this operation type.")
 
@@ -602,11 +652,15 @@ class ProcessingOperationExecutor:
                         )
                     elif isinstance(extraction_result, ProjectInventoryResult):
                         await complete_project_inventory(session, claim, extraction_result)
+                    elif isinstance(extraction_result, AIAnalysisExecutionResult):
+                        await complete_ai_analysis(session, claim, extraction_result)
                     else:
                         await complete_processing_operation(session, claim, extraction_result)
             except ProcessingCompletionLeaseLostError:
                 return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
             except XlsxCsvTransformationLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except AIAnalysisLeaseLostError:
                 return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
             except Exception as error:
                 if lease_lost.is_set():
@@ -680,7 +734,15 @@ class ProcessingOperationExecutor:
         | CsvExtractionResult
         | TxtExtractionResult
         | ProjectInventoryResult
+        | AIAnalysisExecutionResult
     ):
+        if claim.operation_type == ProcessingOperationType.AI_ANALYSIS.value:
+            return await execute_ai_analysis(
+                self._session_factory,
+                claim.operation_id,
+                self._settings,
+                provider_semaphore=self._ai_semaphore,
+            )
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
                 return await extract_file_asset_pdf(

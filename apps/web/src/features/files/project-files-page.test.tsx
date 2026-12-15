@@ -32,6 +32,17 @@ describe("project files page", () => {
           }],
         }));
       }
+      if (url.endsWith("/ai/capabilities")) {
+        return new Response(JSON.stringify({
+          enabled: false,
+          available: false,
+          status: "disabled",
+          capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+        }));
+      }
+      if (url.includes("/ai/projects/project-1/ai-analyses")) {
+        return new Response(JSON.stringify({ items: [], limit: 20 }));
+      }
       if (url.includes("/projects/project-1/files?")) {
         return new Response(JSON.stringify({
           items: [

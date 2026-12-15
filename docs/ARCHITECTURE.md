@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
-**Version:** 0.6
-**Last Updated:** 2026-12-14
+**Version:** 0.7
+**Last Updated:** 2026-12-15
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -23,7 +23,7 @@ The architecture separates the responsibilities of:
 
 The system is designed around explicit lifecycle boundaries, durable processing operations, storage abstraction, and controlled database transactions.
 
-The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; and a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV. Registration and processing use separate worker processes and operation lifecycles.
+The current implementation includes durable file registration; PDF, DOCX, XLSX, CSV, and plain-text extraction pipelines; a registry-backed transformation engine for XLSX → CSV, CSV → JSON, and JSON → CSV; and optional, durable AI analysis. Registration and processing use separate worker processes and operation lifecycles.
 
 ## 2. Architectural Principles
 
@@ -100,7 +100,7 @@ Services that own transactions define their transaction boundaries explicitly.
 
 ## 4. High-Level Architecture
 
-ForgeStruct has API request handling, background file registration, and durable background processing for extraction and transformations.
+ForgeStruct has API request handling, background file registration, and durable background processing for extraction, transformations, and optional AI analysis.
 
 ```text
                          Clients
@@ -650,9 +650,9 @@ The worker runner catches iteration-level exceptions and continues its polling l
 
 The application does not currently provide deployment-level worker supervision or automatic process restart guarantees. Those responsibilities belong to the deployment and operational environment.
 
-### 12.2 PDF, DOCX, and XLSX Processing Execution
+### 12.2 Processing Worker Execution
 
-PDF, DOCX, and XLSX extraction and file transformations are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
+PDF, DOCX, and XLSX extraction, file transformations, and AI analysis are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
 
 ## 13. Error Handling
 
@@ -690,7 +690,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. Quotas, retention policies, malware scanning, and production-grade operational controls remain future work.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits; general upload/storage quotas, retention policies, malware scanning, and broader production operational controls remain future work.
 
 ## 15. Current Architectural Limitations
 
@@ -762,3 +762,13 @@ The supported transformations are XLSX → CSV, CSV → JSON, and JSON → CSV. 
 Project-authorized API requests admit work into the existing PostgreSQL processing-operation lifecycle. The processing worker dispatches by the persisted transformation identifier and reuses leases, fencing, retries, and failure diagnostics. Completion validates the result, writes output through the configured storage abstraction and publication-intent flow, and records the output asset, transformation metadata, and provenance without modifying the source asset. Capability discovery, status, and output retrieval remain project-scoped and authorization-protected.
 
 The frontend discovers transformations from the capability API and provides conversion actions, configuration where relevant, status monitoring, preview where supported, and download. The XLSX → CSV status page currently has no inline preview; its output remains available for download. Additional transformation pairs and chaining are not yet implemented.
+
+## 20. AI Intelligence Boundary
+
+AI is an optional interpretation layer over deterministic file and project processing. The core still owns file identification, parsing/extraction, hashes, validation, storage, authorization, operation lifecycle, and publication. `AI_PROVIDER=none` is the default and has no provider dependency; `AI_PROVIDER=gemini` selects the backend-only Gemini Interactions adapter. Application and domain code depend on provider-neutral Pydantic contracts and a registry/factory, not a provider SDK or response format.
+
+AI work is admitted as `ProcessingOperationType.AI_ANALYSIS` and persisted in `ai_analyses`; it uses the shared PostgreSQL claim, lease renewal, generation fencing, retry classification, recovery, operator, and worker lifecycle. The worker commits its bounded evidence reads and closes the database transaction before any provider request. A validated structured result, selected-source provenance, context digest, provider/model, usage metadata, and completion time are written atomically with the operation's fenced completion. Invalid results, citations outside the selected source set, stale workers, and failed provider responses cannot be published as successful analysis.
+
+Context selection is project-scoped and bounded. Existing deterministic PDF/DOCX/XLSX/CSV/TXT extraction and project inventory are preferred. If no stored extraction is available, only small checksum-verified UTF-8 prefixes of whitelisted text/config files are copied through the storage abstraction; binary files, archives, whole projects, and arbitrary paths are not sent. Credentials are excluded for sensitive filenames and redacted from excerpts. Context/output bytes, tokens, file count, request timeout, per-worker concurrency, and per-project daily request admission are capped. Provider keys are `SecretStr` configuration values and are sent only as a server-side authentication header; request bodies use `store=false`.
+
+Result schemas distinguish observed facts from inferences and include confidence, source evidence references, recommendations, limitations, and provider metadata. Frontend rendering uses text nodes and labels AI output advisory. No tools, commands, or generated files are executed. This defense-in-depth reduces risk but cannot eliminate prompt injection or model mistakes; verify recommendations and follow the provider's current data-handling and quota terms. M8 does not implement embeddings, autonomous agents, other providers, global cross-worker concurrency coordination, or executable reconstruction.

@@ -5,6 +5,7 @@ from sqlalchemy import delete, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
+from backend.app.models.ai_analysis import AIAnalysis
 from backend.app.models.csv_extraction import CsvExtraction
 from backend.app.models.docx_extraction import DocxExtraction
 from backend.app.models.enums import (
@@ -339,6 +340,67 @@ async def _finalize_purge(
         )
         if operation is None or not await _current_purge_claim(session, claim):
             raise FilePurgeLeaseLostError("The purge lease is no longer current.")
+
+        deleted_source_ids = {str(asset_id) for asset_id in target_ids}
+        ai_source_filters = [
+            AIAnalysis.sources.contains([{"file_id": str(asset_id)}]) for asset_id in target_ids
+        ]
+        related_ai_rows = (
+            await session.execute(
+                select(AIAnalysis.id, AIAnalysis.processing_operation_id)
+                .where(or_(*ai_source_filters))
+                .order_by(AIAnalysis.processing_operation_id)
+            )
+        ).all()
+        related_ai_operation_ids = {row.processing_operation_id for row in related_ai_rows}
+        related_ai_operations = list(
+            (
+                await session.scalars(
+                    select(ProcessingOperation)
+                    .where(ProcessingOperation.id.in_(related_ai_operation_ids))
+                    .order_by(ProcessingOperation.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        ai_analyses = list(
+            (
+                await session.scalars(
+                    select(AIAnalysis)
+                    .where(AIAnalysis.id.in_([row.id for row in related_ai_rows]))
+                    .order_by(AIAnalysis.id)
+                    .with_for_update()
+                )
+            ).all()
+        )
+        related_ai_operations_by_id = {item.id: item for item in related_ai_operations}
+        for analysis in ai_analyses:
+            ai_operation = related_ai_operations_by_id.get(analysis.processing_operation_id)
+            if ai_operation is None:
+                continue
+            if ai_operation.status != ProcessingOperationStatus.CANCELLED:
+                ai_operation.lease_generation += 1
+                ai_operation.status = ProcessingOperationStatus.CANCELLED
+                ai_operation.lease_owner = None
+                ai_operation.lease_expires_at = None
+                ai_operation.next_attempt_at = None
+                ai_operation.last_error_code = "AI_SOURCE_REMOVED"
+                ai_operation.last_error = (
+                    "A selected source was removed; the analysis result was revoked."
+                )
+                ai_operation.last_attempt_finished_at = func.clock_timestamp()
+            analysis.context_sha256 = None
+            analysis.provider = None
+            analysis.model = None
+            analysis.result = None
+            analysis.usage = None
+            analysis.sources = [
+                source
+                for source in analysis.sources
+                if str(source.get("file_id")) not in deleted_source_ids
+            ]
+            analysis.completed_at = None
+            analysis.updated_at = func.clock_timestamp()
 
         transformations = list(
             (

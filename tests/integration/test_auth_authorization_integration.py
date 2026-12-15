@@ -11,6 +11,7 @@ from backend.app.core.config import get_settings
 from backend.app.core.redis import redis_client
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.main import app
+from backend.app.models.ai_analysis import AIAnalysis
 from backend.app.models.enums import (
     FileAssetStatus,
     FileRegistrationStatus,
@@ -55,11 +56,14 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
     registration_id = uuid4()
     asset_id = uuid4()
     asset_a_id = uuid4()
+    ai_asset_id = uuid4()
     extraction_id = uuid4()
     xlsx_operation_id = uuid4()
     purge_operation_id = uuid4()
     xlsx_extraction_id = uuid4()
     xlsx_worksheet_id = uuid4()
+    ai_analysis_id = uuid4()
+    ai_analysis_operation_id = uuid4()
     try:
         async with AsyncSessionFactory() as setup_session, setup_session.begin():
             owner_a.id = uuid4()
@@ -135,6 +139,15 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             storage_key=str(uuid4()),
             status=FileAssetStatus.AVAILABLE,
         )
+        ai_asset = FileAsset(
+            id=ai_asset_id,
+            project_id=project_a.id,
+            original_filename="ai-analysis-source.txt",
+            size_bytes=1,
+            sha256="9" * 64,
+            storage_key=str(uuid4()),
+            status=FileAssetStatus.AVAILABLE,
+        )
         processing_operation = ProcessingOperation(
             id=operation_id,
             file_asset_id=asset.id,
@@ -156,6 +169,53 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             id=purge_operation_id,
             file_asset_id=asset.id,
             operation_type=ProcessingOperationType.FILE_PURGE,
+        )
+        ai_analysis_operation = ProcessingOperation(
+            id=ai_analysis_operation_id,
+            file_asset_id=ai_asset.id,
+            operation_type=ProcessingOperationType.AI_ANALYSIS,
+            operation_key=f"ai-auth-{uuid4()}",
+            status=ProcessingOperationStatus.COMPLETED,
+        )
+        ai_analysis = AIAnalysis(
+            id=ai_analysis_id,
+            project_id=project_a.id,
+            processing_operation_id=ai_analysis_operation_id,
+            analysis_type="file_intelligence",
+            idempotency_key=f"ai-auth-{uuid4()}",
+            request_fingerprint="e" * 64,
+            sources=[
+                {
+                    "file_id": str(ai_asset.id),
+                    "filename": ai_asset.original_filename,
+                    "sha256": ai_asset.sha256,
+                    "ordinal": 0,
+                }
+            ],
+            context_sha256="f" * 64,
+            provider="gemini",
+            model="gemini-3.8-flash",
+            result={
+                "analysis_type": "file_intelligence",
+                "summary": "Private project analysis.",
+                "findings": [
+                    {
+                        "title": "Selected source",
+                        "details": "The authorized analysis includes its selected source.",
+                        "classification": "observed_fact",
+                        "confidence": 1.0,
+                        "evidence": [
+                            {
+                                "source_file_id": str(ai_asset.id),
+                                "label": "Seeded source",
+                            }
+                        ],
+                    }
+                ],
+                "recommendations": [],
+                "limitations": [],
+            },
+            usage={"input_tokens": 30, "output_tokens": 20},
         )
         xlsx_extraction = XlsxExtraction(
             id=xlsx_extraction_id,
@@ -190,13 +250,18 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                     registration,
                     asset,
                     asset_a,
+                    ai_asset,
                     processing_operation,
                     extraction,
                     xlsx_operation,
                     purge_operation,
+                    ai_analysis_operation,
                     xlsx_extraction,
                 ]
             )
+            await setup_session.flush()
+            setup_session.add(ai_analysis)
+            await setup_session.flush()
         settings = get_settings()
         owner_a_token = create_access_token(owner_a.id, settings)
         owner_b_token = create_access_token(owner_b.id, settings)
@@ -267,6 +332,63 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
 
             owner_headers = {"Authorization": f"Bearer {owner_a_token}"}
             viewer_headers = {"Authorization": f"Bearer {viewer_b_token}"}
+            disabled_settings = get_settings().model_copy(
+                update={"ai_provider": "none", "gemini_api_key": None}
+            )
+            app.dependency_overrides[get_settings] = lambda: disabled_settings
+            try:
+                capabilities = await client.get("/ai/capabilities", headers=owner_headers)
+                assert capabilities.status_code == 200
+                assert capabilities.json()["status"] == "disabled"
+                operator_diagnostics = await client.get(
+                    "/ai/platform/diagnostics",
+                    headers=owner_headers,
+                )
+                non_operator_diagnostics = await client.get(
+                    "/ai/platform/diagnostics",
+                    headers={"Authorization": f"Bearer {owner_b_token}"},
+                )
+                assert operator_diagnostics.status_code == 200
+                assert non_operator_diagnostics.status_code == 403
+
+                visible_analyses = await client.get(
+                    f"/ai/projects/{project_a.id}/ai-analyses",
+                    headers=owner_headers,
+                )
+                hidden_project_analyses = await client.get(
+                    f"/ai/projects/{project_a.id}/ai-analyses",
+                    headers=viewer_headers,
+                )
+                hidden_analysis_detail = await client.get(
+                    f"/ai/projects/{project_b.id}/ai-analyses/{ai_analysis_id}",
+                    headers=viewer_headers,
+                )
+                assert visible_analyses.status_code == 200
+                assert visible_analyses.json()["items"][0]["id"] == str(ai_analysis_id)
+                assert hidden_project_analyses.status_code == 404
+                assert hidden_analysis_detail.status_code == 404
+
+                unavailable_submission = await client.post(
+                    f"/ai/projects/{project_a.id}/ai-analyses",
+                    headers={**owner_headers, "Idempotency-Key": "auth-ai-disabled"},
+                    json={
+                        "analysis_type": "file_intelligence",
+                        "source_file_ids": [str(ai_asset.id)],
+                    },
+                )
+                unauthorized_submission = await client.post(
+                    f"/ai/projects/{project_b.id}/ai-analyses",
+                    headers=viewer_headers,
+                    json={
+                        "analysis_type": "file_intelligence",
+                        "source_file_ids": [str(asset.id)],
+                    },
+                )
+                assert unavailable_submission.status_code == 503
+                assert unauthorized_submission.status_code == 403
+            finally:
+                app.dependency_overrides.pop(get_settings, None)
+
             metrics = await client.get("/health/metrics", headers=owner_headers)
             assert metrics.status_code == 200
             metrics_payload = metrics.json()
@@ -561,14 +683,14 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
         async with AsyncSessionFactory() as cleanup_session, cleanup_session.begin():
             await cleanup_session.execute(
                 delete(ProcessingOperation).where(
-                    ProcessingOperation.file_asset_id.in_([asset_id, asset_a_id])
+                    ProcessingOperation.file_asset_id.in_([asset_id, asset_a_id, ai_asset_id])
                 )
             )
             await cleanup_session.execute(
                 delete(PdfExtraction).where(PdfExtraction.id == extraction_id)
             )
             await cleanup_session.execute(
-                delete(FileAsset).where(FileAsset.id.in_([asset_id, asset_a_id]))
+                delete(FileAsset).where(FileAsset.id.in_([asset_id, asset_a_id, ai_asset_id]))
             )
             await cleanup_session.execute(
                 delete(FileRegistrationOperation).where(

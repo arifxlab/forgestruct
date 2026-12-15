@@ -82,7 +82,7 @@ uv run alembic upgrade head
 
 Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction results, TXT extraction/line tables, and the `txt_extraction` processing-operation type.
 
-Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint.
+Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
 ## Initial owner and user provisioning
 
@@ -189,6 +189,41 @@ Use the platform-operator dashboard and `/health/metrics` to see queue counts, d
 `POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
 
 Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. Do not manually clear leases, edit generations, or remove possibly valid objects to recover work. `needs_attention` requires an operator decision; there is no action that bypasses the normal fenced worker publication path.
+
+## Optional AI analysis
+
+AI is opt-in. The default `AI_PROVIDER=none` requires no provider key and leaves upload, registration, deterministic extraction, transformations, and project inventory fully functional. `AI_PROVIDER=gemini` configures the official Gemini Interactions REST adapter; missing credentials do not prevent application startup, but `/ai/capabilities` reports `unavailable` and admission returns `503` until credentials are configured. No provider request is made during startup or by the normal deterministic-processing paths.
+
+| Environment variable | Default | Purpose |
+|---|---:|---|
+| `AI_PROVIDER` | `none` | `none` or `gemini`; no implicit fallback is performed. |
+| `GEMINI_API_KEY` | unset | Backend-only secret for Gemini; load it through the deployment secret manager. |
+| `GEMINI_MODEL` | `gemini-3.8-flash` | Provider model identifier. |
+| `AI_REQUEST_TIMEOUT_SECONDS` | `45` | Bounded provider request timeout. |
+| `AI_MAX_CONCURRENT_REQUESTS` | `1` | Per processing-worker process concurrent provider calls. |
+| `AI_MAX_INPUT_BYTES` | `32768` | Maximum serialized, selected evidence context. |
+| `AI_MAX_FILE_EXCERPT_BYTES` | `8192` | Maximum source size/excerpt bytes for small whitelisted text/config files. |
+| `AI_MAX_OUTPUT_TOKENS` | `2048` | Provider output-token cap. |
+| `AI_MAX_RESPONSE_BYTES` | `65536` | Maximum provider response bytes. |
+| `AI_MAX_FILES_PER_ANALYSIS` | `10` | Maximum selected project sources. |
+| `AI_MAX_DAILY_REQUESTS_PER_PROJECT` | `25` | Rolling daily project admission limit; idempotent repeats do not consume additional requests. |
+
+Example configuration uses the normal application environment/secrets mechanism; do not put a real key in `.env.example`, source control, logs, or command history. Restart the processing worker after configuration changes. Gemini uses HTTPS egress to `generativelanguage.googleapis.com`; the provider adapter uses `store=false`. Provider quotas, model availability, free tiers, retention, and data-processing terms may change and must be checked against current Google account/region terms. No provider is selected automatically if Gemini is unavailable or over quota.
+
+### AI API and operations
+
+- `GET /ai/capabilities` is authenticated and returns only enabled/available state, supported analysis kinds, and the maximum selectable file count.
+- `POST /ai/projects/{project_id}/ai-analyses` requires a project writer, one of the supported analysis kinds, selected available file IDs from that project, and accepts an `Idempotency-Key`. It returns `202` after writing the AI provenance row and normal `AI_ANALYSIS` processing operation.
+- Project readers can use `GET /ai/projects/{project_id}/ai-analyses` and `GET /ai/projects/{project_id}/ai-analyses/{analysis_id}` to observe operation status and validated result data. These routes never return provider credentials.
+- `GET /ai/platform/diagnostics` requires the existing platform-operator capability. Detailed provider configuration is not exposed to regular workspace members.
+- AI work appears in the existing `/platform/processing-operations` dashboard and `GET /health/metrics` aggregate counts. Retry, expiry recovery, fencing, and exhausted-attempt `needs_attention` behavior use existing processing-operation controls; inspect selected-source failures before retrying.
+- `AI_RATE_LIMITED`, provider timeouts, and transient service failures use the configured processing retry/backoff policy. Authentication/configuration failures, malformed structured output, quota exhaustion, invalid evidence, and exceeded input limits are permanent or intervention outcomes; quota exhaustion is not retried indefinitely.
+
+The worker first reuses available deterministic extraction and inventory data. Without stored extraction, only small checksum-verified UTF-8 prefixes of selected whitelisted text/config files are copied via the storage abstraction; archives and binary files are not sent. Sensitive filenames are excluded and common secret formats are redacted. This is a best-effort defensive boundary, not a guarantee against prompt injection or accidental disclosure; file contents remain untrusted, output is advisory, and no generated code, commands, or reconstruction instructions are executed. `ai_analyses` stores selected source IDs/names/hashes, a context digest, validated result, provider/model, usage metadata, and operation timestamps; it does not persist complete prompts or file bodies. Deleting any selected source cancels/fences the associated analysis and clears its result while the normal storage cleanup proceeds.
+
+The M8 migration `c8d41e7f2a90` adds the analysis table and allows the AI operation type in the existing processing-operation constraint. It was verified on a fresh disposable PostgreSQL database; do not apply M8 migrations to an unverified shared development database. Downgrading this revision drops persisted AI analysis data and restores the previous operation-type constraint; export any required analysis history before an approved rollback.
+
+Live Gemini smoke testing is optional and was not performed for this verification because no API credential was available. All automated provider and worker integration tests use mocked responses and make no paid/live provider calls.
 
 ## PDF processing safety and limits
 

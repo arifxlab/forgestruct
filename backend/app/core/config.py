@@ -165,10 +165,18 @@ class Settings(BaseSettings):
     project_inventory_max_single_file_bytes: int = Field(default=104857600, gt=0)
     project_inventory_max_nesting_depth: int = Field(default=64, gt=0, le=256)
 
-    # AI providers
-    ai_provider: Literal["none", "openai", "anthropic", "local"] = "none"
-    openai_api_key: SecretStr | None = None
-    anthropic_api_key: SecretStr | None = None
+    # Optional AI analysis
+    ai_provider: Literal["none", "gemini"] = "none"
+    gemini_api_key: SecretStr | None = None
+    gemini_model: str = "gemini-3.8-flash"
+    ai_request_timeout_seconds: float = Field(default=45.0, gt=0.0, le=300.0)
+    ai_max_concurrent_requests: int = Field(default=1, gt=0, le=16)
+    ai_max_input_bytes: int = Field(default=32768, gt=0, le=1048576)
+    ai_max_file_excerpt_bytes: int = Field(default=8192, gt=0, le=32768)
+    ai_max_output_tokens: int = Field(default=2048, gt=0, le=8192)
+    ai_max_response_bytes: int = Field(default=65536, gt=0, le=262144)
+    ai_max_files_per_analysis: int = Field(default=10, gt=0, le=50)
+    ai_max_daily_requests_per_project: int = Field(default=25, gt=0, le=1000)
 
     # Security
     secret_key: SecretStr
@@ -189,6 +197,19 @@ class Settings(BaseSettings):
     @classmethod
     def empty_jwt_signing_key_is_unset(cls, value: object) -> object:
         return None if value == "" else value
+
+    @field_validator("gemini_api_key", mode="before")
+    @classmethod
+    def empty_gemini_api_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("gemini_model")
+    @classmethod
+    def validate_gemini_model(cls, value: str) -> str:
+        value = value.strip()
+        if not value or len(value) > 100:
+            raise ValueError("GEMINI_MODEL must contain between 1 and 100 characters.")
+        return value
 
     @field_validator("app_name")
     @classmethod
@@ -240,18 +261,6 @@ class Settings(BaseSettings):
                 raise ValueError(
                     "JWT_SIGNING_KEY must contain at least 32 non-placeholder characters."
                 )
-
-        if self.ai_provider == "openai":
-            if self.openai_api_key is None:
-                raise ValueError("OPENAI_API_KEY is required when AI_PROVIDER=openai.")
-            if not self.openai_api_key.get_secret_value().strip():
-                raise ValueError("OPENAI_API_KEY cannot be empty.")
-
-        if self.ai_provider == "anthropic":
-            if self.anthropic_api_key is None:
-                raise ValueError("ANTHROPIC_API_KEY is required when AI_PROVIDER=anthropic.")
-            if not self.anthropic_api_key.get_secret_value().strip():
-                raise ValueError("ANTHROPIC_API_KEY cannot be empty.")
 
         self.validate_registration_worker_configuration()
         self.validate_processing_worker_configuration()

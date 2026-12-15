@@ -59,8 +59,8 @@ ForgeStruct is organized into twelve product milestones.
 | M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
 | M5 | Document Processing and Extraction | Completed in Sprint 21 |
 | M6 | Transformation Engine | Completed in Sprint 19 |
-| M7 | Asynchronous Processing Infrastructure | Implemented in Sprint 18; PostgreSQL integration verification pending |
-| M8 | AI Intelligence Integration | Planned |
+| M7 | Asynchronous Processing Infrastructure | Completed |
+| M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
 | M9 | Search and Retrieval | Planned |
 | M10 | Security, Reliability and Scale | Planned |
 | M11 | Production Readiness and Release | Planned |
@@ -353,26 +353,33 @@ Expand the existing durable worker foundation into a reusable processing executi
 - Deployment-level process supervision, alert delivery, and Prometheus-compatible time-series export.
 - Broader scheduling/orchestration for additional worker types.
 
-The processing worker currently executes PDF, DOCX, XLSX, CSV, TXT, transformation, and file-purge operations. Worker liveness is diagnostic; durable operation and lease state remains PostgreSQL-authoritative. M7 does not introduce another queue or microservice.
+The processing worker executes PDF, DOCX, XLSX, CSV, TXT, project inventory, transformation, file-purge, and AI analysis operations. Worker liveness is diagnostic; durable operation and lease state remains PostgreSQL-authoritative. M7/M8 do not introduce another queue or microservice.
 
 ## 13. M8 — AI Intelligence Integration
 
-**Status: Planned**
+**Status: Complete — M8 acceptance verification passed on 2026-12-15**
 
 ### Objectives
 
 Introduce AI-assisted interpretation without making core file operations dependent on external AI services.
 
-### Planned capabilities
+### Delivered capabilities
 
-- Provider abstraction.
-- Model configuration.
-- Structured AI outputs.
-- AI-assisted document understanding.
-- Classification enhancement.
-- Summary generation.
-- Explainable processing results.
-- Cost and usage controls.
+- Provider-independent contracts, registry/factory, deterministic test adapter, and Gemini Interactions API adapter (`v1beta`, stateless `store=false` request).
+- Optional `AI_PROVIDER=none|gemini`; missing Gemini credentials leave the application usable and report the provider as unavailable without startup failure.
+- File intelligence, project intelligence, and advisory reconstruction planning on bounded selected evidence; observed facts, inferences, recommendations, confidence, citations, and limitations are validated with Pydantic.
+- Durable AI admission, idempotency, result persistence, retries, recovery, lease fencing, project-scoped quotas, and operator visibility reuse the processing-operation lifecycle.
+- Authenticated capability, submission, list/detail, and platform-operator diagnostics APIs with project/workspace authorization.
+- Project-files AI panel for availability, submission, progress, evidence, confidence/inference labels, recommendations, retry guidance, and disabled/permission states.
+- Secret redaction, sensitive-filename exclusion, source checksum verification, bounded excerpts and responses, request timeout, per-worker concurrency, and daily project request limits.
+- Verification: 965 backend tests passed and 15 platform-specific skips; 102 frontend tests passed; TypeScript/Vite build, OpenAPI check (42 paths/53 operations/78 schemas), targeted Ruff/mypy, and fresh PostgreSQL migration passed.
+
+### Deferred beyond M8
+
+- Live Gemini verification (no API key was available); actual provider quota and data-handling terms remain account/region/model dependent.
+- Claude/OpenAI/local adapters, embeddings, retrieval, autonomous agents, and executable reconstruction.
+- Per-workspace quota accounting, global cross-worker provider concurrency coordination, and hard token-based accounting; current request limits are per project/per worker with provider-reported token metadata where available.
+- Prompt injection cannot be eliminated; M8 treats content as untrusted data and restricts evidence, output, tools, and execution, but model behavior remains probabilistic.
 
 Deterministic extraction and validation remain authoritative for facts derived directly from file content.
 
@@ -438,15 +445,15 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**Sprint 18 — worker operations and safe recovery on the shared PostgreSQL-backed processing worker.**
+**M8 — optional AI intelligence integrated with the durable PostgreSQL-backed processing worker.**
 
-Sprint 18 adds platform-operator queue visibility, filtered operation diagnostics, and transactional recovery/retry controls while preserving PostgreSQL as the source of truth and the existing file-deletion guarantees.
+M8 builds on M7 worker ownership, retries, and recovery without adding a separate queue. The deterministic processing pipeline remains authoritative; AI is optional and its results are advisory.
 
-**Sprint 18 implementation is complete. All 593 database-independent backend tests passed (15 Windows symbolic-link skips), all 74 frontend tests passed, the frontend production build passed, Ruff lint and targeted mypy passed, and the migration is the Alembic head. The six PostgreSQL integration tests were collected but not run, and the migration was not applied, because the configured `forgestruct` database was not confirmed disposable. No commit or push was performed.**
+**M8 verification passed on 2026-12-15 in a disposable PostgreSQL 17 database: 965 backend tests passed, 15 Windows symbolic-link tests skipped, 102 frontend tests passed, the TypeScript/Vite build and OpenAPI check passed, and targeted Ruff/mypy checks passed. The M8 migration was applied from the M7 head. No paid/live Gemini call or browser journey was performed.**
 
 ### Current verification record
 
-Sprint 18 verification is recorded above. Repository formatting is clean; repository lint reports 12 existing findings in two older Alembic revisions, with no Sprint 18 modules flagged. Alembic head inspection was read-only; a disposable-database migration or downgrade/re-upgrade was not performed.
+The M8 closeout report records the full verification evidence and limitations. Full repository formatting still identifies legacy formatting differences outside the M8-touched Python files; Alembic `check` reports the existing `file_assets.deleted_at` timezone type drift, while a fresh M8 migration reaches head with no M8 schema drift.
 
 The full suite also covers health/readiness and sensitive-data logging. The unavailability of OS-level PDF resource isolation is a known limitation; see [`OPERATIONS.md`](OPERATIONS.md).
 

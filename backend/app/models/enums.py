@@ -52,6 +52,7 @@ class ProcessingOperationType(StrEnum):
     CSV_EXTRACTION = "csv_extraction"
     TXT_EXTRACTION = "txt_extraction"
     PROJECT_INVENTORY = "project_inventory"
+    AI_ANALYSIS = "ai_analysis"
     FILE_PURGE = "file_purge"
 
 

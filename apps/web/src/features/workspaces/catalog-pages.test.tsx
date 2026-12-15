@@ -164,6 +164,17 @@ describe("catalog navigation screens", () => {
           }],
         }));
       }
+      if (url === "/api/ai/capabilities") {
+        return Promise.resolve(jsonResponse({
+          enabled: false,
+          available: false,
+          status: "disabled",
+          capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+        }));
+      }
+      if (url === `/api/ai/projects/${projectId}/ai-analyses`) {
+        return Promise.resolve(jsonResponse({ items: [], limit: 20 }));
+      }
       if (url.startsWith(`/api/projects/${projectId}/files`)) {
         const page = filePages.shift();
         if (page) {
@@ -211,6 +222,17 @@ describe("catalog navigation screens", () => {
             updated_at: "2026-01-01T00:00:00Z",
           }],
         }));
+      }
+      if (url === "/api/ai/capabilities") {
+        return Promise.resolve(jsonResponse({
+          enabled: false,
+          available: false,
+          status: "disabled",
+          capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+        }));
+      }
+      if (url === `/api/ai/projects/${projectId}/ai-analyses`) {
+        return Promise.resolve(jsonResponse({ items: [], limit: 20 }));
       }
       if (url.startsWith(`/api/projects/${projectId}/files`)) {
         return Promise.resolve(jsonResponse({
@@ -303,6 +325,17 @@ describe("catalog navigation screens", () => {
           }],
         }));
       }
+      if (url === "/api/ai/capabilities") {
+        return Promise.resolve(jsonResponse({
+          enabled: false,
+          available: false,
+          status: "disabled",
+          capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+        }));
+      }
+      if (url === "/api/ai/projects/project-1/ai-analyses") {
+        return Promise.resolve(jsonResponse({ items: [], limit: 20 }));
+      }
       if (url.startsWith("/api/projects/project-1/files")) {
         return Promise.resolve(jsonResponse({
           items: [{
@@ -355,6 +388,17 @@ describe("catalog navigation screens", () => {
             updated_at: "2026-01-01T00:00:00Z",
           }],
         }));
+      }
+      if (url === "/api/ai/capabilities") {
+        return Promise.resolve(jsonResponse({
+          enabled: false,
+          available: false,
+          status: "disabled",
+          capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+        }));
+      }
+      if (url === "/api/ai/projects/project-1/ai-analyses") {
+        return Promise.resolve(jsonResponse({ items: [], limit: 20 }));
       }
       if (url.startsWith("/api/projects/project-1/files")) {
         return Promise.resolve(jsonResponse({

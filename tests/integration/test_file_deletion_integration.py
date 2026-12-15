@@ -4,6 +4,7 @@ from uuid import uuid4
 
 import pytest
 from backend.app.core.config import get_settings
+from backend.app.models.ai_analysis import AIAnalysis
 from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
@@ -41,7 +42,11 @@ async def test_delete_tombstones_source_and_generated_output_once(
     storage = LocalStorageBackend(settings.storage_local_path)
     workspace = Workspace(name=f"Purge Workspace {uuid4()}")
     project = Project(workspace=workspace, name=f"Purge Project {uuid4()}")
+    project.id = uuid4()
     source_id = uuid4()
+    ai_anchor_asset_id = uuid4()
+    ai_analysis_operation_id = uuid4()
+    ai_analysis_id = uuid4()
     source_key = str(uuid4())
     transformation_id = uuid4()
     output_key = str(transformation_id)
@@ -63,6 +68,18 @@ async def test_delete_tombstones_source_and_generated_output_once(
         storage_key=source_key,
         status=FileAssetStatus.AVAILABLE,
     )
+    ai_anchor_asset = FileAsset(
+        id=ai_anchor_asset_id,
+        project=project,
+        original_filename="ai-anchor.txt",
+        original_extension=".txt",
+        declared_media_type="text/plain",
+        size_bytes=1,
+        sha256="c" * 64,
+        storage_backend="local",
+        storage_key=str(uuid4()),
+        status=FileAssetStatus.AVAILABLE,
+    )
     source_operation = ProcessingOperation(
         file_asset_id=source_id,
         operation_type=ProcessingOperationType.XLSX_EXTRACTION,
@@ -75,6 +92,54 @@ async def test_delete_tombstones_source_and_generated_output_once(
         operation_type=ProcessingOperationType.XLSX_CSV_TRANSFORMATION,
         status=ProcessingOperationStatus.PENDING,
         operation_key="transformation-key",
+    )
+    ai_analysis_operation = ProcessingOperation(
+        id=ai_analysis_operation_id,
+        file_asset_id=ai_anchor_asset_id,
+        operation_type=ProcessingOperationType.AI_ANALYSIS,
+        status=ProcessingOperationStatus.COMPLETED,
+        operation_key=f"ai-purge-test-{uuid4()}",
+    )
+    ai_analysis = AIAnalysis(
+        id=ai_analysis_id,
+        project_id=project.id,
+        processing_operation_id=ai_analysis_operation_id,
+        analysis_type="project_intelligence",
+        idempotency_key=f"ai-purge-test-{uuid4()}",
+        request_fingerprint="d" * 64,
+        sources=[
+            {
+                "file_id": str(source_id),
+                "filename": "workbook.xlsx",
+                "sha256": "a" * 64,
+                "ordinal": 0,
+            },
+            {
+                "file_id": str(ai_anchor_asset_id),
+                "filename": "ai-anchor.txt",
+                "sha256": "c" * 64,
+                "ordinal": 1,
+            },
+        ],
+        context_sha256="e" * 64,
+        provider="mock",
+        model="deterministic-test-provider",
+        result={
+            "analysis_type": "project_intelligence",
+            "summary": "The completed analysis must be revoked.",
+            "findings": [
+                {
+                    "title": "Selected workbook",
+                    "details": "The source was part of the selected project evidence.",
+                    "classification": "observed_fact",
+                    "confidence": 1.0,
+                    "evidence": [{"source_file_id": str(source_id), "label": "Workbook metadata"}],
+                }
+            ],
+            "recommendations": [],
+            "limitations": [],
+        },
+        usage={"input_tokens": 10, "output_tokens": 10},
     )
     xlsx_extraction = XlsxExtraction(
         file_asset=source,
@@ -129,8 +194,10 @@ async def test_delete_tombstones_source_and_generated_output_once(
             workspace,
             project,
             source,
+            ai_anchor_asset,
             source_operation,
             transformation_operation,
+            ai_analysis_operation,
             xlsx_extraction,
             worksheet,
             output,
@@ -139,6 +206,8 @@ async def test_delete_tombstones_source_and_generated_output_once(
             output_intent,
         ]
     )
+    await db_session.flush()
+    db_session.add(ai_analysis)
     await db_session.flush()
     xlsx_extraction_id = xlsx_extraction.id
     source_intent_id = source_intent.id
@@ -175,6 +244,25 @@ async def test_delete_tombstones_source_and_generated_output_once(
         join_transaction_mode="create_savepoint",
     )
     await purge_file_asset(claim, session_factory, settings)
+
+    persisted_ai_analysis = await db_session.get(AIAnalysis, ai_analysis_id)
+    persisted_ai_operation = await db_session.get(
+        ProcessingOperation,
+        ai_analysis_operation_id,
+    )
+    assert persisted_ai_analysis is not None
+    assert persisted_ai_operation is not None
+    await db_session.refresh(persisted_ai_analysis)
+    await db_session.refresh(persisted_ai_operation)
+    assert persisted_ai_analysis.result is None
+    assert persisted_ai_analysis.provider is None
+    assert persisted_ai_analysis.context_sha256 is None
+    assert [source["file_id"] for source in persisted_ai_analysis.sources] == [
+        str(ai_anchor_asset_id)
+    ]
+    assert persisted_ai_operation.status == ProcessingOperationStatus.CANCELLED
+    assert persisted_ai_operation.lease_generation == 1
+    assert persisted_ai_operation.last_error_code == "AI_SOURCE_REMOVED"
 
     persisted_source = await db_session.get(FileAsset, source_id)
     persisted_output = await db_session.get(FileAsset, output.id)

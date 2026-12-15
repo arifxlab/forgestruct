@@ -43,6 +43,17 @@ function installBaseResponses(
         }],
       });
     }
+    if (url.endsWith("/api/ai/capabilities")) {
+      return jsonResponse({
+        enabled: false,
+        available: false,
+        status: "disabled",
+        capabilities: ["file_intelligence", "project_intelligence", "reconstruction_plan"],
+      });
+    }
+    if (url.endsWith("/api/ai/projects/project-1/ai-analyses")) {
+      return jsonResponse({ items: [], limit: 20 });
+    }
     if (url.includes("/projects/project-1/files?")) {
       return jsonResponse({
         items: deletionAccepted ? [] : [file],

@@ -223,6 +223,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/ai/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ai Capabilities */
+        get: operations["ai_capabilities_ai_capabilities_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/platform/diagnostics": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Ai Provider Diagnostics */
+        get: operations["ai_provider_diagnostics_ai_platform_diagnostics_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/projects/{project_id}/ai-analyses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project Ai Analyses */
+        get: operations["list_project_ai_analyses_ai_projects__project_id__ai_analyses_get"];
+        put?: never;
+        /** Submit Ai Analysis */
+        post: operations["submit_ai_analysis_ai_projects__project_id__ai_analyses_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/ai/projects/{project_id}/ai-analyses/{analysis_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Project Ai Analysis */
+        get: operations["get_project_ai_analysis_ai_projects__project_id__ai_analyses__analysis_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/search": {
         parameters: {
             query?: never;
@@ -725,6 +794,124 @@ export interface paths {
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        /** AIAnalysisAdmissionRequest */
+        AIAnalysisAdmissionRequest: {
+            analysis_type: components["schemas"]["AIAnalysisKind"];
+            /** Source File Ids */
+            source_file_ids: string[];
+        };
+        /** AIAnalysisFinding */
+        AIAnalysisFinding: {
+            /** Title */
+            title: string;
+            /** Details */
+            details: string;
+            classification: components["schemas"]["FindingClassification"];
+            /** Confidence */
+            confidence: number;
+            /** Evidence */
+            evidence: components["schemas"]["EvidenceReference"][];
+        };
+        /**
+         * AIAnalysisKind
+         * @enum {string}
+         */
+        AIAnalysisKind: "file_intelligence" | "project_intelligence" | "reconstruction_plan";
+        /** AIAnalysisPage */
+        AIAnalysisPage: {
+            /** Items */
+            items: components["schemas"]["AIAnalysisResponse"][];
+            /** Limit */
+            limit: number;
+        };
+        /** AIAnalysisRecommendation */
+        AIAnalysisRecommendation: {
+            /** Title */
+            title: string;
+            /** Details */
+            details: string;
+            /** Confidence */
+            confidence: number;
+            /** Evidence */
+            evidence: components["schemas"]["EvidenceReference"][];
+        };
+        /** AIAnalysisResponse */
+        AIAnalysisResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            /**
+             * Operation Id
+             * Format: uuid
+             */
+            operation_id: string;
+            analysis_type: components["schemas"]["AIAnalysisKind"];
+            status: components["schemas"]["ProcessingOperationStatus"];
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /** Last Error */
+            last_error: string | null;
+            /** Sources */
+            sources: components["schemas"]["AIAnalysisSource"][];
+            /** Provider */
+            provider: string | null;
+            /** Model */
+            model: string | null;
+            result: components["schemas"]["AIAnalysisResult"] | null;
+            usage: components["schemas"]["AIUsageMetadata"] | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Completed At */
+            completed_at: string | null;
+        };
+        /**
+         * AIAnalysisResult
+         * @description Validated, evidence-backed output returned by an AI provider.
+         */
+        AIAnalysisResult: {
+            analysis_type: components["schemas"]["AIAnalysisKind"];
+            /** Summary */
+            summary: string;
+            /** Findings */
+            findings: components["schemas"]["AIAnalysisFinding"][];
+            /** Recommendations */
+            recommendations: components["schemas"]["AIAnalysisRecommendation"][];
+            /** Limitations */
+            limitations: string[];
+        };
+        /** AIAnalysisSource */
+        AIAnalysisSource: {
+            /**
+             * File Id
+             * Format: uuid
+             */
+            file_id: string;
+            /** Filename */
+            filename: string;
+            /** Sha256 */
+            sha256: string;
+            /** Ordinal */
+            ordinal: number;
+        };
+        /** AIUsageMetadata */
+        AIUsageMetadata: {
+            /** Input Tokens */
+            input_tokens?: number | null;
+            /** Output Tokens */
+            output_tokens?: number | null;
+        };
         /** AccessTokenResponse */
         AccessTokenResponse: {
             /** Access Token */
@@ -1076,6 +1263,16 @@ export interface components {
         ErrorResponse: {
             error: components["schemas"]["ErrorBody"];
         };
+        /** EvidenceReference */
+        EvidenceReference: {
+            /**
+             * Source File Id
+             * Format: uuid
+             */
+            source_file_id: string;
+            /** Label */
+            label: string;
+        };
         /** FileActivityItem */
         FileActivityItem: {
             /**
@@ -1265,6 +1462,11 @@ export interface components {
              */
             updated_at: string;
         };
+        /**
+         * FindingClassification
+         * @enum {string}
+         */
+        FindingClassification: "observed_fact" | "inference";
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -1492,7 +1694,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "file_purge";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "ai_analysis" | "file_purge";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */
@@ -2535,6 +2737,152 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileDeletionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    ai_capabilities_ai_capabilities_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    ai_provider_diagnostics_ai_platform_diagnostics_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: unknown;
+                    };
+                };
+            };
+        };
+    };
+    list_project_ai_analyses_ai_projects__project_id__ai_analyses_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIAnalysisPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    submit_ai_analysis_ai_projects__project_id__ai_analyses_post: {
+        parameters: {
+            query?: never;
+            header?: {
+                "Idempotency-Key"?: string | null;
+            };
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AIAnalysisAdmissionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIAnalysisResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_project_ai_analysis_ai_projects__project_id__ai_analyses__analysis_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                analysis_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AIAnalysisResponse"];
                 };
             };
             /** @description Validation Error */

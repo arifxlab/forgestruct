@@ -62,6 +62,16 @@ The following capabilities are implemented in the current codebase.
 - Platform-operator-only aggregate operation metrics for retries, pending age, execution duration, and expired leases.
 - Request/correlation IDs and allowlisted structured lifecycle logs.
 
+### Optional AI Intelligence
+
+- Provider-independent, structured AI analysis with Gemini as the first adapter.
+- File intelligence, project structure explanation, and non-executable reconstruction planning.
+- Only project-selected sources and bounded deterministic evidence are used; small, whitelisted text/config files may contribute a checksum-verified UTF-8 excerpt.
+- Analysis runs through the existing PostgreSQL-backed processing worker and respects leases, fencing, retries, and project authorization.
+- `AI_PROVIDER=none` is the default and requires no provider key; deterministic extraction, transformations, and inventory continue unchanged.
+
+AI output distinguishes observed facts, inferences, recommendations, evidence references, confidence, and limitations. Uploaded content is untrusted data, output is advisory, and generated code or commands are never executed.
+
 PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
 
 ## Technology Stack
@@ -95,7 +105,7 @@ The backend separates responsibilities into:
 - **Domain models:** Durable entities and lifecycle state.
 - **Storage layer:** Storage backend protocols and implementations.
 - **Staging layer:** Durable temporary file acquisition and validation.
-- **Worker layer:** Background registration processing.
+- **Worker layer:** Background registration and durable processing operations.
 - **Database layer:** SQLAlchemy models, sessions, and Alembic migrations.
 - **Processing layer:** Format detection and format-specific extraction.
 
@@ -174,6 +184,12 @@ Relevant response outcomes include:
 | 409 | Asset unavailable or extraction already exists |
 | 415 | Unsupported document format |
 | 422 | Invalid, encrypted, or unprocessable PDF |
+
+## Optional AI Analysis
+
+AI capabilities are available through authenticated `GET /ai/capabilities`. Workspace writers submit `POST /ai/projects/{project_id}/ai-analyses` with an `analysis_type` (`file_intelligence`, `project_intelligence`, or `reconstruction_plan`) and selected project file IDs; supply an `Idempotency-Key` to make request retries safe. Read-authorized project members can list results at `GET /ai/projects/{project_id}/ai-analyses` and retrieve a result by ID. The platform-operator-only `GET /ai/platform/diagnostics` reports provider configuration without exposing credentials.
+
+Set `AI_PROVIDER=none` for the default AI-disabled mode; no AI credential is needed and deterministic processing remains available. To enable Gemini, configure `AI_PROVIDER=gemini` and provide `GEMINI_API_KEY` through an environment/secret manager. A missing key leaves the application running and reports AI as unavailable. Request, input, file excerpt, output, concurrency, file count, and per-project daily request limits are configurable; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md). Never commit provider credentials.
 
 ## Development Setup
 
@@ -308,7 +324,7 @@ uv run alembic check
 
 ## Project Status
 
-**Current implementation:** Sprint 9 — Authentication, workspace authorization, observability, and bounded PDF processing are implemented. Hard PDF memory/CPU isolation and self-service identity features remain deferred.
+**Current implementation:** M8 — optional AI intelligence is integrated with durable asynchronous processing. See [`docs/M8_AI_INTEGRATION_CLOSEOUT.md`](docs/M8_AI_INTEGRATION_CLOSEOUT.md) for scope and verification. Hard parser memory/CPU isolation and full project reconstruction remain deferred.
 
 ### Completed engineering work
 
@@ -324,41 +340,40 @@ uv run alembic check
 - Persistent PDF extraction records and page content.
 - PDF extraction creation and retrieval APIs.
 - End-to-end PDF lifecycle integration coverage.
+- Deterministic DOCX, XLSX, CSV, and TXT extraction and project inventory.
+- Durable transformations and PostgreSQL-backed worker lifecycle with leases, fencing, retries, and recovery.
+- Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
 
 ### Current verification
 
-**Last verified:** 2026-12-06, Windows x64, Python 3.12.14.
+**Last verified:** 2026-12-15, Windows x64, Python 3.12.x.
 
 | Check | Result |
 |---|---|
-| Focused PDF extraction, parser lifecycle, API/lifecycle integration tests | 37 passed (12.78s, exit 0) |
-| API lifespan and processing-worker shutdown tests | 14 passed (0.64s, exit 0) |
-| Full pytest suite | 567 passed, 16 skipped, 0 failed (252.98s, exit 0) |
-| `ruff check backend tests` | Passed (exit 0) |
-| `ruff format --check` on the four edited Python files | Passed (exit 0) |
-| `ruff format --check backend tests` | Not clean (exit 1): four other files require formatting; see below |
-| `mypy backend` | Passed (77 source files, exit 0) |
-| `alembic current` | `c3f1978a4d21 (head)` (exit 0) |
-| `alembic check` | No new upgrade operations detected (exit 0) |
-| `git diff --check` | Passed (exit 0; Git emitted only the `uv.lock` LF-to-CRLF warning) |
+| Full backend suite on fresh PostgreSQL 17 | 965 passed, 15 skipped, 0 failed |
+| Frontend Vitest suite | 102 passed across 22 files |
+| TypeScript and Vite production build | Passed |
+| OpenAPI contract check | Passed: 42 paths, 53 operations, 78 schemas, 170 local references |
+| Targeted Ruff, format, and mypy checks | Passed for M8 modules |
+| Fresh database migration from M7 head | Passed; M8 revision `c8d41e7f2a90` |
+| Repository-wide `ruff format --check` | Reports legacy formatting differences outside the M8-touched files |
+| Alembic `check` | Reports the existing `file_assets.deleted_at` timezone type drift; M8 itself matches the fresh database schema |
+| Gemini live request | Not run; no API credential was available |
 
-All 16 skips were Windows-specific symbolic-link creation checks: 11 in `tests/unit/staging/test_local.py`, one in `tests/unit/storage/test_copy_to.py`, and four in `tests/unit/storage/test_local.py`. No other skips were reported. The repository-wide format check identified `backend/app/models/pdf_extraction.py`, `backend/app/services/pdf_extraction_persistence.py`, `backend/app/services/pdf_processing.py`, and `tests/integration/test_pdf_processing_integration.py`; these unrelated files were not reformatted. Formatting on the four Python files edited for this remediation passed.
+All 15 skips are Windows symbolic-link creation checks. Integration coverage includes real PostgreSQL claim/completion/fencing with a deterministic provider and does not make paid provider calls. No browser journey or live Gemini request was performed.
 
-The focused checks overlap with the full-suite result. Alembic checks were read-only; no migration or migration downgrade/re-upgrade was performed. No OS-level PDF memory/CPU isolation or sandbox is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+The focused checks overlap with the full-suite result. Migration was applied only to a disposable database; the shared development database was not modified. No OS-level parser sandbox or live Gemini integration is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ## Roadmap
 
-The next development increments will expand ForgeStruct beyond its initial PDF extraction capability.
+The next development increments build on the completed M8 AI integration.
 
 Planned areas include:
 
-- Additional document formats.
-- More comprehensive extraction contracts.
-- Transformation workflows.
-- Asynchronous processing for document workloads.
-- AI-assisted interpretation.
-- Search and retrieval.
-- Security, reliability, and production readiness.
+- Search and retrieval capabilities beyond current project inventory.
+- Additional transformation pairs and workflows.
+- Broader security, reliability, and production readiness.
+- Full universal software project reconstruction and future AI provider adapters.
 
 See [`docs/ROADMAP.md`](docs/ROADMAP.md) for milestone details.
 

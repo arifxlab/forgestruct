@@ -4,6 +4,7 @@ import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.user  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
 import backend.app.models.workspace_membership  # noqa: F401
+from backend.app.api.ai_analyses import router as ai_analyses_router
 from backend.app.api.auth import router as auth_router
 from backend.app.api.csv_extraction import router as csv_extraction_router
 from backend.app.api.csv_json_transformation import router as csv_json_transformation_router
@@ -48,6 +49,7 @@ app.include_router(workspace_catalog_router, prefix="/workspaces")
 app.include_router(workspace_memberships_router, prefix="/workspaces")
 
 app.include_router(file_registration_router)
+app.include_router(ai_analyses_router, prefix="/ai")
 app.include_router(project_files_router)
 app.include_router(project_search_router)
 app.include_router(transformation_capabilities_router)

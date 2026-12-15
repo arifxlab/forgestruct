@@ -1,6 +1,7 @@
 import asyncio
 from logging.config import fileConfig
 
+import backend.app.models.ai_analysis  # noqa: F401
 import backend.app.models.csv_extraction  # noqa: F401
 import backend.app.models.docx_extraction  # noqa: F401
 

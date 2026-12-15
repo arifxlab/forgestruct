@@ -1,13 +1,13 @@
 
 # ForgeStruct Data Flow
 
-**Version:** 0.5
-**Last Updated:** 2026-12-14
+**Version:** 0.6
+**Last Updated:** 2026-12-15
 **Status:** Active Development
 
 ## 1. Purpose
 
-This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX/CSV/TXT extraction workflows, and XLSX worksheet-to-CSV transformation.
+This document describes how data moves through ForgeStruct's current file registration lifecycle, PDF/DOCX/XLSX/CSV/TXT extraction workflows, XLSX worksheet-to-CSV transformation, and optional AI analysis.
 
 It focuses on implemented behavior rather than planned capabilities.
 
@@ -20,12 +20,13 @@ ForgeStruct separates:
 - Explicit document processing requests.
 - Extraction result persistence.
 - Transformation request and derived artifact persistence.
+- Optional, evidence-bounded AI analysis through the durable processing worker.
 
-File registration, PDF/DOCX/XLSX/CSV/TXT extraction, and XLSX worksheet-to-CSV transformation are separate workflows. Registering a file does not automatically trigger extraction or transformation.
+File registration, PDF/DOCX/XLSX/CSV/TXT extraction, XLSX worksheet-to-CSV transformation, and AI analysis are separate workflows. Registering a file does not automatically trigger extraction, transformation, or AI analysis.
 
 ## 2. Main Data Flows
 
-ForgeStruct currently has three primary data flows.
+ForgeStruct currently has four primary data flows.
 
 ### 2.1 File Registration
 
@@ -834,7 +835,7 @@ Normalized Output
 Stored Artifact
 ```
 
-### AI Enrichment and Retrieval
+### Search, Embeddings, and Retrieval
 
 ```text
 Normalized Content
@@ -921,3 +922,50 @@ Timeout triggers bounded terminate/kill attempts, not a guarantee of termination
 ### Request and operation telemetry
 
 HTTP requests receive or generate a UUID correlation ID. Contextual workspace/project/file/operation IDs are attached only from trusted authorization and worker state. Retry/failure transition events are emitted after the fenced state update commits; `/health/metrics` reads aggregate PostgreSQL status, retry, age, duration, and expired-lease values.
+
+## 20. M8 AI Analysis Flow
+
+```text
+Authenticated workspace writer
+       |
+       v
+POST /ai/projects/{project_id}/ai-analyses
+       |
+       +--> authorize project + validate selected file IDs
+       +--> lock project and available source rows
+       +--> idempotency + per-project daily admission limit
+       |
+       v
+AIAnalysis provenance row + ProcessingOperation(AI_ANALYSIS, pending)
+       |
+       +--> HTTP 202; normal upload/extraction is not blocked
+       |
+       v
+Existing processing worker claims operation with PostgreSQL lease/generation
+       |
+       +--> short project/file/extraction/inventory reads
+       +--> existing deterministic evidence preferred
+       +--> otherwise small whitelisted UTF-8 excerpt, checksum checked via storage adapter
+       +--> redact secrets, bound context bytes, close DB transaction
+       |
+       v
+Provider-neutral request (untrusted evidence + no tools)
+       |
+       +--> Gemini Interactions API (`store=false`) or test-only deterministic provider
+       |
+       v
+Pydantic response validation + evidence-source citation validation
+       |
+       v
+Fenced transaction stores validated result and completes operation atomically
+       |
+       +--> provider failures use existing persisted retry/terminal state
+       +--> stale lease cannot publish; source deletion fences/cancels and clears result
+       |
+       v
+Authorized project list/detail APIs and project-files AI panel
+```
+
+Admission stores selected source IDs, filenames, hashes, request fingerprint, and the durable operation association; it does not persist raw prompt or complete extracted content. The worker recomputes context and its digest from the currently available source and stored deterministic extraction. Provider calls occur outside database transactions. A result is accepted only when the analysis kind and all evidence IDs match the admitted request; validated output, provider/model, usage metadata, context digest, and completion time are persisted in the same fenced transaction as operation completion.
+
+Project and file authorization are enforced before admission and retrieval. Provider diagnostics use a separate platform-operator-only endpoint; ordinary project members receive only the current AI capability state. AI results are advisory, all uploaded text/filenames/inventory paths are treated as untrusted data, and no generated command, code, or reconstruction instruction is executed.

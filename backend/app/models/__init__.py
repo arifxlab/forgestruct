@@ -5,6 +5,7 @@ relationships regardless of which model a caller imports first.
 """
 
 import backend.app.models.search_indexes  # noqa: F401
+from backend.app.models.ai_analysis import AIAnalysis
 from backend.app.models.csv_extraction import CsvExtraction, CsvExtractionRow
 from backend.app.models.docx_extraction import DocxExtraction, DocxExtractionBlock
 from backend.app.models.file_asset import FileAsset
@@ -30,6 +31,7 @@ from backend.app.models.xlsx_extraction import (
 __all__ = [
     "CsvExtraction",
     "CsvExtractionRow",
+    "AIAnalysis",
     "FileAsset",
     "FileRegistrationOperation",
     "DocxExtraction",

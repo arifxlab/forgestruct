@@ -12,6 +12,7 @@ import {
   rememberFilePurgeOperation,
 } from "@/features/files/file-purge-tracking";
 import { useProjectAccess } from "@/features/projects/use-project-access";
+import { AIAnalysisPanel } from "@/features/ai/ai-analysis-panel";
 import { ProjectSearchPanel } from "@/features/search/project-search-panel";
 
 function getDeletionErrorMessage(error: unknown): string {
@@ -250,6 +251,12 @@ export function ProjectFilesPage() {
         key={`${projectId}:${searchPanelVersion}`}
         projectId={projectId}
         workspaceId={workspaceId}
+      />
+      <AIAnalysisPanel
+        canWrite={canWrite}
+        files={files.data?.items ?? []}
+        filesLoading={files.isPending}
+        projectId={projectId}
       />
       {recentPurgeOperations.length > 0 && (
         <section
