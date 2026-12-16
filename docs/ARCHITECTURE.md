@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
-**Version:** 0.7
-**Last Updated:** 2026-12-16
+**Version:** 0.8
+**Last Updated:** 2026-12-17
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -702,7 +702,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route; general upload/storage quotas, retention policies, malware scanning, and broader production operational controls remain future work.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks; automated staging retention, general storage quotas, malware scanning, and hard parser resource isolation remain future work.
 
 ## 15. Current Architectural Limitations
 
@@ -714,16 +714,14 @@ The current implementation does not yet provide:
 - Reprocessing and extraction history
 - Multiple production storage providers
 - Automated staging retention and cleanup policies
-- Storage/database reconciliation tooling
-- Deployment-managed worker supervision and restart policies
-- Operational repair tooling for abandoned or inconsistent operations
+- Automatic worker/task repair beyond the existing lease and retry recovery
 - Public self-registration and external identity-provider integration
 - Hard memory/CPU caps and OS-level parser sandboxing
 - AI embeddings and semantic search
 - Semantic/vector retrieval; M9 provides lexical PostgreSQL full-text search only
 - Full document intelligence workflows
 
-These are known limitations rather than implicit capabilities.
+These are known limitations rather than implicit capabilities. The M11 deployment and operational boundaries are documented in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).
 
 ## 16. Planned Architectural Evolution
 
@@ -784,3 +782,11 @@ AI work is admitted as `ProcessingOperationType.AI_ANALYSIS` and persisted in `a
 Context selection is project-scoped and bounded. Existing deterministic PDF/DOCX/XLSX/CSV/TXT extraction and project inventory are preferred. If no stored extraction is available, only small checksum-verified UTF-8 prefixes of whitelisted text/config files are copied through the storage abstraction; binary files, archives, whole projects, and arbitrary paths are not sent. Credentials are excluded for sensitive filenames and redacted from excerpts. Context/output bytes, tokens, file count, request timeout, per-worker concurrency, and per-project daily request admission are capped. Provider keys are `SecretStr` configuration values and are sent only as a server-side authentication header; request bodies use `store=false`.
 
 Result schemas distinguish observed facts from inferences and include confidence, source evidence references, recommendations, limitations, and provider metadata. Frontend rendering uses text nodes and labels AI output advisory. No tools, commands, or generated files are executed. This defense-in-depth reduces risk but cannot eliminate prompt injection or model mistakes; verify recommendations and follow the provider's current data-handling and quota terms. M8 does not implement embeddings, autonomous agents, other providers, global cross-worker concurrency coordination, or executable reconstruction.
+
+## 21. M11 Production Deployment Foundation
+
+The supported self-hosted topology is a Docker Compose modular monolith. A single Nginx container serves the built React/Vite SPA and proxies same-origin `/api` requests to FastAPI. PostgreSQL remains the authoritative source of durable application state; Redis supplies existing coordination and rate-limit infrastructure. Registration and processing are separate database-backed worker processes, not Celery workers, and no scheduler is required by the current application.
+
+PostgreSQL and Redis attach to an internal data network plus a separate loopback-access bridge; their optional host ports bind only to `127.0.0.1`. FastAPI and the workers use named persistent volumes for permanent storage and durable staging; a shared writable lock volume supports the existing cross-process filesystem gates, while temporary parser work remains ephemeral. The API is dual-homed to the private data network and the proxy edge network. The processing worker also joins the edge network for optional outbound AI-provider requests; it has no published host port. Only the web container publishes public-facing host ports.
+
+Compose migrations are an explicit one-shot release step (`docker compose run --rm migrate`) after PostgreSQL readiness and before application services start. Liveness is process-only, readiness checks PostgreSQL, Redis, and configured storage, and `/health/workers` reports database-backed availability for each worker type independently. Production configuration requires explicit signing secrets and host allowlisting; development-only secret prefixes and wildcard production hosts are rejected. Local HTTP is the default; HTTPS is enabled only with the documented certificate-mounted Nginx override.

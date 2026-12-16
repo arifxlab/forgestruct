@@ -73,6 +73,106 @@ async def test_readiness_returns_safe_status_for_unavailable_dependency(
     assert "password" not in str(error.value.detail).lower()
 
 
+@pytest.mark.asyncio
+async def test_worker_health_reports_only_safe_availability_counts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SessionContext:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    diagnostics = {
+        "by_type": {
+            "registration": {"active_worker_count": 1, "stale_worker_count": 0},
+            "processing": {"active_worker_count": 2, "stale_worker_count": 1},
+        },
+        "workers": [{"worker_id": "private-worker-id"}],
+    }
+    settings = SimpleNamespace(health_check_timeout_seconds=0.5, worker_stale_after_seconds=45)
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health, "AsyncSessionFactory", SessionContext)
+    monkeypatch.setattr(health, "worker_processes_health", AsyncMock(return_value=diagnostics))
+
+    response = await health.worker_health_check()
+
+    assert response == {
+        "status": "available",
+        "workers": {
+            "registration": {
+                "status": "available",
+                "active_worker_count": 1,
+                "stale_worker_count": 0,
+            },
+            "processing": {
+                "status": "available",
+                "active_worker_count": 2,
+                "stale_worker_count": 1,
+            },
+        },
+    }
+    assert "private-worker-id" not in str(response)
+
+
+@pytest.mark.asyncio
+async def test_worker_health_is_unavailable_when_a_worker_type_is_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SessionContext:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    diagnostics = {
+        "by_type": {
+            "registration": {"active_worker_count": 0, "stale_worker_count": 1},
+            "processing": {"active_worker_count": 1, "stale_worker_count": 0},
+        },
+    }
+    settings = SimpleNamespace(health_check_timeout_seconds=0.5, worker_stale_after_seconds=45)
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health, "AsyncSessionFactory", SessionContext)
+    monkeypatch.setattr(health, "worker_processes_health", AsyncMock(return_value=diagnostics))
+
+    with pytest.raises(HTTPException) as error:
+        await health.worker_health_check()
+
+    assert error.value.status_code == 503
+    assert error.value.detail["workers"]["registration"]["status"] == "unavailable"
+
+
+@pytest.mark.asyncio
+async def test_worker_health_hides_dependency_failure_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class SessionContext:
+        async def __aenter__(self) -> object:
+            return object()
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+    settings = SimpleNamespace(health_check_timeout_seconds=0.5, worker_stale_after_seconds=45)
+    monkeypatch.setattr(health, "get_settings", lambda: settings)
+    monkeypatch.setattr(health, "AsyncSessionFactory", SessionContext)
+    monkeypatch.setattr(
+        health,
+        "worker_processes_health",
+        AsyncMock(side_effect=TimeoutError("postgres://private-password")),
+    )
+
+    with pytest.raises(HTTPException) as error:
+        await health.worker_health_check()
+
+    assert error.value.status_code == 503
+    assert error.value.detail == {"status": "unavailable", "workers": "unavailable"}
+    assert "private-password" not in str(error.value.detail)
+
+
 def test_storage_probe_rejects_missing_configured_directory_without_creating_it(
     tmp_path,
 ) -> None:

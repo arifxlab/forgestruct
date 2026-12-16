@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration_claim import claim_next_registration
 from backend.app.services.file_registration_completion import (
@@ -25,7 +26,9 @@ from backend.app.services.file_registration_lease import (
 )
 from backend.app.services.registration_claim import RegistrationClaim
 from backend.app.services.storage_write_intents import (
+    begin_registration_staging_cleanup,
     begin_registration_storage_write,
+    finish_registration_staging_cleanup,
     mark_registration_staging_missing,
     mark_registration_staging_published,
     mark_registration_storage_published,
@@ -34,6 +37,8 @@ from backend.app.staging.exceptions import StagingObjectNotFoundError
 from backend.app.staging.protocols import DurableStagingBackend
 from backend.app.storage.protocols import StorageBackend
 from backend.app.storage.types import StoredObjectMetadata
+
+logger = get_logger(__name__)
 
 
 class RegistrationWorkerOutcome(StrEnum):
@@ -145,6 +150,7 @@ class FileRegistrationWorker:
                     "File registration processing failed.",
                 )
 
+            await self._cleanup_completed_staging(claim)
             return RegistrationWorkerResult(
                 operation_id=claim.operation_id,
                 outcome=RegistrationWorkerOutcome.COMPLETED,
@@ -327,6 +333,39 @@ class FileRegistrationWorker:
     async def _mark_staging_intent_missing(self, staging_key: str) -> None:
         async with self._session_factory() as session:
             await mark_registration_staging_missing(session, staging_key)
+
+    async def _cleanup_completed_staging(self, claim: RegistrationClaim) -> None:
+        try:
+            await self._staging.delete_ready_with_intent(
+                claim.staging_key,
+                before_delete=lambda: self._begin_staging_cleanup(claim),
+                after_delete=lambda: self._finish_staging_cleanup(claim),
+            )
+        except Exception as error:
+            logger.warning(
+                "Completed registration staging cleanup was deferred",
+                extra={
+                    "event": "registration_staging_cleanup_deferred",
+                    "operation_id": str(claim.operation_id),
+                    "exception_type": type(error).__name__,
+                },
+            )
+
+    async def _begin_staging_cleanup(self, claim: RegistrationClaim) -> bool:
+        async with self._session_factory() as session:
+            return await begin_registration_staging_cleanup(
+                session,
+                claim.operation_id,
+                claim.staging_key,
+            )
+
+    async def _finish_staging_cleanup(self, claim: RegistrationClaim) -> None:
+        async with self._session_factory() as session:
+            await finish_registration_staging_cleanup(
+                session,
+                claim.operation_id,
+                claim.staging_key,
+            )
 
     async def _recover_publication(
         self,

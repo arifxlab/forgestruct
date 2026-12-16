@@ -5,7 +5,7 @@ import asyncio
 import logging
 import re
 import stat
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -41,6 +41,7 @@ class _IntentReferences:
     asset_locations: frozenset[tuple[str, str]] = frozenset()
     registration_locations: frozenset[tuple[str, str]] = frozenset()
     registration_staging_locations: frozenset[tuple[str, str]] = frozenset()
+    completed_registration_ids: frozenset[UUID] = frozenset()
     transformation_locations: frozenset[tuple[str, str]] = frozenset()
 
 
@@ -201,25 +202,30 @@ def inventory_local_objects(
 
 
 def _intent_has_reference(intent: Any, references: _IntentReferences) -> bool:
+    location = (intent.backend, intent.object_key)
+    if intent.object_kind in (
+        StorageWriteIntentObjectKind.STAGING_INCOMING,
+        StorageWriteIntentObjectKind.STAGING_READY,
+    ):
+        operation_id = getattr(intent, "registration_operation_id", None)
+        if operation_id is not None:
+            return operation_id not in references.completed_registration_ids
+        if getattr(intent, "file_asset_id", None) is not None:
+            return True
+        return location in references.registration_staging_locations
+
     if any(
         getattr(intent, field) is not None
         for field in ("file_asset_id", "registration_operation_id", "transformation_id")
     ):
         return True
 
-    location = (intent.backend, intent.object_key)
     if intent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE:
         return location in (
             references.asset_locations
             | references.registration_locations
             | references.transformation_locations
         )
-
-    if intent.object_kind in (
-        StorageWriteIntentObjectKind.STAGING_INCOMING,
-        StorageWriteIntentObjectKind.STAGING_READY,
-    ):
-        return location in references.registration_staging_locations
 
     if intent.object_kind == StorageWriteIntentObjectKind.STORAGE_TEMPORARY:
         if intent.object_key.startswith(".upload-") and intent.object_key.endswith(".tmp"):
@@ -242,8 +248,6 @@ def _is_cleanup_candidate(
     now: datetime,
     minimum_age: timedelta,
 ) -> bool:
-    if not intent.is_orphan_cleanup or _intent_has_reference(intent, references):
-        return False
     if intent.object_kind not in {
         StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
         StorageWriteIntentObjectKind.STORAGE_TEMPORARY,
@@ -251,6 +255,22 @@ def _is_cleanup_candidate(
         StorageWriteIntentObjectKind.STAGING_READY,
     }:
         return False
+
+    completed_registration_staging = (
+        intent.object_kind
+        in (
+            StorageWriteIntentObjectKind.STAGING_INCOMING,
+            StorageWriteIntentObjectKind.STAGING_READY,
+        )
+        and getattr(intent, "registration_operation_id", None)
+        in references.completed_registration_ids
+    )
+    if (
+        (not intent.is_orphan_cleanup and not completed_registration_staging)
+        or _intent_has_reference(intent, references)
+    ):
+        return False
+
     if intent.state == StorageWriteIntentState.PURGE_PENDING:
         return True
     if intent.state not in {
@@ -259,11 +279,12 @@ def _is_cleanup_candidate(
         StorageWriteIntentState.PUBLISHED,
     }:
         return False
-    return intent.updated_at <= now - minimum_age
+    eligible_at = intent.published_at if completed_registration_staging else intent.updated_at
+    return bool(eligible_at is not None and eligible_at <= now - minimum_age)
 
 
 async def _load_intent_references(session: Any) -> _IntentReferences:
-    from backend.app.models.enums import FileAssetStatus
+    from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
     from backend.app.models.file_asset import FileAsset
     from backend.app.models.file_registration_operation import FileRegistrationOperation
     from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
@@ -282,6 +303,8 @@ async def _load_intent_references(session: Any) -> _IntentReferences:
                 FileRegistrationOperation.storage_backend,
                 FileRegistrationOperation.storage_key,
                 FileRegistrationOperation.staging_key,
+                FileRegistrationOperation.id,
+                FileRegistrationOperation.status,
             )
         )
     ).all()
@@ -293,13 +316,18 @@ async def _load_intent_references(session: Any) -> _IntentReferences:
         ),
         registration_locations=frozenset(
             (backend, key)
-            for backend, key, _staging_key in registration_rows
+            for backend, key, _staging_key, _operation_id, _operation_status in registration_rows
             if backend is not None and key is not None
         ),
         registration_staging_locations=frozenset(
             ("local", staging_key)
-            for _backend, _key, staging_key in registration_rows
-            if staging_key is not None
+            for _backend, _key, staging_key, _operation_id, operation_status in registration_rows
+            if staging_key is not None and operation_status != FileRegistrationStatus.COMPLETED
+        ),
+        completed_registration_ids=frozenset(
+            operation_id
+            for _backend, _key, _staging_key, operation_id, operation_status in registration_rows
+            if operation_status == FileRegistrationStatus.COMPLETED
         ),
         transformation_locations=frozenset(
             ("local", str(transformation_id)) for transformation_id in transformation_ids
@@ -612,6 +640,22 @@ async def run_inventory(
             dry_run=not apply_cleanup,
             minimum_age=minimum_age,
         )
+        if apply_cleanup:
+            inventory = inventory_local_objects(
+                settings.storage_local_path,
+                settings.staging_local_path,
+            )
+            async with AsyncSessionFactory() as session, session.begin():
+                _, _, missing_published, missing_assets, _ = await _read_database_inventory(
+                    session,
+                    inventory,
+                    minimum_age,
+                )
+            cleanup_report = replace(
+                cleanup_report,
+                missing_published=tuple(missing_published),
+                missing_assets=tuple(missing_assets),
+            )
 
         print(f"Recognized physical objects: {len(inventory.objects)}")
         print(f"Untracked physical objects: {untracked_count}")

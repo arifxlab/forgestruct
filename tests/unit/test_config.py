@@ -19,6 +19,80 @@ def build_settings(**overrides: object) -> Settings:
     return Settings(_env_file=None, **values)
 
 
+def build_production_settings(tmp_path, **overrides: object) -> Settings:
+    values: dict[str, object] = {
+        "app_env": "production",
+        "allowed_hosts": "example.com,127.0.0.1",
+        "postgres_password": "a" * 40,
+        "database_url": (
+            "postgresql+asyncpg://forgestruct:" + "a" * 40 + "@postgres:5432/forgestruct"
+        ),
+        "redis_url": "redis://redis:6379/0",
+        "celery_broker_url": "redis://redis:6379/1",
+        "celery_result_backend": "redis://redis:6379/2",
+        "secret_key": "production-secret-key-" + "s" * 40,
+        "jwt_signing_key": "production-jwt-signing-key-" + "j" * 40,
+        "storage_local_path": str(tmp_path / "storage"),
+        "staging_local_path": str(tmp_path / "staging"),
+    }
+    values.update(overrides)
+    return build_settings(**values)
+
+
+def test_production_configuration_accepts_explicit_secrets_and_persistent_paths(tmp_path) -> None:
+    settings = build_production_settings(tmp_path)
+
+    assert settings.app_env == "production"
+    assert settings.jwt_signing_key is not None
+
+
+def test_production_requires_a_separate_jwt_signing_key(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="JWT_SIGNING_KEY must be configured"):
+        build_production_settings(tmp_path, jwt_signing_key=None)
+
+
+def test_production_rejects_debug_mode(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="APP_DEBUG must be disabled"):
+        build_production_settings(tmp_path, app_debug=True)
+
+
+def test_production_rejects_wildcard_allowed_hosts(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="ALLOWED_HOSTS must list explicit hosts"):
+        build_production_settings(tmp_path, allowed_hosts="*")
+
+
+def test_production_rejects_local_database_fallback(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="non-local PostgreSQL host"):
+        build_production_settings(
+            tmp_path,
+            database_url="postgresql+asyncpg://forgestruct:password@localhost:5432/forgestruct",
+        )
+
+
+def test_production_rejects_a_database_url_with_the_wrong_driver(tmp_path) -> None:
+    with pytest.raises(ValidationError, match=r"postgresql\+asyncpg scheme"):
+        build_production_settings(
+            tmp_path,
+            database_url="postgresql://forgestruct:password@postgres:5432/forgestruct",
+        )
+
+
+def test_production_requires_distinct_secret_and_jwt_signing_keys(tmp_path) -> None:
+    secret = "shared-production-secret-" + "s" * 40
+    with pytest.raises(ValidationError, match="must be distinct from SECRET_KEY"):
+        build_production_settings(tmp_path, secret_key=secret, jwt_signing_key=secret)
+
+
+def test_production_requires_absolute_storage_paths(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="STORAGE_LOCAL_PATH must be an absolute"):
+        build_production_settings(tmp_path, storage_local_path="./data/storage")
+
+
+def test_production_rejects_development_secrets(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="SECRET_KEY must contain at least 32"):
+        build_production_settings(tmp_path, secret_key="local-dev-only-secret-key-" + "s" * 40)
+
+
 def test_default_max_upload_size_is_100_mib() -> None:
     settings = build_settings()
 

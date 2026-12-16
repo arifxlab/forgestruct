@@ -164,6 +164,81 @@ async def settle_registration_staging_cleanup(
                 intent.is_orphan_cleanup = True
 
 
+async def begin_registration_staging_cleanup(
+    session: AsyncSession,
+    operation_id: UUID,
+    staging_key: str,
+    *,
+    backend: str = "local",
+) -> bool:
+    _require_idle_session(session)
+    async with session.begin():
+        operation = await session.scalar(
+            select(FileRegistrationOperation)
+            .where(
+                FileRegistrationOperation.id == operation_id,
+                FileRegistrationOperation.staging_key == staging_key,
+                FileRegistrationOperation.status == FileRegistrationStatus.COMPLETED,
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            return False
+
+        intent = await session.scalar(
+            select(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.registration_operation_id == operation_id,
+                StorageWriteIntent.backend == backend,
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+                StorageWriteIntent.object_key == staging_key,
+            )
+            .with_for_update()
+        )
+        if intent is None:
+            raise StorageWriteIntentError("Completed registration has no ready staging intent.")
+        if intent.state == StorageWriteIntentState.PURGED:
+            return False
+        if intent.state == StorageWriteIntentState.PURGE_PENDING:
+            return True
+        if intent.state != StorageWriteIntentState.PUBLISHED:
+            raise StorageWriteIntentError("Completed registration staging object is not published.")
+
+        intent.state = StorageWriteIntentState.PURGE_PENDING
+        intent.purge_started_at = func.clock_timestamp()
+        return True
+
+
+async def finish_registration_staging_cleanup(
+    session: AsyncSession,
+    operation_id: UUID,
+    staging_key: str,
+    *,
+    backend: str = "local",
+) -> None:
+    _require_idle_session(session)
+    async with session.begin():
+        intent = await session.scalar(
+            select(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.registration_operation_id == operation_id,
+                StorageWriteIntent.backend == backend,
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+                StorageWriteIntent.object_key == staging_key,
+            )
+            .with_for_update()
+        )
+        if intent is None:
+            raise StorageWriteIntentError("Completed registration has no ready staging intent.")
+        if intent.state == StorageWriteIntentState.PURGED:
+            return
+        if intent.state != StorageWriteIntentState.PURGE_PENDING:
+            raise StorageWriteIntentError("Staging cleanup intent changed before finalization.")
+
+        intent.state = StorageWriteIntentState.PURGED
+        intent.purged_at = func.clock_timestamp()
+
+
 async def begin_registration_storage_write(
     session: AsyncSession,
     claim: RegistrationClaim,

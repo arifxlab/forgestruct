@@ -143,3 +143,32 @@ def test_cleanup_candidate_requires_staleness_and_no_durable_references() -> Non
 
     purged = SimpleNamespace(**{**vars(purge_pending), "state": StorageWriteIntentState.PURGED})
     assert not _is_cleanup_candidate(purged, _IntentReferences(), now, cutoff_age)
+
+
+def test_completed_registration_staging_is_cleanup_candidate_only_after_retention() -> None:
+    now = datetime(2026, 12, 14, tzinfo=UTC)
+    cutoff_age = timedelta(days=1)
+    operation_id = uuid4()
+    stage_intent = SimpleNamespace(
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.STAGING_READY,
+        object_key=str(uuid4()),
+        file_asset_id=uuid4(),
+        registration_operation_id=operation_id,
+        transformation_id=None,
+        is_orphan_cleanup=False,
+        state=StorageWriteIntentState.PUBLISHED,
+        updated_at=now,
+        published_at=now - cutoff_age - timedelta(seconds=1),
+        purge_started_at=None,
+    )
+    completed = _IntentReferences(completed_registration_ids=frozenset({operation_id}))
+
+    assert _is_cleanup_candidate(stage_intent, completed, now, cutoff_age)
+    assert not _is_cleanup_candidate(
+        SimpleNamespace(**{**vars(stage_intent), "published_at": now}),
+        completed,
+        now,
+        cutoff_age,
+    )
+    assert not _is_cleanup_candidate(stage_intent, _IntentReferences(), now, cutoff_age)

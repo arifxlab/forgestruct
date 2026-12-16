@@ -6,17 +6,16 @@ Create Date: 2026-12-04 09:55:47.052917
 
 """
 
-from typing import Sequence, Union
+from collections.abc import Sequence
 
-from alembic import op
 import sqlalchemy as sa
-
+from alembic import op
 
 # revision identifiers, used by Alembic.
 revision: str = "6448b1dfa444"
-down_revision: Union[str, Sequence[str], None] = "49972ecf9ff8"
-branch_labels: Union[str, Sequence[str], None] = None
-depends_on: Union[str, Sequence[str], None] = None
+down_revision: str | Sequence[str] | None = "49972ecf9ff8"
+branch_labels: str | Sequence[str] | None = None
+depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
@@ -72,11 +71,15 @@ def upgrade() -> None:
             nullable=False,
         ),
         sa.CheckConstraint(
-            "(status = 'processing' AND lease_owner IS NOT NULL AND length(trim(lease_owner)) > 0 AND lease_expires_at IS NOT NULL) OR (status <> 'processing' AND lease_owner IS NULL AND lease_expires_at IS NULL)",
+            "(status = 'processing' AND lease_owner IS NOT NULL "
+            "AND length(trim(lease_owner)) > 0 AND lease_expires_at IS NOT NULL) "
+            "OR (status <> 'processing' AND lease_owner IS NULL "
+            "AND lease_expires_at IS NULL)",
             name=op.f("ck_processing_operations_lease_fields_consistent"),
         ),
         sa.CheckConstraint(
-            "(status = 'retry_wait' AND next_attempt_at IS NOT NULL) OR (status <> 'retry_wait' AND next_attempt_at IS NULL)",
+            "(status = 'retry_wait' AND next_attempt_at IS NOT NULL) "
+            "OR (status <> 'retry_wait' AND next_attempt_at IS NULL)",
             name=op.f("ck_processing_operations_retry_schedule_consistent"),
         ),
         sa.CheckConstraint(

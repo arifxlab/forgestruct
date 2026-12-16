@@ -1,8 +1,8 @@
 
 # ForgeStruct Testing Strategy
 
-**Version:** 0.5
-**Last Updated:** 2026-12-16
+**Version:** 0.6
+**Last Updated:** 2026-12-17
 **Status:** Active Development
 
 ## 1. Purpose
@@ -757,3 +757,32 @@ uv run pytest -q tests/integration/test_project_search_service_integration.py te
 The service integration tests cover all persisted extraction formats, phrase and multi-term queries, filename matching, query bounds, result relevance and metadata, deterministic pagination, content replacement, failed-operation/tombstone exclusion, and representative GIN query plans. API tests cover project-reader authorization, cross-project isolation, response provenance, pagination, and invalid requests; file-deletion integration coverage verifies that TXT extraction rows are purged along with other derived content.
 
 Frontend tests in `apps/web` cover input/form submission, safe snippet rendering, loading/empty/error states, format filtering, pagination, query cancellation, and extraction links. Run `npm test` and `npm run build` there, then verify the generated OpenAPI contract with `npm run check:api`.
+
+## 23. M11 Deployment and Recovery Verification
+
+Run the following from the repository root after preparing production secrets/hosts in `.env`. Use a distinct Compose project name and non-default loopback ports for disposable verification so named volumes cannot collide with another deployment:
+
+```powershell
+$env:COMPOSE_PROJECT_NAME = "forgestruct-m11-verify"
+$env:FORGESTRUCT_ENV_FILE = "../../.env"
+$env:POSTGRES_PORT = "25432"
+$env:REDIS_PORT = "26379"
+$env:FORGESTRUCT_HTTP_BIND_ADDRESS = "127.0.0.1"
+$env:FORGESTRUCT_HTTP_PORT = "28080"
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml config --quiet
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml build
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml run --rm migrate
+docker compose --env-file .env -f infrastructure/docker/docker-compose.yml up -d --wait
+```
+
+Check `http://127.0.0.1:28080/`, an SPA route, `/api/health/live`, `/api/health/ready`, and `/api/health/workers`; verify `/api/not-a-route` returns the API's JSON 404 rather than the SPA shell. Inspect only `web`'s published ports; PostgreSQL and Redis mappings are loopback-only. For a live TLS deployment, use the HTTPS Compose override with a real certificate directory and domain; a local HTTP test is not evidence of public HTTPS.
+
+Create an operator-selected backup outside the application container, verify it, and restore only to a new disposable database:
+
+```powershell
+uv run python scripts/database_backup.py backup --output D:\forgestruct-backups\forgestruct.dump
+uv run python scripts/database_backup.py verify D:\forgestruct-backups\forgestruct.dump
+uv run python scripts/database_backup.py restore D:\forgestruct-backups\forgestruct.dump --target-database forgestruct_restore_m11_verify --confirm-disposable-target
+```
+
+Storage reconciliation is read-only by default: `docker compose exec -T api python scripts/storage_write_intent_inventory.py`. Recording orphan intents or deleting eligible stale objects requires separate explicit flags; review the printed candidates first. Test restart recovery with disposable files and tasks, and never run restore/reconciliation tests against a production project or data volume.

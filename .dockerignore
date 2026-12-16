@@ -1,4 +1,3 @@
-
 .git
 .gitignore
 .github
@@ -12,19 +11,26 @@
 .venv
 venv
 __pycache__
+**/__pycache__
 *.py[cod]
+**/*.py[cod]
 .pytest_cache
+**/.pytest_cache
 .mypy_cache
+**/.mypy_cache
 .ruff_cache
+**/.ruff_cache
 .coverage
 htmlcov
 
 node_modules
+**/node_modules
 .npm
 .pnpm-store
 dist
 build
 .next
+apps/web/dist
 
 *.log
 logs
@@ -34,6 +40,7 @@ playwright-report
 data
 storage
 uploads
+backups
 artifacts
 
 *.pem
@@ -43,3 +50,4 @@ credentials
 
 .DS_Store
 Thumbs.db
+.junie

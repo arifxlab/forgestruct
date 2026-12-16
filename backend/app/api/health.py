@@ -16,12 +16,15 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import get_logger
 from backend.app.core.redis import redis_client
 from backend.app.db.session import AsyncSessionFactory, engine
-from backend.app.models.enums import FileRegistrationStatus, ProcessingOperationStatus
+from backend.app.models.enums import FileRegistrationStatus, ProcessingOperationStatus, WorkerType
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.user import User
 from backend.app.schemas.errors import ErrorResponse
-from backend.app.services.processing_worker_registry import worker_processes_health
+from backend.app.services.processing_worker_registry import (
+    WorkerRegistryError,
+    worker_processes_health,
+)
 
 router = APIRouter(tags=["Health"])
 logger = get_logger(__name__)
@@ -95,6 +98,59 @@ async def readiness_check() -> dict[str, object]:
         "status": "ready",
         "services": services,
     }
+
+
+@router.get(
+    "/workers",
+    responses={
+        **INTERNAL_ERROR_RESPONSE,
+        503: {
+            "model": ErrorResponse,
+            "description": "One or more worker types have no live worker.",
+        },
+    },
+)
+async def worker_health_check() -> dict[str, object]:
+    """Report database-backed worker availability separately from API readiness."""
+
+    settings = get_settings()
+
+    async def collect() -> dict[str, Any]:
+        async with AsyncSessionFactory() as session:
+            return await worker_processes_health(
+                session,
+                stale_after_seconds=settings.worker_stale_after_seconds,
+            )
+
+    try:
+        diagnostics = await asyncio.wait_for(
+            collect(),
+            timeout=settings.health_check_timeout_seconds,
+        )
+    except (SQLAlchemyError, WorkerRegistryError, TimeoutError, OSError) as error:
+        _log_dependency_failure("workers", error)
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "unavailable", "workers": "unavailable"},
+        ) from None
+
+    workers: dict[str, dict[str, int | str]] = {}
+    for worker_type in WorkerType:
+        worker_counts = diagnostics["by_type"][worker_type.value]
+        active_count = int(worker_counts["active_worker_count"])
+        workers[worker_type.value] = {
+            "status": "available" if active_count > 0 else "unavailable",
+            "active_worker_count": active_count,
+            "stale_worker_count": int(worker_counts["stale_worker_count"]),
+        }
+
+    if any(worker["status"] == "unavailable" for worker in workers.values()):
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail={"status": "unavailable", "workers": workers},
+        )
+
+    return {"status": "available", "workers": workers}
 
 
 def _log_dependency_failure(dependency: str, error: Exception) -> None:

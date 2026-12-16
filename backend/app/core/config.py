@@ -1,6 +1,8 @@
+import re
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
+from urllib.parse import urlsplit
 
 from pydantic import Field, SecretStr, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -27,6 +29,7 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_max_request_body_bytes: int = Field(default=1048576, gt=0, le=16777216)
+    allowed_hosts: str = "*"
 
     # PostgreSQL
     postgres_db: str = "forgestruct"
@@ -220,6 +223,14 @@ class Settings(BaseSettings):
             raise ValueError("APP_NAME cannot be empty.")
         return value
 
+    @field_validator("allowed_hosts")
+    @classmethod
+    def validate_allowed_hosts(cls, value: str) -> str:
+        hosts = [host.strip() for host in value.split(",") if host.strip()]
+        if not hosts:
+            raise ValueError("ALLOWED_HOSTS must contain at least one host.")
+        return ",".join(hosts)
+
     @field_validator("storage_local_path")
     @classmethod
     def validate_storage_path(cls, value: str) -> str:
@@ -249,15 +260,65 @@ class Settings(BaseSettings):
             if not value.strip() or value.startswith("CHANGE_ME"):
                 raise ValueError(f"{name} must contain a real secret value.")
 
-        if self.app_env == "production":
-            if self.app_debug:
-                raise ValueError("APP_DEBUG must be disabled in production.")
-
-            if len(self.secret_key.get_secret_value()) < 32:
-                raise ValueError("SECRET_KEY must contain at least 32 characters in production.")
-
         if self.ai_provider == "mock" and self.app_env not in {"development", "testing"}:
             raise ValueError("AI_PROVIDER=mock is only available in development or testing.")
+
+        if self.app_env in {"staging", "production"}:
+            if self.app_debug:
+                raise ValueError("APP_DEBUG must be disabled in staging and production.")
+
+            secret_key = self.secret_key.get_secret_value()
+            postgres_password = self.postgres_password.get_secret_value()
+            if len(secret_key) < 32 or secret_key.startswith("local-dev-only-"):
+                raise ValueError(
+                    "SECRET_KEY must contain at least 32 non-development characters "
+                    "in staging and production."
+                )
+
+            if self.jwt_signing_key is None:
+                raise ValueError("JWT_SIGNING_KEY must be configured in staging and production.")
+
+            jwt_signing_key = self.jwt_signing_key.get_secret_value()
+            if len(jwt_signing_key) < 32 or jwt_signing_key.startswith("local-dev-only-"):
+                raise ValueError(
+                    "JWT_SIGNING_KEY must contain at least 32 non-development characters "
+                    "in staging and production."
+                )
+            if jwt_signing_key == secret_key:
+                raise ValueError("JWT_SIGNING_KEY must be distinct from SECRET_KEY.")
+
+            if (
+                len(postgres_password) < 32
+                or not re.fullmatch(r"[A-Za-z0-9_-]+", postgres_password)
+                or postgres_password.startswith("local-dev-only-")
+            ):
+                raise ValueError(
+                    "POSTGRES_PASSWORD must be at least 32 URL-safe characters "
+                    "in staging and production."
+                )
+
+            database_url = urlsplit(self.database_url.get_secret_value())
+            if database_url.scheme != "postgresql+asyncpg":
+                raise ValueError("DATABASE_URL must use the postgresql+asyncpg scheme.")
+
+            database_host = database_url.hostname
+            if database_host in {None, "localhost", "127.0.0.1", "::1"}:
+                raise ValueError("DATABASE_URL must reference a non-local PostgreSQL host.")
+
+            if self.storage_backend != "local":
+                raise ValueError("Production currently supports only the local storage backend.")
+
+            for name, configured_path in (
+                ("STORAGE_LOCAL_PATH", self.storage_local_path),
+                ("STAGING_LOCAL_PATH", self.staging_local_path),
+            ):
+                if not Path(configured_path).expanduser().is_absolute():
+                    raise ValueError(
+                        f"{name} must be an absolute persistent path in staging and production."
+                    )
+
+        if self.app_env in {"staging", "production"} and "*" in self.allowed_hosts.split(","):
+            raise ValueError("ALLOWED_HOSTS must list explicit hosts in staging and production.")
 
         if self.jwt_signing_key is not None:
             signing_key = self.jwt_signing_key.get_secret_value()

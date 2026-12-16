@@ -1,4 +1,5 @@
 from fastapi import FastAPI
+from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.user  # noqa: F401
@@ -42,6 +43,12 @@ app = FastAPI(
 register_exception_handlers(app)
 
 settings = get_settings()
+if settings.app_env in {"staging", "production"}:
+    app.add_middleware(
+        TrustedHostMiddleware,
+        allowed_hosts=[host.strip() for host in settings.allowed_hosts.split(",")],
+    )
+
 app.add_middleware(
     RequestBodyLimitMiddleware,
     max_request_body_bytes=settings.api_max_request_body_bytes,

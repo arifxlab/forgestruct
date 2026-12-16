@@ -2,7 +2,7 @@
 
 **Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-16
+**Last Updated:** 2026-12-17
 
 ## 1. Product Vision
 
@@ -63,7 +63,7 @@ ForgeStruct is organized into twelve product milestones.
 | M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
 | M9 | Search and Retrieval | Completed — verified M9 closeout 2026-12-16 |
 | M10 | Security, Reliability and Scale | Completed — verified M10 closeout 2026-12-16 |
-| M11 | Production Readiness and Release | Planned |
+| M11 | Production Readiness and Release | Implemented — deployment foundation delivered 2026-12-17 |
 
 Milestones describe product capabilities. Sprint numbers describe implementation increments within those milestones; they are not interchangeable.
 
@@ -443,29 +443,30 @@ Strengthen operational safety and reliability as supported workloads expand.
 
 ## 16. M11 — Production Readiness and Release
 
-**Status: Planned**
+**Status: Deployment foundation delivered — production operation remains environment-dependent**
 
 ### Objectives
 
 Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
-### Planned capabilities
+### Delivered capabilities
 
-- Deployment automation.
-- CI/CD.
-- Configuration and secrets management.
-- Database backup and recovery.
-- Operational documentation.
-- Release versioning.
-- API compatibility strategy.
-- Production monitoring.
-- Deployment verification.
+- Docker Compose deployment for the API, built frontend/reverse proxy, PostgreSQL, Redis, registration worker, and processing worker, using private networks and persistent volumes.
+- Explicit production secret, debug, host allowlist, and persistent storage validation; local development retains local-only sample secrets.
+- Same-origin Nginx `/api` proxying, SPA fallback, request limits, security headers, optional certificate-mounted HTTPS, and service health checks.
+- Explicit Alembic migration service, logical PostgreSQL backup/archive verification, disposable-database restore command, and read-only-by-default storage reconciliation.
+- Separate liveness, infrastructure readiness, and database-backed worker-health diagnostics; restart, backup, restore, HTTPS, and operator runbooks in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).
+- Deployment verification scope and limitations are reported in the M11 runbook; public HTTPS and real production operations still require operator infrastructure, domain/certificates, protected secrets, external backup storage, and ownership.
+
+### Deferred beyond M11
+
+- Automated staging-retention scheduling, managed certificate renewal, CI/CD release automation, multi-host orchestration, and production-scale load/performance certification.
 
 ## 17. Current Development Position
 
 The current implementation is at:
 
-**M10 — M9 security, reliability, and resource boundaries strengthened and regression-verified.**
+**M11 — production deployment foundation delivered; verification and environment-bound limitations are recorded in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).**
 
 M10 adds no queue, index store, service, or database migration. It strengthens the existing authenticated M9 search and persisted processing lifecycle; deterministic processing remains authoritative and AI remains optional and advisory.
 

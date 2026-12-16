@@ -1,5 +1,6 @@
 import hashlib
 from collections.abc import AsyncGenerator
+from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
@@ -10,6 +11,7 @@ from backend.app.models.enums import (
     FileAssetStatus,
     FileRegistrationStatus,
     StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
 )
 from backend.app.models.file_asset import FileAsset  # noqa: F401
 from backend.app.models.file_registration_operation import FileRegistrationOperation
@@ -26,6 +28,7 @@ from backend.app.services.storage_write_intents import (
     mark_registration_staging_writing,
     reserve_registration_staging_intents,
 )
+from backend.app.staging.exceptions import StagingObjectNotFoundError
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
 from sqlalchemy import func, select
@@ -196,6 +199,53 @@ async def test_worker_registers_staged_file_and_completes_operation(
 
     assert stored.size_bytes == len(content)
     assert stored.sha256 == hashlib.sha256(content).hexdigest()
+
+    with pytest.raises(StagingObjectNotFoundError):
+        await staging.inspect(staging_key)
+
+    ready_intent = await db_session.scalar(
+        select(StorageWriteIntent).where(
+            StorageWriteIntent.registration_operation_id == operation.id,
+            StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+        )
+    )
+    assert ready_intent is not None
+    assert ready_intent.state == StorageWriteIntentState.PURGED
+    assert ready_intent.file_asset_id is not None
+
+
+@pytest.mark.asyncio
+async def test_worker_keeps_completed_registration_when_staging_cleanup_fails(
+    db_session: AsyncSession,
+    tmp_path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    content = b"ForgeStruct worker staging cleanup failure test"
+    staging_key = str(uuid4())
+    storage_key = str(uuid4())
+
+    project = await create_project(db_session)
+    worker, staging, _storage = create_worker(db_session, tmp_path)
+    staged = await stage_with_intents(db_session, staging, staging_key, content)
+    operation = await create_pending_operation(
+        db_session,
+        project,
+        staging_key=staged.staging_key,
+        storage_key=storage_key,
+        content=content,
+    )
+    monkeypatch.setattr(
+        staging,
+        "delete_ready_with_intent",
+        AsyncMock(side_effect=OSError("sensitive local path")),
+    )
+
+    result = await worker.run_once()
+    await db_session.refresh(operation)
+
+    assert result.outcome == RegistrationWorkerOutcome.COMPLETED
+    assert operation.status == FileRegistrationStatus.COMPLETED
+    assert (await staging.inspect(staging_key)).size_bytes == len(content)
 
     asset = await db_session.scalar(
         select(FileAsset).where(FileAsset.registration_operation_id == operation.id)

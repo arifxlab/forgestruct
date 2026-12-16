@@ -2,8 +2,8 @@
 # ForgeStruct — Software Requirements Specification
 
 **Document:** Software Requirements Specification
-**Version:** 0.4
-**Last Updated:** 2026-12-16
+**Version:** 0.5
+**Last Updated:** 2026-12-17
 
 ## 1. Purpose
 
@@ -56,7 +56,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | FR-016 | Registration operations shall support idempotency. | P1 | Implemented |
 | FR-017 | Registration workers shall support claims, leases, and fenced mutations. | P0 | Implemented |
 | FR-018 | Registration shall support retry and recovery foundations. | P1 | Partial |
-| FR-019 | The platform shall automate staging cleanup and storage reconciliation. | P1 | Planned |
+| FR-019 | The platform shall automate staging cleanup and storage reconciliation. | P1 | Partial; local reconciliation is operator-driven and read-only by default; automated staging retention is not provided |
 | FR-020 | The platform shall provide a complete authenticated file-management API. | P1 | Partial; all currently exposed tenant routes are protected |
 
 ### 3.3 File Identification and Classification
@@ -202,6 +202,10 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | NFR-041 | Critical workflows shall have integration tests. | Implemented |
 | NFR-042 | API error behavior shall have automated tests. | Implemented |
 | NFR-043 | Database migrations shall be checked for model consistency. | Implemented |
+| NFR-044 | Production startup shall reject missing/placeholder signing secrets, wildcard hosts, debug mode, and non-persistent local storage paths. | Implemented for the supported Compose deployment |
+| NFR-045 | PostgreSQL, Redis, uploaded originals, and generated artifacts shall use persistent storage and private service networking by default. | Implemented in the Compose deployment; host ports for PostgreSQL and Redis bind to loopback only |
+| NFR-046 | API liveness/readiness shall be distinct from database-backed worker health. | Implemented; `/health/live`, `/health/ready`, and `/health/workers` have separate contracts |
+| NFR-047 | Database backups shall be verifiable and restorable without overwriting the selected live database. | Implemented by the operator backup command; restore requires a new `forgestruct_restore_` target |
 
 ## 5. Current Implementation Scope
 
@@ -222,6 +226,8 @@ The current implementation provides:
 - The M6 deterministic transformation engine with project-scoped operation lifecycle and bounded output validation.
 - M9 authenticated PostgreSQL full-text search over supported extraction results and filenames, with bounded pagination and source provenance.
 - M8 optional AI analysis with project-level admission limits; AI remains nonessential to deterministic file processing.
+- Docker Compose deployment foundation with a same-origin Nginx/SPA entry point, private PostgreSQL/Redis networking, persistent file volumes, explicit migrations, and separate registration/processing workers.
+- Production configuration validation, worker availability diagnostics, operator-driven storage reconciliation, and PostgreSQL backup/restore commands; operational limitations are recorded in the M11 runbook.
 
 The current implementation does not yet provide:
 
@@ -232,6 +238,7 @@ The current implementation does not yet provide:
 - General-purpose background document processing.
 - General user self-registration, password recovery, and a production identity provider.
 - Hard CPU/memory resource isolation for PDF, DOCX, or XLSX parsing.
+- Automated staging retention, a managed certificate lifecycle, and a multi-host/managed-database deployment profile.
 
 ### Sprint 9 delivered scope and boundaries
 
