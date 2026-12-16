@@ -61,7 +61,7 @@ ForgeStruct is organized into twelve product milestones.
 | M6 | Transformation Engine | Completed — verified M6 closeout 2026-12-15 |
 | M7 | Asynchronous Processing Infrastructure | Completed |
 | M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
-| M9 | Search and Retrieval | Planned |
+| M9 | Search and Retrieval | Completed — verified M9 closeout 2026-12-16 |
 | M10 | Security, Reliability and Scale | Planned |
 | M11 | Production Readiness and Release | Planned |
 
@@ -394,21 +394,29 @@ Deterministic extraction and validation remain authoritative for facts derived d
 
 ## 14. M9 — Search and Retrieval
 
-**Status: Planned**
+**Status: Completed — M9 acceptance verification passed on 2026-12-16**
 
 ### Objectives
 
 Make extracted file content searchable and retrievable.
 
-### Planned capabilities
+### Delivered capabilities
 
-- Full-text search.
-- Metadata filtering.
-- Document chunking.
-- Embedding generation.
-- Vector search.
-- Hybrid retrieval.
-- Source references and provenance.
+- Authenticated, project-scoped PostgreSQL full-text search over PDF, DOCX, XLSX, CSV, and TXT extracted content, plus filenames.
+- `simple`-configuration `websearch_to_tsquery`, phrase and multi-term queries, `ts_rank_cd` relevance, deterministic tie-breaking, and bounded `ts_headline` excerpts.
+- Expression GIN indexes for existing extracted-content formats plus TXT lines and file names; PostgreSQL maintains these indexes in the same transaction as extraction rows.
+- File-availability and completed-extraction-operation predicates in the result query; tombstones are excluded immediately and purge removes all extraction families.
+- A validated search API with optional format filtering, 1–50 result pages, offsets capped at 5,000, score, extraction provenance, and explicit continuation metadata.
+- Project-files search UI with safe highlighting, result metadata, abortable query requests, empty/loading/error states, and load-more pagination.
+- Regression coverage for format search, filename matching, multi-term and phrase matching, failed/deleted extraction exclusion, authorization, pagination, GIN plans, duplicate/retried extraction persistence, and TXT purge cleanup.
+- Architecture/API, recovery, migration, test, performance, and limitation documentation in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md).
+
+### Deferred beyond M9
+
+- Embeddings, vector and hybrid search, OCR/search over images, fuzzy matching, and stemming/custom language configurations.
+- Cursor pagination and cross-project/global search.
+
+PostgreSQL extraction rows remain the source of truth; no external search engine, search queue, embedding service, or independent index store is part of M9.
 
 ## 15. M10 — Security, Reliability and Scale
 
@@ -454,11 +462,13 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**M8 — optional AI intelligence integrated with the durable PostgreSQL-backed processing worker.**
+**M9 — authenticated PostgreSQL full-text search integrated with persisted extraction lifecycles.**
 
-M8 builds on M7 worker ownership, retries, and recovery without adding a separate queue. The deterministic processing pipeline remains authoritative; AI is optional and its results are advisory.
+M9 builds on persisted M0–M8 extraction records and does not add a separate queue or index store. The deterministic processing pipeline remains authoritative; AI is optional and its results are advisory.
 
 **M8 verification passed on 2026-12-15 in a disposable PostgreSQL 17 database: 965 backend tests passed, 15 Windows symbolic-link tests skipped, 102 frontend tests passed, the TypeScript/Vite build and OpenAPI check passed, and targeted Ruff/mypy checks passed. The M8 migration was applied from the M7 head. No paid/live Gemini call or browser journey was performed.**
+
+**M9 verification is recorded in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md); M9 is marked complete only after the PostgreSQL-backed integration suite, full regression suite, frontend tests/build, static checks, migration checks, and Git review pass.**
 
 ### Current verification record
 

@@ -28,17 +28,21 @@ async def search_project(
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
     request: ProjectSearchRequest,
 ) -> ProjectSearchResponse:
-    results = await search_project_content(
+    page = await search_project_content(
         session,
         project_id,
         request.query,
         file_format=request.format,
         limit=request.limit,
+        offset=request.offset,
     )
     return ProjectSearchResponse(
         query=request.query,
         format=request.format,
-        limit=request.limit,
+        limit=page.limit,
+        offset=page.offset,
+        has_more=page.has_more,
+        next_offset=page.next_offset,
         items=[
             ProjectSearchItem(
                 file_id=result.file_id,
@@ -46,7 +50,10 @@ async def search_project(
                 format=result.format,
                 location=result.location,
                 excerpt=result.excerpt,
+                score=result.score,
+                extractor_version=result.extractor_version,
+                extracted_at=result.extracted_at,
             )
-            for result in results
+            for result in page.items
         ],
     )

@@ -658,6 +658,12 @@ The application does not currently provide deployment-level worker supervision o
 
 PDF, DOCX, and XLSX extraction, file transformations, and AI analysis are admitted through authorized API routes as durable processing operations and executed by the same separate processing worker, not synchronously in the request and not by the registration worker. PostgreSQL stores operation state, retry scheduling, and lease ownership; generation-based fencing protects atomic result persistence and operation completion. Lease renewal is operation-type generic and retains the same owner/generation/expiry predicates. PDF parsing runs in a spawned child process; DOCX and XLSX use separate bounded two-slot thread pools. XLSX revalidates package content types and relationships, streams worksheet XML without trusting dimensions, and applies archive, shared-string, worksheet, cell, cell-content, output, coordinate, XML-depth, and wall-time limits. Its use of `openpyxl` in read-only mode does not provide hard memory/CPU isolation; shared strings and workbook-level structures still consume memory, and timed-out threads cannot be forcibly stopped. Per-process parser limits multiply with worker replicas.
 
+### 12.3 Project Search and Retrieval
+
+Project search reads persisted PDF pages, DOCX blocks, XLSX cells, CSV rows, and TXT lines directly; the extraction tables remain authoritative and there is no separate search document, queue, or search worker. PostgreSQL expression GIN indexes apply `to_tsvector('simple', ...)` to each extracted-content expression and to registered filenames, and PostgreSQL updates those indexes transactionally with extraction and file rows. A failed extraction operation is excluded when its operation record is present; completed extraction data and legacy records without operation links remain searchable only for files whose status is `available`.
+
+`POST /projects/{project_id}/search` requires the existing project-reader authorization dependency. The SQL query includes the requested project ID, available-file status, optional format, and successful-operation condition before returning rows. It uses `websearch_to_tsquery`, `ts_rank_cd`, `ts_headline`, deterministic score/file/format/source ordering, a 1–50 page size, and a maximum offset of 5,000. The response includes a bounded snippet, source location, relevance score, extractor version, and extraction timestamp; it never includes storage keys or full document records. See [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md) for the contract and recovery details.
+
 ## 13. Error Handling
 
 ForgeStruct distinguishes between expected domain failures and unexpected infrastructure or execution failures.
@@ -713,6 +719,7 @@ The current implementation does not yet provide:
 - Public self-registration and external identity-provider integration
 - Hard memory/CPU caps and OS-level parser sandboxing
 - AI embeddings and semantic search
+- Semantic/vector retrieval; M9 provides lexical PostgreSQL full-text search only
 - Full document intelligence workflows
 
 These are known limitations rather than implicit capabilities.
@@ -730,7 +737,6 @@ Future development may introduce:
 - Worker supervision and operational recovery
 - General user self-registration and external identity-provider integration
 - AI enrichment and embedding pipelines
-- Search and retrieval capabilities
 
 New capabilities should reuse existing abstractions where appropriate without weakening established lifecycle, persistence, and transaction boundaries.
 

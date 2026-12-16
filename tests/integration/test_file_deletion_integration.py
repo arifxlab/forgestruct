@@ -17,6 +17,7 @@ from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.workspace import Workspace
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction, XlsxExtractionWorksheet
@@ -85,6 +86,12 @@ async def test_delete_tombstones_source_and_generated_output_once(
         operation_type=ProcessingOperationType.XLSX_EXTRACTION,
         status=ProcessingOperationStatus.COMPLETED,
         operation_key="extraction-key",
+    )
+    txt_operation = ProcessingOperation(
+        file_asset_id=source_id,
+        operation_type=ProcessingOperationType.TXT_EXTRACTION,
+        status=ProcessingOperationStatus.COMPLETED,
+        operation_key="txt-extraction-key",
     )
     transformation_operation = ProcessingOperation(
         id=uuid4(),
@@ -196,6 +203,7 @@ async def test_delete_tombstones_source_and_generated_output_once(
             source,
             ai_anchor_asset,
             source_operation,
+            txt_operation,
             transformation_operation,
             ai_analysis_operation,
             xlsx_extraction,
@@ -207,9 +215,21 @@ async def test_delete_tombstones_source_and_generated_output_once(
         ]
     )
     await db_session.flush()
+    txt_extraction = TxtExtraction(
+        file_asset_id=source_id,
+        processing_operation_id=txt_operation.id,
+        source_sha256="e" * 64,
+        encoding="utf-8",
+        line_count=1,
+        character_count=1,
+        lines=[TxtExtractionLine(sequence_number=1, text="purge me")],
+    )
+    db_session.add(txt_extraction)
+    await db_session.flush()
     db_session.add(ai_analysis)
     await db_session.flush()
     xlsx_extraction_id = xlsx_extraction.id
+    txt_extraction_id = txt_extraction.id
     source_intent_id = source_intent.id
     output_intent_id = output_intent.id
     await db_session.commit()
@@ -288,6 +308,12 @@ async def test_delete_tombstones_source_and_generated_output_once(
     assert (
         await db_session.scalar(
             select(XlsxExtraction.id).where(XlsxExtraction.id == xlsx_extraction_id)
+        )
+        is None
+    )
+    assert (
+        await db_session.scalar(
+            select(TxtExtraction.id).where(TxtExtraction.id == txt_extraction_id)
         )
         is None
     )

@@ -141,10 +141,10 @@ It records the intended system behavior and distinguishes implemented capabiliti
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
-| FR-100 | The platform shall support full-text search over extracted content. | P1 | Planned |
-| FR-101 | The platform shall support metadata-based filtering. | P1 | Planned |
+| FR-100 | The platform shall support full-text search over extracted content. | P1 | Implemented — PostgreSQL FTS across PDF, DOCX, XLSX, CSV, and TXT |
+| FR-101 | The platform shall support metadata-based filtering. | P1 | Implemented — project and optional file-format scope |
 | FR-102 | The platform shall support vector-based retrieval. | P2 | Planned |
-| FR-103 | Retrieval results shall retain source references. | P1 | Planned |
+| FR-103 | Retrieval results shall retain source references. | P1 | Implemented — file ID, source location, and extraction provenance |
 
 ## 4. Non-Functional Requirements
 
@@ -224,7 +224,7 @@ The current implementation does not yet provide:
 - Generic document analysis.
 - Transformation execution.
 - AI-assisted document interpretation.
-- Full-text or vector search.
+- Vector search, semantic retrieval, and hybrid retrieval.
 - General-purpose background document processing.
 - General user self-registration, password recovery, and a production identity provider.
 - Hard CPU/memory resource isolation for PDF, DOCX, or XLSX parsing.

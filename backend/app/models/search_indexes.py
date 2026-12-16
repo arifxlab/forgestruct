@@ -6,12 +6,20 @@ from sqlalchemy.sql.elements import ColumnElement
 
 from backend.app.models.csv_extraction import CsvExtractionRow
 from backend.app.models.docx_extraction import DocxExtractionBlock
+from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtractionPage
+from backend.app.models.txt_extraction import TxtExtractionLine
 from backend.app.models.xlsx_extraction import XlsxExtractionCell
 
 SEARCH_CONFIG: ColumnElement[Any] = literal_column("'simple'")
 _EMPTY_TEXT = literal_column("''", type_=Text())
 _TEXT_SEPARATOR = literal_column("' '", type_=Text())
+_FILENAME_SEPARATOR_PATTERN: ColumnElement[Any]
+_FILENAME_REPLACEMENT: ColumnElement[Any]
+_REGEXP_GLOBAL_FLAG: ColumnElement[Any]
+_FILENAME_SEPARATOR_PATTERN = literal_column("'[^[:alnum:]]+'")
+_FILENAME_REPLACEMENT = literal_column("' '")
+_REGEXP_GLOBAL_FLAG = literal_column("'g'")
 
 
 def _joined_text(*parts: ColumnElement[Any]) -> ColumnElement[Any]:
@@ -45,6 +53,20 @@ def csv_search_content() -> ColumnElement[Any]:
     return cast(CsvExtractionRow.cells, Text)
 
 
+def txt_search_content() -> ColumnElement[Any]:
+    return TxtExtractionLine.text.expression
+
+
+def file_asset_filename_search_vector() -> ColumnElement[Any]:
+    normalized_filename = func.regexp_replace(
+        FileAsset.original_filename.expression,
+        _FILENAME_SEPARATOR_PATTERN,
+        _FILENAME_REPLACEMENT,
+        _REGEXP_GLOBAL_FLAG,
+    )
+    return func.to_tsvector(SEARCH_CONFIG, normalized_filename)
+
+
 def pdf_search_vector() -> ColumnElement[Any]:
     return func.to_tsvector(SEARCH_CONFIG, pdf_search_content())
 
@@ -59,6 +81,10 @@ def xlsx_search_vector() -> ColumnElement[Any]:
 
 def csv_search_vector() -> ColumnElement[Any]:
     return func.to_tsvector(SEARCH_CONFIG, csv_search_content())
+
+
+def txt_search_vector() -> ColumnElement[Any]:
+    return func.to_tsvector(SEARCH_CONFIG, txt_search_content())
 
 
 Index(
@@ -91,4 +117,16 @@ Index(
     csv_search_vector(),
     postgresql_using="gin",
     _table=cast_type(Table, CsvExtractionRow.__table__),
+)
+Index(
+    "ix_txt_extraction_lines_search_vector",
+    txt_search_vector(),
+    postgresql_using="gin",
+    _table=cast_type(Table, TxtExtractionLine.__table__),
+)
+Index(
+    "ix_file_assets_filename_search_vector",
+    file_asset_filename_search_vector(),
+    postgresql_using="gin",
+    _table=cast_type(Table, FileAsset.__table__),
 )

@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { useMutation } from "@tanstack/react-query";
+import { useInfiniteQuery } from "@tanstack/react-query";
 import { Link } from "react-router-dom";
 
 import {
@@ -21,8 +21,23 @@ export function ProjectSearchPanel({
 }: ProjectSearchPanelProps) {
   const [query, setQuery] = useState("");
   const [format, setFormat] = useState<ProjectSearchFormat | "">("");
-  const search = useMutation({
-    mutationFn: (request: ProjectSearchRequest) => projectSearchApi.search(projectId, request),
+  const [submittedQuery, setSubmittedQuery] = useState("");
+  const search = useInfiniteQuery({
+    queryKey: ["project-search", projectId, submittedQuery, format],
+    initialPageParam: 0,
+    queryFn: ({ pageParam, signal }) => {
+      const request: ProjectSearchRequest = {
+        query: submittedQuery,
+        limit: 25,
+        offset: pageParam,
+        ...(format ? { format } : {}),
+      };
+      return projectSearchApi.search(projectId, request, signal);
+    },
+    getNextPageParam: (lastPage) => lastPage.next_offset ?? undefined,
+    enabled: Boolean(submittedQuery),
+    retry: false,
+    staleTime: 30_000,
   });
 
   function submitSearch(event: FormEvent<HTMLFormElement>) {
@@ -31,18 +46,14 @@ export function ProjectSearchPanel({
     if (!trimmedQuery) {
       return;
     }
-    search.mutate({
-      query: trimmedQuery,
-      ...(format ? { format } : {}),
-      limit: 25,
-    });
+    setSubmittedQuery(trimmedQuery);
   }
 
   function retrySearch() {
-    if (search.variables) {
-      search.mutate(search.variables);
-    }
+    void search.refetch();
   }
+
+  const items = search.data?.pages.flatMap((page) => page.items) ?? [];
 
   return (
     <section
@@ -52,7 +63,7 @@ export function ProjectSearchPanel({
       <div>
         <h2 className="font-semibold" id="project-search-heading">Search extracted content</h2>
         <p className="mt-1 text-sm text-slate-600">
-          Search keywords or phrases across this project’s PDF, DOCX, XLSX, and CSV extractions.
+          Search keywords, phrases, and filenames across this project’s extracted documents.
         </p>
       </div>
       <form
@@ -70,7 +81,7 @@ export function ProjectSearchPanel({
             maxLength={256}
             onChange={(event) => {
               setQuery(event.target.value);
-              search.reset();
+              setSubmittedQuery("");
             }}
             required
             type="search"
@@ -86,7 +97,7 @@ export function ProjectSearchPanel({
             id="project-search-format"
             onChange={(event) => {
               setFormat(event.target.value as ProjectSearchFormat | "");
-              search.reset();
+              setSubmittedQuery("");
             }}
             value={format}
           >
@@ -95,36 +106,43 @@ export function ProjectSearchPanel({
             <option value="docx">DOCX</option>
             <option value="xlsx">XLSX</option>
             <option value="csv">CSV</option>
+            <option value="txt">TXT</option>
           </select>
         </div>
-        <Button disabled={!query.trim() || search.isPending} type="submit">
-          {search.isPending ? "Searching…" : "Search"}
+        <Button disabled={!query.trim() || search.isFetching} type="submit">
+          {search.isFetching ? "Searching…" : "Search"}
         </Button>
       </form>
 
-      {search.isPending && <LoadingState label="Searching extracted content…" />}
-      {search.isError && <ErrorState error={search.error} onRetry={retrySearch} />}
-      {search.isSuccess && (
+      {submittedQuery && search.isPending && <LoadingState label="Searching extracted content…" />}
+      {submittedQuery && search.isError && <ErrorState error={search.error} onRetry={retrySearch} />}
+      {submittedQuery && search.isSuccess && (
         <section aria-labelledby="project-search-results-heading" className="space-y-3">
           <div>
             <h3 className="font-semibold" id="project-search-results-heading">Search results</h3>
             <p className="mt-1 text-sm text-slate-600">
-              {search.data.items.length} results for “{search.data.query}”
+              {items.length} results loaded for “{submittedQuery}”
             </p>
           </div>
-          {search.data.items.length === 0 ? (
+          {items.length === 0 ? (
             <EmptyState>No extracted content matched your search.</EmptyState>
           ) : (
             <ol aria-label="Project search results" className="space-y-3">
-              {search.data.items.map((item) => (
+              {items.map((item) => (
                 <li key={`${item.format}-${item.file_id}-${item.location}`}>
                   <article className="space-y-3 rounded-lg border border-slate-200 p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
                         <h4 className="font-medium text-slate-900">{item.file_name}</h4>
                         <p className="mt-1 text-sm text-slate-600">
-                          {item.format.toUpperCase()} · {item.location}
+                          {item.format.toUpperCase()} · {item.location} · Relevance {item.score.toFixed(3)}
                         </p>
+                        {item.extractor_version && (
+                          <p className="mt-1 text-xs text-slate-500">
+                            Extractor {item.extractor_version}
+                            {item.extracted_at && ` · ${new Date(item.extracted_at).toLocaleDateString()}`}
+                          </p>
+                        )}
                       </div>
                       <Link
                         className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
@@ -134,15 +152,39 @@ export function ProjectSearchPanel({
                       </Link>
                     </div>
                     <p className="break-words text-sm leading-6 text-slate-700">
-                      {item.excerpt}
+                      {renderExcerpt(item.excerpt)}
                     </p>
                   </article>
                 </li>
               ))}
             </ol>
           )}
+          {search.hasNextPage && (
+            <Button
+              disabled={search.isFetchingNextPage}
+              onClick={() => void search.fetchNextPage()}
+              type="button"
+            >
+              {search.isFetchingNextPage ? "Loading more…" : "Load more results"}
+            </Button>
+          )}
         </section>
       )}
     </section>
   );
+}
+
+function renderExcerpt(excerpt: string) {
+  let highlighted = false;
+  return excerpt.split(/(<b>|<\/b>)/g).map((part, index) => {
+    if (part === "<b>") {
+      highlighted = true;
+      return null;
+    }
+    if (part === "</b>") {
+      highlighted = false;
+      return null;
+    }
+    return highlighted ? <mark key={index}>{part}</mark> : part;
+  });
 }

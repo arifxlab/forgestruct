@@ -21,6 +21,7 @@ from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project_inventory import ProjectInventory
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.txt_extraction import TxtExtraction
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction
 from backend.app.services.processing_claim import ProcessingClaim
@@ -526,7 +527,13 @@ async def _finalize_purge(
             transformation.idempotency_key = None
         await session.flush()
 
-        for extraction_model in (PdfExtraction, DocxExtraction, XlsxExtraction, CsvExtraction):
+        for extraction_model in (
+            PdfExtraction,
+            DocxExtraction,
+            XlsxExtraction,
+            CsvExtraction,
+            TxtExtraction,
+        ):
             await session.execute(
                 delete(extraction_model).where(extraction_model.file_asset_id.in_(target_ids))
             )

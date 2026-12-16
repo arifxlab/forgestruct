@@ -1874,32 +1874,49 @@ export interface components {
              * Format
              * @enum {string}
              */
-            format: "pdf" | "docx" | "xlsx" | "csv";
+            format: "pdf" | "docx" | "xlsx" | "csv" | "txt";
             /** Location */
             location: string;
             /** Excerpt */
             excerpt: string;
+            /** Score */
+            score: number;
+            /** Extractor Version */
+            extractor_version: string | null;
+            /** Extracted At */
+            extracted_at: string | null;
         };
         /** ProjectSearchRequest */
         ProjectSearchRequest: {
             /** Query */
             query: string;
             /** Format */
-            format?: ("pdf" | "docx" | "xlsx" | "csv") | null;
+            format?: ("pdf" | "docx" | "xlsx" | "csv" | "txt") | null;
             /**
              * Limit
              * @default 25
              */
             limit: number;
+            /**
+             * Offset
+             * @default 0
+             */
+            offset: number;
         };
         /** ProjectSearchResponse */
         ProjectSearchResponse: {
             /** Query */
             query: string;
             /** Format */
-            format: ("pdf" | "docx" | "xlsx" | "csv") | null;
+            format: ("pdf" | "docx" | "xlsx" | "csv" | "txt") | null;
             /** Limit */
             limit: number;
+            /** Offset */
+            offset: number;
+            /** Has More */
+            has_more: boolean;
+            /** Next Offset */
+            next_offset: number | null;
             /** Items */
             items: components["schemas"]["ProjectSearchItem"][];
         };

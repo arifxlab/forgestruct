@@ -126,6 +126,11 @@ async def test_project_search_api_validation_and_project_reader_authorization(
                 page_number=9,
                 text="A nebula quartz project B secret result.",
             ),
+            PdfExtractionPage(
+                extraction_id=extraction_a_id,
+                page_number=4,
+                text="A nebula quartz project A secondary result.",
+            ),
         ]
     )
     await db_session.flush()
@@ -152,23 +157,38 @@ async def test_project_search_api_validation_and_project_reader_authorization(
             search_response = await client.post(
                 path_a,
                 headers=viewer_headers,
-                json={"query": " nebula quartz ", "format": "pdf"},
+                json={"query": " nebula quartz ", "format": "pdf", "limit": 1},
             )
             assert search_response.status_code == 200
-            assert search_response.json() == {
-                "query": "nebula quartz",
-                "format": "pdf",
-                "limit": 25,
-                "items": [
-                    {
-                        "file_id": str(asset_a_id),
-                        "file_name": "project-a.pdf",
-                        "format": "pdf",
-                        "location": "Page 2",
-                        "excerpt": "A nebula quartz project A result.",
-                    }
-                ],
-            }
+            search_payload = search_response.json()
+            assert search_payload["query"] == "nebula quartz"
+            assert search_payload["format"] == "pdf"
+            assert search_payload["limit"] == 1
+            assert search_payload["offset"] == 0
+            assert search_payload["has_more"] is True
+            assert search_payload["next_offset"] == 1
+            assert len(search_payload["items"]) == 1
+            first_result = search_payload["items"][0]
+            assert first_result["file_id"] == str(asset_a_id)
+            assert first_result["file_name"] == "project-a.pdf"
+            assert first_result["format"] == "pdf"
+            assert first_result["location"] in {"Page 2", "Page 4"}
+            assert "<b>nebula</b>" in first_result["excerpt"]
+            assert first_result["score"] > 0
+            assert first_result["extractor_version"] is not None
+            assert first_result["extracted_at"] is not None
+
+            next_page = await client.post(
+                path_a,
+                headers=viewer_headers,
+                json={"query": "nebula quartz", "format": "pdf", "limit": 1, "offset": 1},
+            )
+            assert next_page.status_code == 200
+            next_page_payload = next_page.json()
+            assert next_page_payload["offset"] == 1
+            assert next_page_payload["has_more"] is False
+            assert next_page_payload["next_offset"] is None
+            assert next_page_payload["items"][0]["location"] != first_result["location"]
 
             empty_results = await client.post(
                 path_a,
@@ -193,6 +213,9 @@ async def test_project_search_api_validation_and_project_reader_authorization(
                 {"query": "valid", "limit": 0},
                 {"query": "valid", "limit": 51},
                 {"query": "valid", "limit": True},
+                {"query": "valid", "offset": -1},
+                {"query": "valid", "offset": 5001},
+                {"query": "valid", "offset": True},
                 {"query": "invalid\x00query"},
             ]
             for payload in invalid_requests:
@@ -332,15 +355,16 @@ async def test_project_search_api_isolates_projects_within_same_workspace(
         assert response_body["query"] == "nebula quartz"
         assert response_body["format"] == "pdf"
         assert response_body["limit"] == 25
-        assert response_body["items"] == [
-            {
-                "file_id": str(asset_a_id),
-                "file_name": "isolation-project-a.pdf",
-                "format": "pdf",
-                "location": "Page 1",
-                "excerpt": "A nebula quartz result from project A.",
-            }
-        ]
+        assert len(response_body["items"]) == 1
+        search_item = response_body["items"][0]
+        assert search_item["file_id"] == str(asset_a_id)
+        assert search_item["file_name"] == "isolation-project-a.pdf"
+        assert search_item["format"] == "pdf"
+        assert search_item["location"] == "Page 1"
+        assert "<b>nebula</b>" in search_item["excerpt"]
+        assert search_item["score"] > 0
+        assert search_item["extractor_version"] == "legacy"
+        assert search_item["extracted_at"] is not None
         assert all(item["file_id"] != str(asset_b_id) for item in response_body["items"])
     finally:
         app.dependency_overrides.pop(get_auth_db_session, None)

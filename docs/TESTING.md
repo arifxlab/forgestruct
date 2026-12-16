@@ -727,9 +727,23 @@ Future milestones should add tests for:
 - Storage/database reconciliation.
 - AI provider failures.
 - Embedding generation.
-- Retrieval correctness.
 - Authentication and authorization.
 - Additional resource limits and security boundaries (hard memory/CPU limits remain open).
 - Production storage providers.
 
 New testing requirements should evolve alongside implemented capabilities rather than being treated as proof that planned features already exist.
+
+## 22. M9 Search and Retrieval
+
+PostgreSQL-specific search behavior must run against PostgreSQL, not SQLite. Point `DATABASE_URL` at a disposable PostgreSQL database that has been migrated to head before running these tests; the integration fixtures use transactions and roll back their test data.
+
+Backend search, API authorization/validation, and deletion/purge lifecycle coverage:
+
+```powershell
+uv run pytest -q tests/unit/test_deleted_asset_visibility.py
+uv run pytest -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
+```
+
+The service integration tests cover all persisted extraction formats, phrase and multi-term queries, filename matching, query bounds, result relevance and metadata, deterministic pagination, content replacement, failed-operation/tombstone exclusion, and representative GIN query plans. API tests cover project-reader authorization, cross-project isolation, response provenance, pagination, and invalid requests; file-deletion integration coverage verifies that TXT extraction rows are purged along with other derived content.
+
+Frontend tests in `apps/web` cover input/form submission, safe snippet rendering, loading/empty/error states, format filtering, pagination, query cancellation, and extraction links. Run `npm test` and `npm run build` there, then verify the generated OpenAPI contract with `npm run check:api`.
