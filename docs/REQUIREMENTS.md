@@ -3,7 +3,7 @@
 
 **Document:** Software Requirements Specification
 **Version:** 0.4
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-16
 
 ## 1. Purpose
 
@@ -133,9 +133,9 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
 | FR-090 | AI capabilities shall be optional for deterministic file operations. | P0 | Implemented as an architectural principle |
-| FR-091 | The platform shall support configurable AI providers. | P1 | Planned |
-| FR-092 | AI-generated results shall be distinguishable from deterministic extraction results. | P0 | Planned |
-| FR-093 | AI operations shall support usage and cost controls. | P1 | Planned |
+| FR-091 | The platform shall support configurable AI providers. | P1 | Implemented for `none` and Gemini; additional providers remain planned |
+| FR-092 | AI-generated results shall be distinguishable from deterministic extraction results. | P0 | Implemented as separate AI-analysis records and advisory UI results |
+| FR-093 | AI operations shall support usage and cost controls. | P1 | Partial; per-project daily request limits and provider usage metadata are implemented, but hard token/cost accounting is not |
 
 ### 3.11 Search and Retrieval
 
@@ -191,6 +191,8 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | NFR-031 | File processing shall enforce configurable resource and execution limits. | Partial; PDF uses a child process with bounded termination attempts. DOCX/XLSX parser threads may continue after caller timeout or cancellation and retain their temporary input and parser capacity until exit. No hard CPU or memory isolation is provided. |
 | NFR-032 | Large workloads shall support background processing. | Planned |
 | NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in PDF, DOCX, and XLSX asset processing workflows |
+| NFR-034 | Ordinary API request bodies shall be bounded before application parsing. | Implemented; 1 MiB default, configurable up to 16 MiB |
+| NFR-035 | Upload request bodies shall be bounded before multipart parsing while allowing configured file bytes plus bounded multipart overhead. | Implemented in ASGI middleware; parser and per-file validation limits remain separate |
 
 ### 4.5 Testability
 
@@ -216,14 +218,16 @@ The current implementation provides:
 - PDF processing API.
 - DOCX text extraction with persistent results and processing APIs.
 - XLSX workbook, worksheet, cell, formula, and stored-cache extraction with persistent results and processing APIs.
+- CSV and plain-text extraction with bounded processing and paginated results.
+- The M6 deterministic transformation engine with project-scoped operation lifecycle and bounded output validation.
+- M9 authenticated PostgreSQL full-text search over supported extraction results and filenames, with bounded pagination and source provenance.
+- M8 optional AI analysis with project-level admission limits; AI remains nonessential to deterministic file processing.
 
 The current implementation does not yet provide:
 
 - OCR or scanned-document recognition.
-- Additional document extraction adapters beyond PDF, DOCX, and XLSX.
+- Extraction adapters for formats beyond the currently supported PDF, DOCX, XLSX, CSV, and TXT set.
 - Generic document analysis.
-- Transformation execution.
-- AI-assisted document interpretation.
 - Vector search, semantic retrieval, and hybrid retrieval.
 - General-purpose background document processing.
 - General user self-registration, password recovery, and a production identity provider.

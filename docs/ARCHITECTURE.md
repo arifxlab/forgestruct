@@ -1,7 +1,7 @@
 # ForgeStruct Architecture
 
 **Version:** 0.7
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 **Architecture Style:** Modular Monolith
 **Project Status:** Active Development
 
@@ -681,6 +681,7 @@ Sensitive internal exception details are not returned directly to API clients.
 The current architecture includes several reliability and security-oriented boundaries:
 
 - Configurable upload size enforcement
+- ASGI request-body limits enforced before JSON or multipart parsing (1 MiB for ordinary requests by default; upload file limit plus bounded multipart overhead)
 - Chunked upload staging
 - SHA-256 content verification
 - Idempotent registration admission
@@ -701,7 +702,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits; general upload/storage quotas, retention policies, malware scanning, and broader production operational controls remain future work.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route; general upload/storage quotas, retention policies, malware scanning, and broader production operational controls remain future work.
 
 ## 15. Current Architectural Limitations
 

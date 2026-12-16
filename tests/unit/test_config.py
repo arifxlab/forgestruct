@@ -31,6 +31,17 @@ def test_supports_custom_max_upload_size() -> None:
     assert settings.max_upload_size_bytes == 52428800
 
 
+def test_default_api_request_body_limit_is_one_mib() -> None:
+    settings = build_settings()
+
+    assert settings.api_max_request_body_bytes == 1048576
+
+
+def test_rejects_unbounded_api_request_body_limit() -> None:
+    with pytest.raises(ValidationError):
+        build_settings(api_max_request_body_bytes=16777217)
+
+
 def test_processing_attempt_limit_has_a_single_shared_default() -> None:
     settings = build_settings()
 

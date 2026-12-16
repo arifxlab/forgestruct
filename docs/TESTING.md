@@ -2,7 +2,7 @@
 # ForgeStruct Testing Strategy
 
 **Version:** 0.5
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-16
 **Status:** Active Development
 
 ## 1. Purpose
@@ -270,6 +270,9 @@ Tests cover:
 - Successful multipart upload.
 - Streaming upload behavior.
 - Upload size limits.
+- Declared request-body limits rejected before multipart parsing.
+- Streamed request-body limits enforced when Content-Length is absent.
+- Distinct ordinary-request and upload-request allowances with request-correlated error responses.
 - Missing projects.
 - Missing ingestion batches.
 - Non-writable or archived project states.
@@ -289,6 +292,14 @@ HTTP/1.1 202 Accepted
 ```
 
 This response confirms that the registration operation was accepted. It does not mean permanent storage publication or file availability has already completed.
+
+`API_MAX_REQUEST_BODY_BYTES` defaults to 1 MiB and is capped at 16 MiB. The upload route receives an ASGI body allowance equal to `MAX_UPLOAD_SIZE_BYTES` plus that bounded overhead; existing staging validation remains responsible for enforcing the actual file-size limit. The middleware rejects oversized declared bodies before FastAPI parses multipart content and counts streamed bytes when no Content-Length is present.
+
+Focused regression command:
+
+```powershell
+uv run pytest -q tests/unit/test_request_body_limit.py tests/unit/test_config.py
+```
 
 ## 9. Registration Status and Asset API Testing
 
@@ -727,7 +738,6 @@ Future milestones should add tests for:
 - Storage/database reconciliation.
 - AI provider failures.
 - Embedding generation.
-- Authentication and authorization.
 - Additional resource limits and security boundaries (hard memory/CPU limits remain open).
 - Production storage providers.
 

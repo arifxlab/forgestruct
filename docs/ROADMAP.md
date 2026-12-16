@@ -2,7 +2,7 @@
 
 **Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-15
+**Last Updated:** 2026-12-16
 
 ## 1. Product Vision
 
@@ -62,7 +62,7 @@ ForgeStruct is organized into twelve product milestones.
 | M7 | Asynchronous Processing Infrastructure | Completed |
 | M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
 | M9 | Search and Retrieval | Completed — verified M9 closeout 2026-12-16 |
-| M10 | Security, Reliability and Scale | Planned |
+| M10 | Security, Reliability and Scale | Completed — verified M10 closeout 2026-12-16 |
 | M11 | Production Readiness and Release | Planned |
 
 Milestones describe product capabilities. Sprint numbers describe implementation increments within those milestones; they are not interchangeable.
@@ -420,23 +420,26 @@ PostgreSQL extraction rows remain the source of truth; no external search engine
 
 ## 15. M10 — Security, Reliability and Scale
 
-**Status: In Progress**
+**Status: Completed — M10 acceptance verification passed on 2026-12-16**
 
 ### Objectives
 
 Strengthen operational safety and reliability as supported workloads expand.
 
-### Planned capabilities
+### Delivered capabilities
 
-- Authentication and workspace role authorization (implemented in Sprint 9 for current API routes).
-- Project-level access enforcement (implemented at the API boundary for current tenant routes).
-- Upload and processing limits (partial; PDF input/pages/output/wall-time are bounded).
-- Resource isolation (partial; bounded terminate/kill attempts report a surviving child, but do not guarantee its termination; no hard memory/CPU sandbox).
-- Rate limiting.
-- Security auditing.
-- Liveness/readiness, allowlisted structured logs, and aggregate database metrics (implemented in Sprint 9).
-- Reliability and load testing.
-- Recovery procedures (processing-operation lease recovery implemented in Sprint 18; deployment-level procedures remain planned).
+- Added an ASGI request-body limit before FastAPI JSON/multipart parsing; ordinary requests default to 1 MiB (configurable to 16 MiB), and uploads receive only the configured file limit plus bounded multipart overhead.
+- Preserved existing server-side JWT, workspace-role, project-resource, search, transformation, and download authorization boundaries.
+- Preserved bounded upload staging, format/archive/parser work, search pagination, PostgreSQL-backed operation state, idempotency, leases, fencing, retries, deletion, and purge behavior.
+- Kept PostgreSQL as the source of truth; Redis/Celery remain execution and health infrastructure.
+- Preserved liveness/readiness separation, allowlisted structured logs, request IDs, sanitized errors, and authenticated aggregate metrics.
+- Added request-boundary and configuration regression tests; full backend/frontend, static, build, OpenAPI, migration-consistency, and frontend dependency-audit checks passed. Exact commands/results and independent review are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
+
+### Known limitations
+
+- No OS-enforced parser memory/CPU sandbox; DOCX/XLSX threads can outlive caller timeouts and PDF child termination is best-effort.
+- No malware scanning, general storage quotas, automated staging-retention/reconciliation, or global API rate limiter.
+- No representative performance/load benchmark was run; production throughput is not claimed. A Python dependency advisory scan was not verified because no scanner was configured in the project environment.
 
 ## 16. M11 — Production Readiness and Release
 
@@ -462,19 +465,17 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**M9 — authenticated PostgreSQL full-text search integrated with persisted extraction lifecycles.**
+**M10 — M9 security, reliability, and resource boundaries strengthened and regression-verified.**
 
-M9 builds on persisted M0–M8 extraction records and does not add a separate queue or index store. The deterministic processing pipeline remains authoritative; AI is optional and its results are advisory.
+M10 adds no queue, index store, service, or database migration. It strengthens the existing authenticated M9 search and persisted processing lifecycle; deterministic processing remains authoritative and AI remains optional and advisory.
 
 **M8 verification passed on 2026-12-15 in a disposable PostgreSQL 17 database: 965 backend tests passed, 15 Windows symbolic-link tests skipped, 102 frontend tests passed, the TypeScript/Vite build and OpenAPI check passed, and targeted Ruff/mypy checks passed. The M8 migration was applied from the M7 head. No paid/live Gemini call or browser journey was performed.**
 
-**M9 verification is recorded in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md); M9 is marked complete only after the PostgreSQL-backed integration suite, full regression suite, frontend tests/build, static checks, migration checks, and Git review pass.**
+**M9 verification is recorded in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md). M10 verification and limitations are recorded in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md); no M10 database migration was required.**
 
 ### Current verification record
 
-The M8 closeout report records the full verification evidence and limitations. The 2026-12-15 M0–M8 audit found 36 backend/test files requiring Ruff formatting (`ruff check` passes); no repository-wide formatting sweep was applied. A fresh PostgreSQL 17 database migrated to head and `alembic check` reported no schema operations; SQLAlchemy emits a warning about the mutually dependent foreign keys between `file_assets` and `processing_operations`.
-
-The full suite also covers health/readiness and sensitive-data logging. The unavailability of OS-level PDF resource isolation is a known limitation; see [`OPERATIONS.md`](OPERATIONS.md).
+M10's isolated verification ran against disposable PostgreSQL and Redis services: 1,015 backend tests passed and 15 Windows symlink tests were skipped; 115 frontend tests passed; the TypeScript/Vite build, OpenAPI contract check, Ruff, mypy, and `alembic check` passed. `npm audit --audit-level=low` reported no frontend vulnerabilities. No performance benchmark or Python advisory-database scan was run; parser OS-level memory/CPU isolation remains a documented limitation. See [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md) for exact commands, results, risks, and review.
 
 ## 18. Delivery Strategy
 

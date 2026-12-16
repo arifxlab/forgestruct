@@ -26,8 +26,10 @@ from backend.app.api.workspace_catalog import router as workspace_catalog_router
 from backend.app.api.workspace_memberships import router as workspace_memberships_router
 from backend.app.api.xlsx_csv_transformation import router as xlsx_csv_transformation_router
 from backend.app.api.xlsx_extraction import router as xlsx_extraction_router
+from backend.app.core.config import get_settings
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.lifespan import lifespan
+from backend.app.core.request_body_limit import RequestBodyLimitMiddleware
 from backend.app.core.request_context import RequestContextMiddleware
 
 app = FastAPI(
@@ -39,6 +41,12 @@ app = FastAPI(
 
 register_exception_handlers(app)
 
+settings = get_settings()
+app.add_middleware(
+    RequestBodyLimitMiddleware,
+    max_request_body_bytes=settings.api_max_request_body_bytes,
+    max_upload_size_bytes=settings.max_upload_size_bytes,
+)
 app.add_middleware(RequestContextMiddleware)
 
 app.include_router(
