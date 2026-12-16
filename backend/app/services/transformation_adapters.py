@@ -3,11 +3,14 @@
 import csv
 import html
 import json
+import re
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import suppress
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from io import BytesIO, StringIO
 from typing import Any
+from zipfile import ZipFile, ZipInfo
 
 from openpyxl import Workbook  # type: ignore[import-untyped]
 from openpyxl.cell import WriteOnlyCell  # type: ignore[import-untyped]
@@ -121,11 +124,59 @@ def _raise_csv_error(error: csv.Error) -> None:
     raise TransformationAdapterError("CSV input is malformed.") from error
 
 
+def _normalize_xlsx_archive(content: bytes) -> bytes:
+    normalized = BytesIO()
+    with (
+        ZipFile(BytesIO(content)) as source_archive,
+        ZipFile(normalized, "w") as normalized_archive,
+    ):
+        normalized_archive.comment = source_archive.comment
+        for entry in source_archive.infolist():
+            normalized_entry = ZipInfo(entry.filename, date_time=(1980, 1, 1, 0, 0, 0))
+            normalized_entry.compress_type = entry.compress_type
+            normalized_entry.create_system = entry.create_system
+            normalized_entry.external_attr = entry.external_attr
+            normalized_entry.internal_attr = entry.internal_attr
+            normalized_entry.extra = entry.extra
+            normalized_entry.comment = entry.comment
+            with (
+                source_archive.open(entry) as source_file,
+                normalized_archive.open(normalized_entry, "w") as normalized_file,
+            ):
+                if entry.filename == "docProps/core.xml":
+                    core_properties = source_file.read()
+                    for property_name in (b"created", b"modified"):
+                        pattern = (
+                            rb"(<dcterms:"
+                            + property_name
+                            + rb"\b[^>]*>).*?(</dcterms:"
+                            + property_name
+                            + rb">)"
+                        )
+                        core_properties, replacements = re.subn(
+                            pattern,
+                            rb"\g<1>2000-01-01T00:00:00Z\g<2>",
+                            core_properties,
+                            count=1,
+                        )
+                        if replacements != 1:
+                            raise TransformationAdapterError(
+                                "Generated XLSX core properties are incomplete."
+                            )
+                    normalized_file.write(core_properties)
+                else:
+                    while chunk := source_file.read(64 * 1024):
+                        normalized_file.write(chunk)
+    return normalized.getvalue()
+
+
 def serialize_csv_as_xlsx(request: TransformationInput) -> bytes:
     reader, max_rows, max_columns, max_cells, max_cell_bytes, max_output_bytes = _csv_rows(
         request.payload, request.options
     )
     workbook = Workbook(write_only=True)
+    workbook.properties.created = datetime(2000, 1, 1, tzinfo=UTC)
+    workbook.properties.modified = datetime(2000, 1, 1, tzinfo=UTC)
     worksheet = workbook.create_sheet("Sheet1")
     row_count = 0
     cell_count = 0
@@ -155,7 +206,7 @@ def serialize_csv_as_xlsx(request: TransformationInput) -> bytes:
 
         output = BytesIO()
         workbook.save(output)
-        content = output.getvalue()
+        content = _normalize_xlsx_archive(output.getvalue())
     except BaseException:
         with suppress(Exception):
             worksheet.close()

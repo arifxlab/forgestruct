@@ -1,8 +1,11 @@
+import asyncio
 import hashlib
 import json
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
+from zipfile import ZipFile
 
 import pytest
 from backend.app.core.config import get_settings
@@ -25,6 +28,8 @@ from backend.app.models.xlsx_extraction import (
 )
 from backend.app.services.processing_operation_executor import ProcessingExecutionOutcome
 from backend.app.services.processing_operation_worker import ProcessingOperationWorker
+from backend.app.services.transformation_adapters import serialize_csv_as_xlsx
+from backend.app.services.transformation_engine import TransformationFormat, TransformationInput
 from backend.app.services.xlsx_csv_transformation_admission import (
     admit_registered_transformation,
 )
@@ -375,3 +380,146 @@ async def test_added_registered_pairs_publish_outputs_through_the_worker(
         else:
             assert b"<th>name</th>" in content
             assert b"<td>alpha</td>" in content
+
+
+@pytest.mark.asyncio
+async def test_csv_to_xlsx_worker_recovers_after_output_storage_write(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> None:
+    settings = get_settings().model_copy(
+        update={
+            "storage_local_path": str(tmp_path / "storage"),
+            "processing_worker_lease_renewal_seconds": 3600,
+        }
+    )
+    storage = LocalStorageBackend(Path(settings.storage_local_path))
+    session_factory = async_sessionmaker(
+        bind=db_session.bind,
+        class_=AsyncSession,
+        expire_on_commit=False,
+        autoflush=False,
+        join_transaction_mode="create_savepoint",
+    )
+    source_content = b"name,value\nalpha,1\n"
+    source_key = str(uuid4())
+    staged_source = tmp_path / "source.csv"
+    staged_source.write_bytes(source_content)
+    await storage.store(staged_source, source_key)
+
+    workspace = Workspace(name=f"CSV XLSX recovery workspace {uuid4()}")
+    project = Project(workspace=workspace, name=f"CSV XLSX recovery project {uuid4()}")
+    source_asset = FileAsset(
+        project=project,
+        original_filename="source.csv",
+        original_extension=".csv",
+        declared_media_type="text/csv",
+        size_bytes=len(source_content),
+        sha256=hashlib.sha256(source_content).hexdigest(),
+        storage_backend="local",
+        storage_key=source_key,
+        status=FileAssetStatus.AVAILABLE,
+    )
+    db_session.add_all([workspace, project, source_asset])
+    await db_session.flush()
+    await db_session.commit()
+
+    transformation = await admit_registered_transformation(
+        db_session,
+        source_file_asset_id=source_asset.id,
+        transformation_identifier="csv-to-xlsx",
+        idempotency_key="csv-xlsx-recovery",
+        options={"encoding": "utf-8-sig", "delimiter": ","},
+    )
+    await db_session.commit()
+
+    transformation_input = TransformationInput(
+        source_format=TransformationFormat.CSV,
+        target_format=TransformationFormat.XLSX,
+        payload=source_content,
+        options={
+            "encoding": "utf-8-sig",
+            "delimiter": ",",
+            "max_rows": min(settings.processing_csv_max_rows, 1_048_575),
+            "max_columns": min(settings.processing_csv_max_columns, 16_384),
+            "max_cells": settings.processing_csv_max_cells,
+            "max_cell_bytes": settings.processing_csv_max_cell_bytes,
+            "max_output_bytes": settings.processing_xlsx_max_output_bytes,
+        },
+    )
+    previous_output = serialize_csv_as_xlsx(transformation_input)
+    stored_output = tmp_path / "previous-output.xlsx"
+    stored_output.write_bytes(previous_output)
+    await storage.store(stored_output, str(transformation.id))
+
+    async with session_factory() as session:
+        operation = await session.get(ProcessingOperation, transformation.processing_operation_id)
+        assert operation is not None
+        operation.status = ProcessingOperationStatus.PROCESSING
+        operation.attempt_count = 1
+        operation.lease_generation = 1
+        operation.lease_owner = "interrupted-worker"
+        operation.lease_expires_at = datetime.now(UTC) - timedelta(minutes=1)
+        await session.commit()
+
+    await asyncio.sleep(1.1)
+    retry_output = serialize_csv_as_xlsx(transformation_input)
+    with (
+        ZipFile(BytesIO(previous_output)) as previous_archive,
+        ZipFile(BytesIO(retry_output)) as retry_archive,
+    ):
+        differing_members = [
+            (
+                name,
+                previous_archive.read(name),
+                retry_archive.read(name),
+            )
+            for name in previous_archive.namelist()
+            if previous_archive.read(name) != retry_archive.read(name)
+        ]
+    assert not differing_members, differing_members
+    assert retry_output == previous_output
+    worker = ProcessingOperationWorker(
+        session_factory=session_factory,
+        settings=settings,
+        worker_id=f"csv-xlsx-recovery-worker-{uuid4()}",
+    )
+    execution = await worker.run_once()
+    assert execution is not None
+    assert execution.outcome == ProcessingExecutionOutcome.COMPLETED
+
+    async with session_factory() as session:
+        persisted = await session.get(XlsxCsvTransformation, transformation.id)
+        source_after = await session.get(FileAsset, source_asset.id)
+        operation = await session.get(ProcessingOperation, transformation.processing_operation_id)
+        assert persisted is not None
+        assert source_after is not None
+        assert operation is not None
+        assert persisted.output_file_asset_id is not None
+        output_asset = await session.get(FileAsset, persisted.output_file_asset_id)
+        intent = await session.scalar(
+            select(StorageWriteIntent).where(
+                StorageWriteIntent.transformation_id == transformation.id
+            )
+        )
+        assert output_asset is not None
+        assert output_asset.original_extension == ".xlsx"
+        assert output_asset.sha256 == hashlib.sha256(previous_output).hexdigest()
+        assert operation.status == ProcessingOperationStatus.COMPLETED
+        assert intent is not None
+        assert intent.state == StorageWriteIntentState.PUBLISHED
+        assert source_after.sha256 == hashlib.sha256(source_content).hexdigest()
+
+    downloaded_source = tmp_path / "verified-source.csv"
+    await storage.copy_to(source_key, downloaded_source)
+    assert downloaded_source.read_bytes() == source_content
+    downloaded_output = tmp_path / "verified-output.xlsx"
+    assert output_asset.storage_key is not None
+    await storage.copy_to(output_asset.storage_key, downloaded_output)
+    assert downloaded_output.read_bytes() == previous_output
+    workbook = load_workbook(BytesIO(downloaded_output.read_bytes()), data_only=False)
+    worksheet = workbook.active
+    assert worksheet is not None
+    assert worksheet["A1"].value == "name"
+    assert worksheet["A2"].value == "alpha"
+    workbook.close()
