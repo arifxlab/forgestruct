@@ -78,6 +78,52 @@ class WorkerType(StrEnum):
     PROCESSING = "processing"
 
 
+class ReconstructionStrategy(StrEnum):
+    FAITHFUL = "faithful"
+    MODERNIZATION = "modernization"
+
+
+class ReconstructionMode(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
+    RECONSTRUCTION = "reconstruction"
+
+
+class ReconstructionJobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class ReconstructionOutcome(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
+    SUCCESS = "success"
+    PARTIAL = "partial"
+    FAILURE = "failure"
+    CANCELED = "canceled"
+
+
+class ReconstructionStage(StrEnum):
+    INTAKE = "intake"
+    CLASSIFICATION = "classification"
+    ASSET_DEPENDENCY_ANALYSIS = "asset_dependency_analysis"
+    BEHAVIOR_UI_ANALYSIS = "behavior_ui_analysis"
+    PLANNING = "planning"
+    GENERATION = "generation"
+    VALIDATION = "validation"
+    REPAIR = "repair"
+    PACKAGING = "packaging"
+
+
+class ReconstructionCheckpointStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
+
+
 class StorageWriteIntentObjectKind(StrEnum):
     PERSISTENT_STORAGE = "persistent_storage"
     STAGING_READY = "staging_ready"

@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import backend.app.models.processing_operation  # noqa: F401
+import backend.app.models.reconstruction  # noqa: F401
 import backend.app.models.user  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
 import backend.app.models.workspace_membership  # noqa: F401
@@ -19,6 +20,7 @@ from backend.app.api.processing_operations import router as processing_operation
 from backend.app.api.project_files import router as project_files_router
 from backend.app.api.project_inventory import router as project_inventory_router
 from backend.app.api.project_search import router as project_search_router
+from backend.app.api.reconstruction import router as reconstruction_router
 from backend.app.api.transformation_capabilities import router as transformation_capabilities_router
 from backend.app.api.transformations import router as transformations_router
 from backend.app.api.txt_extraction import router as txt_extraction_router
@@ -71,6 +73,7 @@ app.include_router(project_files_router)
 app.include_router(project_search_router)
 app.include_router(transformation_capabilities_router)
 app.include_router(project_inventory_router)
+app.include_router(reconstruction_router)
 app.include_router(file_activity_router, prefix="/files")
 app.include_router(file_content_router, prefix="/files")
 

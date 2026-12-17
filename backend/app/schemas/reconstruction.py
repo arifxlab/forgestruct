@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+from datetime import datetime
+from uuid import UUID
+
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+
+from backend.app.models.enums import (
+    ReconstructionCheckpointStatus,
+    ReconstructionJobStatus,
+    ReconstructionMode,
+    ReconstructionOutcome,
+    ReconstructionStage,
+    ReconstructionStrategy,
+)
+from backend.app.services.reconstruction_workflow import (
+    normalize_source_path,
+    normalize_source_role,
+)
+
+
+class ReconstructionProjectCreate(BaseModel):
+    display_name: str = Field(min_length=1, max_length=150)
+
+    @field_validator("display_name")
+    @classmethod
+    def normalize_display_name(cls, value: str) -> str:
+        normalized = value.strip()
+        if not normalized:
+            raise ValueError("A reconstruction session name cannot be blank.")
+        return normalized
+
+
+class ReconstructionProjectResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    project_id: UUID
+    created_by_user_id: UUID
+    display_name: str
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReconstructionSourceCreate(BaseModel):
+    file_asset_id: UUID
+    source_path: str = Field(min_length=1, max_length=1024)
+    role: str = Field(min_length=1, max_length=64)
+
+    @field_validator("source_path")
+    @classmethod
+    def validate_source_path(cls, value: str) -> str:
+        return normalize_source_path(value)
+
+    @field_validator("role")
+    @classmethod
+    def validate_role(cls, value: str) -> str:
+        return normalize_source_role(value)
+
+
+class ReconstructionJobCreate(BaseModel):
+    strategy: ReconstructionStrategy
+    reconstruction_mode: ReconstructionMode
+    sources: list[ReconstructionSourceCreate] = Field(min_length=1, max_length=250)
+
+    @model_validator(mode="after")
+    def ensure_unique_sources(self) -> ReconstructionJobCreate:
+        asset_ids = [source.file_asset_id for source in self.sources]
+        if len(set(asset_ids)) != len(asset_ids):
+            raise ValueError("A source asset may appear only once in the manifest.")
+        paths = [source.source_path.casefold() for source in self.sources]
+        if len(set(paths)) != len(paths):
+            raise ValueError("Source paths must be unique after normalization.")
+        return self
+
+
+class ReconstructionJobSourceResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    file_asset_id: UUID
+    source_path: str
+    role: str
+    source_filename: str
+    source_sha256: str
+    source_size_bytes: int
+
+
+class ReconstructionJobResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    reconstruction_project_id: UUID
+    strategy: ReconstructionStrategy
+    reconstruction_mode: ReconstructionMode
+    status: ReconstructionJobStatus
+    outcome: ReconstructionOutcome | None
+    analysis_report_id: UUID | None
+    reconstruction_plan_id: UUID | None
+    current_stage: ReconstructionStage | None
+    source_count: int
+    manifest_sha256: str
+    recovery_count: int
+    sources: list[ReconstructionJobSourceResponse]
+    checkpoints: list[ReconstructionStageCheckpointResponse]
+    created_at: datetime
+    updated_at: datetime
+
+
+class ReconstructionStageCheckpointResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    reconstruction_job_id: UUID
+    stage: ReconstructionStage
+    status: ReconstructionCheckpointStatus
+    attempt_count: int
+    recovery_count: int
+    checkpoint_data: dict[str, object] | None
+    last_error_code: str | None
+    last_error: str | None
+    started_at: datetime | None
+    finished_at: datetime | None
+    created_at: datetime
+    updated_at: datetime
+
+
+class AnalysisReportResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    reconstruction_job_id: UUID
+    revision: int
+    source_manifest_sha256: str
+    payload: dict[str, object]
+    created_at: datetime
+
+
+class ReconstructionPlanResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    reconstruction_job_id: UUID
+    analysis_report_id: UUID
+    revision: int
+    source_manifest_sha256: str
+    payload: dict[str, object]
+    created_at: datetime
+
+
+class ReconstructionAnalysisArtifactsResponse(BaseModel):
+    report: AnalysisReportResponse | None
+    plan: ReconstructionPlanResponse | None

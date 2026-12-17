@@ -16,6 +16,15 @@ from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.processing_worker import WorkerProcess
 from backend.app.models.project import Project
 from backend.app.models.project_inventory import ProjectInventory
+from backend.app.models.reconstruction import (
+    AnalysisReport,
+    ReconstructionJob,
+    ReconstructionJobSource,
+    ReconstructionPlan,
+    ReconstructionProject,
+    ReconstructionStageAttempt,
+    ReconstructionStageCheckpoint,
+)
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.user import User
@@ -42,6 +51,13 @@ __all__ = [
     "WorkerProcess",
     "Project",
     "ProjectInventory",
+    "AnalysisReport",
+    "ReconstructionJob",
+    "ReconstructionJobSource",
+    "ReconstructionPlan",
+    "ReconstructionProject",
+    "ReconstructionStageAttempt",
+    "ReconstructionStageCheckpoint",
     "StorageWriteIntent",
     "TxtExtraction",
     "TxtExtractionLine",
