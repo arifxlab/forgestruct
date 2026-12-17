@@ -1,5 +1,6 @@
 import hashlib
 import importlib.util
+import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
 from io import BytesIO
@@ -31,6 +32,7 @@ from backend.app.models.enums import (
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import (
+    AnalysisReport,
     ReconstructionJob,
     ReconstructionJobSource,
     ReconstructionStageAttempt,
@@ -39,6 +41,7 @@ from backend.app.models.reconstruction import (
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryInputError,
     ReconstructionInventoryIntegrityError,
@@ -64,8 +67,11 @@ from backend.app.services.reconstruction_workflow import (
     create_reconstruction_project,
     fail_reconstruction_job,
     fail_reconstruction_stage,
+    get_analysis_report_revision,
     persist_analysis_report_and_plan,
     persist_analysis_report_only,
+    persist_enriched_analysis_report,
+    persist_reconstruction_plan,
     recover_reconstruction_job,
     start_reconstruction_job,
 )
@@ -89,6 +95,35 @@ def load_reconstruction_migration() -> ModuleType:
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     return module
+
+
+def load_reconstruction_evidence_migration() -> ModuleType:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "c7f5a1d9e204_add_reconstruction_evidence_lineage.py"
+    )
+    spec = importlib.util.spec_from_file_location("reconstruction_evidence_migration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+async def run_reconstruction_evidence_migration(session: AsyncSession, direction: str) -> None:
+    engine = session.bind
+    assert engine is not None
+    migration = load_reconstruction_evidence_migration()
+    async with engine.begin() as connection:
+
+        def run(sync_connection: Connection) -> None:
+            with Operations.context(
+                MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
+            ):
+                getattr(migration, direction)()
+
+        await connection.run_sync(run)
 
 
 @pytest_asyncio.fixture
@@ -118,8 +153,13 @@ async def reconstruction_session() -> AsyncGenerator[AsyncSession, None]:
 
             def create_schema(sync_connection: Connection) -> None:
                 Base.metadata.create_all(sync_connection, tables=tables)
-                with Operations.context(MigrationContext.configure(sync_connection)):
+                with Operations.context(
+                    MigrationContext.configure(
+                        sync_connection, opts={"target_metadata": Base.metadata}
+                    )
+                ):
                     load_reconstruction_migration().upgrade()
+                    load_reconstruction_evidence_migration().upgrade()
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
@@ -180,7 +220,7 @@ async def test_order_and_analysis_only_invariants(reconstruction_session: AsyncS
     job, _, _ = await make_job(reconstruction_session, mode=ReconstructionMode.ANALYSIS_ONLY)
     job_id = job.id
     await start_reconstruction_job(reconstruction_session, job_id)
-    with pytest.raises(ReconstructionStageTransitionError, match="order"):
+    with pytest.raises(ReconstructionStageTransitionError, match="Planning requires"):
         await begin_reconstruction_stage(
             reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
         )
@@ -197,22 +237,45 @@ async def test_order_and_analysis_only_invariants(reconstruction_session: AsyncS
     for stage in (
         ReconstructionStage.CLASSIFICATION,
         ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
-        ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
-        ReconstructionStage.PLANNING,
     ):
         checkpoint = await begin_reconstruction_stage(
             reconstruction_session, job_id=job_id, stage=stage
         )
-        if stage == ReconstructionStage.PLANNING:
-            await persist_analysis_report_and_plan(
-                reconstruction_session, job_id=job_id, report_payload={}, plan_payload={}
-            )
         await complete_reconstruction_stage(
             reconstruction_session,
             job_id=job_id,
             stage=stage,
             attempt_number=checkpoint.attempt_count,
         )
+    source_report = await persist_analysis_report_only(
+        reconstruction_session,
+        job_id=job_id,
+        report_payload={"source": {"manifest_sha256": job.manifest_sha256}},
+    )
+    behavior_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    enriched_report = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=source_report.id,
+        parent_report_sha256=source_report.content_sha256,
+        report_payload={**source_report.payload, "behavior_ui": {"evidence": []}},
+        attempt_number=behavior_checkpoint.attempt_count,
+    )
+    planning_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
+    )
+    await persist_reconstruction_plan(
+        reconstruction_session,
+        job_id=job_id,
+        analysis_report_id=enriched_report.id,
+        analysis_report_sha256=enriched_report.content_sha256,
+        plan_payload={"tasks": []},
+        attempt_number=planning_checkpoint.attempt_count,
+    )
     completed = await complete_analysis_only_job(reconstruction_session, job_id)
     assert completed.status == ReconstructionJobStatus.SUCCEEDED
     assert completed.outcome == ReconstructionOutcome.ANALYSIS_ONLY
@@ -228,8 +291,6 @@ async def test_reconstruction_stages_follow_the_defined_order(
     for stage in (
         ReconstructionStage.CLASSIFICATION,
         ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
-        ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
-        ReconstructionStage.PLANNING,
     ):
         checkpoint = await begin_reconstruction_stage(
             reconstruction_session, job_id=job_id, stage=stage
@@ -240,7 +301,39 @@ async def test_reconstruction_stages_follow_the_defined_order(
             stage=checkpoint.stage,
             attempt_number=checkpoint.attempt_count,
         )
-    with pytest.raises(ReconstructionStageTransitionError, match="order"):
+    source_report = await persist_analysis_report_only(
+        reconstruction_session,
+        job_id=job_id,
+        report_payload={"source": {"manifest_sha256": job.manifest_sha256}},
+    )
+    behavior_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    enriched_report = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=source_report.id,
+        parent_report_sha256=source_report.content_sha256,
+        report_payload={**source_report.payload, "behavior_ui": {"evidence": []}},
+        attempt_number=behavior_checkpoint.attempt_count,
+    )
+    planning_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
+    )
+    await persist_reconstruction_plan(
+        reconstruction_session,
+        job_id=job_id,
+        analysis_report_id=enriched_report.id,
+        analysis_report_sha256=enriched_report.content_sha256,
+        plan_payload={"tasks": []},
+        attempt_number=planning_checkpoint.attempt_count,
+    )
+    with pytest.raises(
+        ReconstructionStageTransitionError,
+        match="Only the next stage in lifecycle order",
+    ):
         await begin_reconstruction_stage(
             reconstruction_session,
             job_id=job_id,
@@ -594,6 +687,44 @@ async def test_source_manifest_snapshots_reject_direct_database_mutation(
 
 
 @pytest.mark.asyncio
+async def test_analysis_artifacts_api_returns_empty_state_before_report(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, reconstruction_project, _ = await make_job(reconstruction_session)
+    owner = await reconstruction_session.get(User, reconstruction_project.created_by_user_id)
+    assert owner is not None
+    url = (
+        f"/projects/{reconstruction_project.project_id}/reconstruction-projects/"
+        f"{reconstruction_project.id}/jobs/{job.id}/analysis"
+    )
+    previous_overrides = app.dependency_overrides.copy()
+
+    async def override_session_dependency():
+        factory = async_sessionmaker(
+            bind=reconstruction_session.bind, expire_on_commit=False, autoflush=False
+        )
+        async with factory() as request_session:
+            yield request_session
+
+    async def override_current_user() -> User:
+        return owner
+
+    app.dependency_overrides[get_db_session] = override_session_dependency
+    app.dependency_overrides[get_auth_db_session] = override_session_dependency
+    app.dependency_overrides[get_current_user] = override_current_user
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app), base_url="http://testserver"
+        ) as client:
+            response = await client.get(url)
+        assert response.status_code == 200, response.text
+        assert response.json() == {"report": None, "plan": None, "plan_report": None}
+    finally:
+        app.dependency_overrides.clear()
+        app.dependency_overrides.update(previous_overrides)
+
+
+@pytest.mark.asyncio
 async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
     reconstruction_session: AsyncSession,
 ) -> None:
@@ -605,11 +736,67 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
     job_id = job.id
     await reconstruction_session.commit()
     await start_reconstruction_job(reconstruction_session, job_id)
+    for stage in (
+        ReconstructionStage.CLASSIFICATION,
+        ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+    ):
+        checkpoint = await begin_reconstruction_stage(
+            reconstruction_session, job_id=job_id, stage=stage
+        )
+        await complete_reconstruction_stage(
+            reconstruction_session,
+            job_id=job_id,
+            stage=stage,
+            attempt_number=checkpoint.attempt_count,
+        )
     report = await persist_analysis_report_only(
         reconstruction_session,
         job_id=job_id,
         report_payload={"schema_version": 1, "manifest_sha256": job.manifest_sha256},
     )
+    root_report_id = report.id
+    behavior_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    enriched_report = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=root_report_id,
+        parent_report_sha256=report.content_sha256,
+        report_payload={**report.payload, "behavior_ui": {"evidence": []}},
+        attempt_number=behavior_checkpoint.attempt_count,
+    )
+    planning_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
+    )
+    plan = await persist_reconstruction_plan(
+        reconstruction_session,
+        job_id=job_id,
+        analysis_report_id=enriched_report.id,
+        analysis_report_sha256=enriched_report.content_sha256,
+        plan_payload={"tasks": []},
+        attempt_number=planning_checkpoint.attempt_count,
+    )
+    latest_report = AnalysisReport(
+        reconstruction_job_id=job_id,
+        revision=3,
+        source_manifest_sha256=job.manifest_sha256,
+        payload={**enriched_report.payload, "later_snapshot": {"evidence": []}},
+        content_sha256=canonical_artifact_sha256(
+            {**enriched_report.payload, "later_snapshot": {"evidence": []}}
+        ),
+        payload_schema_version=1,
+        canonicalization_version=1,
+        parent_report_id=root_report_id,
+        parent_report_revision=1,
+        parent_report_sha256=report.content_sha256,
+    )
+    reconstruction_session.add(latest_report)
+    await reconstruction_session.flush()
+    job.analysis_report_id = latest_report.id
+    await reconstruction_session.commit()
     outsider = User(email=f"outsider-{uuid4()}@example.com", password_hash="test-hash")
     reconstruction_session.add(outsider)
     await reconstruction_session.commit()
@@ -641,9 +828,17 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
             owner_read = await client.get(job_url)
             assert owner_read.status_code == 200
             owner_analysis = await client.get(analysis_url)
-            assert owner_analysis.status_code == 200
-            assert owner_analysis.json()["report"]["id"] == str(report.id)
-            assert owner_analysis.json()["plan"] is None
+            assert owner_analysis.status_code == 200, owner_analysis.text
+            assert owner_analysis.json()["report"]["id"] == str(latest_report.id)
+            assert owner_analysis.json()["report"]["revision"] == 3
+            assert owner_analysis.json()["plan"]["id"] == str(plan.id)
+            assert owner_analysis.json()["plan_report"]["id"] == str(enriched_report.id)
+            assert owner_analysis.json()["plan_report"]["revision"] == 2
+            assert owner_analysis.json()["plan"]["analysis_report_id"] == str(enriched_report.id)
+            assert (
+                owner_analysis.json()["plan"]["analysis_report_sha256"]
+                == enriched_report.content_sha256
+            )
 
             project = await reconstruction_session.get(Project, project_id)
             assert project is not None
@@ -666,7 +861,8 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
             assert viewer_read.status_code == 200
             viewer_analysis = await client.get(analysis_url)
             assert viewer_analysis.status_code == 200
-            assert viewer_analysis.json()["report"]["id"] == str(report.id)
+            assert viewer_analysis.json()["report"]["id"] == str(latest_report.id)
+            assert viewer_analysis.json()["plan_report"]["id"] == str(enriched_report.id)
 
             active_user = outsider
             outsider_read = await client.get(job_url)
@@ -842,6 +1038,488 @@ async def test_source_analysis_retries_failed_classification_attempt(
             "Deterministic source inventory did not pass its integrity checks.",
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_enriched_report_is_complete_immutable_snapshot_and_finalizes_idempotently(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip([("index.html", b"<html><title>Source</title></html>")])
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("site.zip", "site.zip", "primary", archive)],
+    )
+    job_id = job.id
+    patch_inventory_storage(monkeypatch, storage_contents)
+    await start_reconstruction_job(reconstruction_session, job_id)
+    source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    source_id = source_report.id
+    source_payload = json.loads(json.dumps(source_report.payload))
+    source_sha256 = source_report.content_sha256
+    source_manifest_sha256 = source_report.source_manifest_sha256
+    checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    stale_attempt_number = checkpoint.attempt_count
+    with pytest.raises(ReconstructionStageTransitionError, match="immutable artifact"):
+        await complete_reconstruction_stage(
+            reconstruction_session,
+            job_id=job_id,
+            stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            attempt_number=stale_attempt_number,
+        )
+    await fail_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+        attempt_number=stale_attempt_number,
+        error_code="BEHAVIOR_ANALYSIS_TRANSIENT_FAILURE",
+        error="Test-only analysis failure before report persistence.",
+    )
+    await reconstruction_session.commit()
+    assert (
+        await reconstruction_session.scalar(
+            select(AnalysisReport.id).where(
+                AnalysisReport.reconstruction_job_id == job_id,
+                AnalysisReport.revision > 1,
+            )
+        )
+        is None
+    )
+    await reconstruction_session.refresh(checkpoint)
+    assert checkpoint.checkpoint_data == {
+        "source_report_id": str(source_id),
+        "source_report_sha256": source_sha256,
+        "source_manifest_sha256": source_manifest_sha256,
+    }
+    await reconstruction_session.commit()
+    checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    attempt_number = checkpoint.attempt_count
+    incomplete_payload = {"behavior_ui": {"evidence": []}}
+    enriched_payload = {**source_payload, "behavior_ui": {"evidence": []}}
+
+    with pytest.raises(ReconstructionStageTransitionError, match="stale"):
+        await persist_enriched_analysis_report(
+            reconstruction_session,
+            job_id=job_id,
+            parent_report_id=source_id,
+            parent_report_sha256=source_sha256,
+            report_payload=enriched_payload,
+            attempt_number=stale_attempt_number,
+        )
+
+    with pytest.raises(ReconstructionAnalysisArtifactError, match="complete source snapshot"):
+        await persist_enriched_analysis_report(
+            reconstruction_session,
+            job_id=job_id,
+            parent_report_id=source_id,
+            parent_report_sha256=source_sha256,
+            report_payload=incomplete_payload,
+            attempt_number=attempt_number,
+        )
+
+    enriched = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=source_id,
+        parent_report_sha256=source_sha256,
+        report_payload=enriched_payload,
+        attempt_number=attempt_number,
+    )
+    duplicate = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=source_id,
+        parent_report_sha256=source_sha256,
+        report_payload=enriched_payload,
+        attempt_number=attempt_number,
+    )
+    latest = await get_analysis_report_revision(reconstruction_session, job_id=job_id)
+    exact = await get_analysis_report_revision(
+        reconstruction_session,
+        job_id=job_id,
+        report_id=enriched.id,
+        content_sha256=enriched.content_sha256,
+    )
+    with pytest.raises(ReconstructionAnalysisArtifactError, match="hash does not match"):
+        await get_analysis_report_revision(
+            reconstruction_session,
+            job_id=job_id,
+            report_id=enriched.id,
+            content_sha256="0" * 64,
+        )
+    await reconstruction_session.refresh(job)
+    await reconstruction_session.refresh(checkpoint)
+    persisted_source = await reconstruction_session.get(AnalysisReport, source_id)
+
+    assert enriched.id == duplicate.id
+    assert latest.id == exact.id == enriched.id
+    assert enriched.revision == 2
+    assert enriched.parent_report_id == source_id
+    assert enriched.parent_report_revision == 1
+    assert enriched.parent_report_sha256 == source_sha256
+    assert enriched.source_manifest_sha256 == source_manifest_sha256 == job.manifest_sha256
+    assert all(enriched.payload[key] == value for key, value in source_payload.items())
+    assert enriched.content_sha256 == canonical_artifact_sha256(enriched_payload)
+    assert persisted_source is not None
+    assert persisted_source.payload == source_payload
+    assert persisted_source.content_sha256 == source_sha256
+    assert job.analysis_report_id == enriched.id
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.checkpoint_data == {
+        "attempt_number": checkpoint.attempt_count,
+        "source_manifest_sha256": job.manifest_sha256,
+        "parent_report_id": str(source_id),
+        "parent_report_sha256": source_sha256,
+        "report_id": str(enriched.id),
+        "report_revision": 2,
+        "content_sha256": enriched.content_sha256,
+    }
+
+
+@pytest.mark.asyncio
+async def test_planning_retry_reuses_enriched_report_and_fences_stale_attempt(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip([("index.html", b"<html><title>Source</title></html>")])
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("site.zip", "site.zip", "primary", archive)],
+    )
+    job_id = job.id
+    patch_inventory_storage(monkeypatch, storage_contents)
+    await start_reconstruction_job(reconstruction_session, job_id)
+    source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    source_id = source_report.id
+    source_sha256 = source_report.content_sha256
+    behavior_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    enriched = await persist_enriched_analysis_report(
+        reconstruction_session,
+        job_id=job_id,
+        parent_report_id=source_id,
+        parent_report_sha256=source_sha256,
+        report_payload={**source_report.payload, "behavior_ui": {"evidence": []}},
+        attempt_number=behavior_checkpoint.attempt_count,
+    )
+    enriched_id = enriched.id
+    enriched_sha256 = enriched.content_sha256
+    planning_attempt_one = await begin_reconstruction_stage(
+        reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
+    )
+    planning_attempt_one_number = planning_attempt_one.attempt_count
+    with pytest.raises(ReconstructionStageTransitionError, match="immutable artifact"):
+        await complete_reconstruction_stage(
+            reconstruction_session,
+            job_id=job_id,
+            stage=ReconstructionStage.PLANNING,
+            attempt_number=planning_attempt_one_number,
+        )
+    await fail_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.PLANNING,
+        attempt_number=planning_attempt_one_number,
+        error_code="PLANNING_TRANSIENT_FAILURE",
+        error="Test-only provider-independent planning boundary failure.",
+    )
+    failed_planning_checkpoint = await reconstruction_session.get(
+        ReconstructionStageCheckpoint, planning_attempt_one.id
+    )
+    assert failed_planning_checkpoint is not None
+    assert failed_planning_checkpoint.checkpoint_data == {
+        "analysis_report_id": str(enriched_id),
+        "analysis_report_sha256": enriched_sha256,
+        "source_manifest_sha256": job.manifest_sha256,
+        "strategy": ReconstructionStrategy.FAITHFUL.value,
+    }
+    await reconstruction_session.refresh(behavior_checkpoint)
+    assert behavior_checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert (
+        await reconstruction_session.scalar(
+            select(AnalysisReport.id).where(
+                AnalysisReport.reconstruction_job_id == job_id,
+                AnalysisReport.revision == 2,
+                AnalysisReport.content_sha256 == enriched_sha256,
+            )
+        )
+        == enriched_id
+    )
+    await reconstruction_session.commit()
+
+    planning_attempt_two = await begin_reconstruction_stage(
+        reconstruction_session, job_id=job_id, stage=ReconstructionStage.PLANNING
+    )
+    planning_attempt_two_number = planning_attempt_two.attempt_count
+    plan_payload = {"tasks": [], "source": "retry fixture"}
+    with pytest.raises(ReconstructionStageTransitionError, match="stale"):
+        await persist_reconstruction_plan(
+            reconstruction_session,
+            job_id=job_id,
+            analysis_report_id=enriched_id,
+            analysis_report_sha256=enriched_sha256,
+            plan_payload=plan_payload,
+            attempt_number=planning_attempt_one_number,
+        )
+    plan = await persist_reconstruction_plan(
+        reconstruction_session,
+        job_id=job_id,
+        analysis_report_id=enriched_id,
+        analysis_report_sha256=enriched_sha256,
+        plan_payload=plan_payload,
+        attempt_number=planning_attempt_two_number,
+    )
+    duplicate = await persist_reconstruction_plan(
+        reconstruction_session,
+        job_id=job_id,
+        analysis_report_id=enriched_id,
+        analysis_report_sha256=enriched_sha256,
+        plan_payload=plan_payload,
+        attempt_number=planning_attempt_two_number,
+    )
+    await reconstruction_session.refresh(job)
+    assert duplicate.id == plan.id
+    assert plan.analysis_report_id == enriched_id
+    assert plan.analysis_report_sha256 == enriched_sha256
+    assert plan.analysis_report_revision == 2
+    assert job.reconstruction_plan_id == plan.id
+    assert job.status == ReconstructionJobStatus.RUNNING
+    assert job.current_stage is None
+
+
+@pytest.mark.asyncio
+async def test_evidence_migration_backfills_hashes_preserves_triggers_and_downgrades(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    job_id = job.id
+    manifest_sha256 = job.manifest_sha256
+    await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
+
+    report_id = uuid4()
+    plan_id = uuid4()
+    report_payload = {"legacy": "report", "items": [1, 2]}
+    plan_payload = {"legacy": "plan"}
+    await reconstruction_session.execute(
+        text(
+            "INSERT INTO analysis_reports "
+            "(id, reconstruction_job_id, revision, source_manifest_sha256, payload) "
+            "VALUES (:id, :job_id, 1, :manifest, CAST(:payload AS json))"
+        ),
+        {
+            "id": report_id,
+            "job_id": job_id,
+            "manifest": manifest_sha256,
+            "payload": json.dumps(report_payload),
+        },
+    )
+    await reconstruction_session.execute(
+        text(
+            "INSERT INTO reconstruction_plans "
+            "(id, reconstruction_job_id, analysis_report_id, revision, "
+            "source_manifest_sha256, payload) VALUES "
+            "(:id, :job_id, :report_id, 1, :manifest, CAST(:payload AS json))"
+        ),
+        {
+            "id": plan_id,
+            "job_id": job_id,
+            "report_id": report_id,
+            "manifest": manifest_sha256,
+            "payload": json.dumps(plan_payload),
+        },
+    )
+    await reconstruction_session.execute(
+        text(
+            "UPDATE reconstruction_jobs SET analysis_report_id = :report_id, "
+            "reconstruction_plan_id = :plan_id WHERE id = :job_id"
+        ),
+        {"report_id": report_id, "plan_id": plan_id, "job_id": job_id},
+    )
+    await reconstruction_session.commit()
+    await run_reconstruction_evidence_migration(reconstruction_session, "upgrade")
+
+    report_metadata = (
+        (
+            await reconstruction_session.execute(
+                text(
+                    "SELECT content_sha256, payload_schema_version, canonicalization_version, "
+                    "payload FROM analysis_reports WHERE id = :id"
+                ),
+                {"id": report_id},
+            )
+        )
+        .mappings()
+        .one()
+    )
+    plan_metadata = (
+        (
+            await reconstruction_session.execute(
+                text(
+                    "SELECT analysis_report_revision, analysis_report_sha256, content_sha256, "
+                    "payload_schema_version, canonicalization_version, strategy, payload "
+                    "FROM reconstruction_plans WHERE id = :id"
+                ),
+                {"id": plan_id},
+            )
+        )
+        .mappings()
+        .one()
+    )
+    assert report_metadata["payload"] == report_payload
+    assert report_metadata["content_sha256"] == canonical_artifact_sha256(report_payload)
+    assert report_metadata["payload_schema_version"] == 1
+    assert report_metadata["canonicalization_version"] == 1
+    assert plan_metadata["payload"] == plan_payload
+    assert plan_metadata["analysis_report_revision"] == 1
+    assert plan_metadata["analysis_report_sha256"] == report_metadata["content_sha256"]
+    assert plan_metadata["content_sha256"] == canonical_artifact_sha256(plan_payload)
+    assert plan_metadata["strategy"] == "faithful"
+    trigger_exists = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE "
+            "tgrelid = to_regclass('analysis_reports') AND "
+            "tgname = 'analysis_reports_immutable' AND NOT tgisinternal)"
+        )
+    )
+    assert trigger_exists
+
+    with pytest.raises(DBAPIError):
+        await reconstruction_session.execute(
+            text("UPDATE analysis_reports SET payload = CAST(:payload AS json) WHERE id = :id"),
+            {"payload": json.dumps({"tampered": True}), "id": report_id},
+        )
+    await reconstruction_session.rollback()
+
+    await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
+    has_hash_column = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'analysis_reports' "
+            "AND column_name = 'content_sha256')"
+        )
+    )
+    assert not has_hash_column
+    trigger_exists_after_downgrade = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE "
+            "tgrelid = to_regclass('analysis_reports') AND "
+            "tgname = 'analysis_reports_immutable' AND NOT tgisinternal)"
+        )
+    )
+    assert trigger_exists_after_downgrade
+
+
+@pytest.mark.asyncio
+async def test_evidence_migration_failure_rolls_back_trigger_removal_and_columns(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
+    await reconstruction_session.execute(
+        text(
+            "INSERT INTO analysis_reports "
+            "(id, reconstruction_job_id, revision, source_manifest_sha256, payload) "
+            "VALUES (:id, :job_id, 1, :manifest, CAST(:payload AS json))"
+        ),
+        {
+            "id": uuid4(),
+            "job_id": job.id,
+            "manifest": job.manifest_sha256,
+            "payload": json.dumps(["legacy payload is not an object"]),
+        },
+    )
+    await reconstruction_session.commit()
+
+    with pytest.raises(RuntimeError, match="JSON object"):
+        await run_reconstruction_evidence_migration(reconstruction_session, "upgrade")
+
+    has_hash_column = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'analysis_reports' "
+            "AND column_name = 'content_sha256')"
+        )
+    )
+    trigger_exists = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM pg_trigger WHERE "
+            "tgrelid = to_regclass('analysis_reports') AND "
+            "tgname = 'analysis_reports_immutable' AND NOT tgisinternal)"
+        )
+    )
+    assert not has_hash_column
+    assert trigger_exists
+
+
+@pytest.mark.asyncio
+async def test_evidence_migration_refuses_downgrade_with_enriched_lineage(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
+    report_id = uuid4()
+    report_payload = {"source": "legacy"}
+    await reconstruction_session.execute(
+        text(
+            "INSERT INTO analysis_reports "
+            "(id, reconstruction_job_id, revision, source_manifest_sha256, payload) "
+            "VALUES (:id, :job_id, 1, :manifest, CAST(:payload AS json))"
+        ),
+        {
+            "id": report_id,
+            "job_id": job.id,
+            "manifest": job.manifest_sha256,
+            "payload": json.dumps(report_payload),
+        },
+    )
+    await reconstruction_session.commit()
+    await run_reconstruction_evidence_migration(reconstruction_session, "upgrade")
+    root_hash = canonical_artifact_sha256(report_payload)
+    child_payload = {**report_payload, "behavior_ui": {"evidence": []}}
+    child_id = uuid4()
+    await reconstruction_session.execute(
+        text(
+            "INSERT INTO analysis_reports "
+            "(id, reconstruction_job_id, revision, source_manifest_sha256, payload, "
+            "content_sha256, payload_schema_version, canonicalization_version, parent_report_id, "
+            "parent_report_revision, parent_report_sha256) VALUES "
+            "(:id, :job_id, 2, :manifest, CAST(:payload AS json), :content_sha256, 1, 1, "
+            ":parent_id, 1, :parent_sha256)"
+        ),
+        {
+            "id": child_id,
+            "job_id": job.id,
+            "manifest": job.manifest_sha256,
+            "payload": json.dumps(child_payload),
+            "content_sha256": canonical_artifact_sha256(child_payload),
+            "parent_id": report_id,
+            "parent_sha256": root_hash,
+        },
+    )
+    await reconstruction_session.commit()
+
+    with pytest.raises(RuntimeError, match="enriched report revisions exist"):
+        await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
+
+    has_hash_column = await reconstruction_session.scalar(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM information_schema.columns "
+            "WHERE table_schema = current_schema() AND table_name = 'analysis_reports' "
+            "AND column_name = 'content_sha256')"
+        )
+    )
+    assert has_hash_column
 
 
 @pytest.mark.asyncio

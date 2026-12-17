@@ -29,6 +29,7 @@ from backend.app.services.project_inventory import (
     ProjectInventoryError,
     normalize_project_inventory_path,
 )
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryError,
     ReconstructionInventoryLimitError,
@@ -906,6 +907,12 @@ def _validate_report(progress: _AnalysisProgress) -> AnalysisReport:
     report_hash = report.payload.get("report_sha256")
     if not isinstance(report_hash, str) or report_hash != canonical_report_sha256(report.payload):
         raise ReconstructionInventoryError("The persisted source report hash is invalid.")
+    if report.content_sha256 != canonical_artifact_sha256(
+        report.payload,
+        payload_schema_version=report.payload_schema_version,
+        canonicalization_version=report.canonicalization_version,
+    ):
+        raise ReconstructionInventoryError("The persisted source artifact hash is invalid.")
     return report
 
 

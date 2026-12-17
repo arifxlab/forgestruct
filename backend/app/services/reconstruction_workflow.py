@@ -32,6 +32,11 @@ from backend.app.models.reconstruction import (
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.services.reconstruction_artifact_hashing import (
+    DEFAULT_CANONICALIZATION_VERSION,
+    DEFAULT_PAYLOAD_SCHEMA_VERSION,
+    canonical_artifact_sha256,
+)
 
 _ROLE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _DRIVE_PREFIX_PATTERN = re.compile(r"[A-Za-z]:")
@@ -342,6 +347,71 @@ async def begin_reconstruction_stage(
             raise ReconstructionStageTransitionError(
                 "The current stage must finish before another begins."
             )
+        stage_input_data: dict[str, object] | None = None
+        if stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS:
+            source_report = await session.scalar(
+                select(AnalysisReport).where(
+                    AnalysisReport.id == job.analysis_report_id,
+                    AnalysisReport.reconstruction_job_id == job_id,
+                    AnalysisReport.revision == 1,
+                )
+            )
+            if source_report is None or source_report.source_manifest_sha256 != job.manifest_sha256:
+                raise ReconstructionStageTransitionError(
+                    "Behavior analysis requires the pinned M12.3 source report."
+                )
+            try:
+                await get_analysis_report_revision(
+                    session,
+                    job_id=job_id,
+                    report_id=source_report.id,
+                    content_sha256=source_report.content_sha256,
+                )
+            except ReconstructionAnalysisArtifactError as error:
+                raise ReconstructionStageTransitionError(
+                    "Behavior analysis requires a valid M12.3 source report."
+                ) from error
+            stage_input_data = {
+                "source_report_id": str(source_report.id),
+                "source_report_sha256": source_report.content_sha256,
+                "source_manifest_sha256": job.manifest_sha256,
+            }
+        if stage == ReconstructionStage.PLANNING:
+            behavior_checkpoint = await _checkpoint(
+                session, job_id, ReconstructionStage.BEHAVIOR_UI_ANALYSIS
+            )
+            enriched_report = await session.scalar(
+                select(AnalysisReport).where(
+                    AnalysisReport.id == job.analysis_report_id,
+                    AnalysisReport.reconstruction_job_id == job_id,
+                )
+            )
+            if (
+                behavior_checkpoint is None
+                or behavior_checkpoint.status != ReconstructionCheckpointStatus.SUCCEEDED
+                or enriched_report is None
+                or enriched_report.revision <= 1
+            ):
+                raise ReconstructionStageTransitionError(
+                    "Planning requires a successfully finalized enriched report."
+                )
+            try:
+                await get_analysis_report_revision(
+                    session,
+                    job_id=job_id,
+                    report_id=enriched_report.id,
+                    content_sha256=enriched_report.content_sha256,
+                )
+            except ReconstructionAnalysisArtifactError as error:
+                raise ReconstructionStageTransitionError(
+                    "Planning requires a valid enriched report snapshot."
+                ) from error
+            stage_input_data = {
+                "analysis_report_id": str(enriched_report.id),
+                "analysis_report_sha256": enriched_report.content_sha256,
+                "source_manifest_sha256": job.manifest_sha256,
+                "strategy": job.strategy.value,
+            }
         checkpoint = await _checkpoint(session, job_id, stage)
         now = datetime.now(UTC)
         if checkpoint is None:
@@ -364,6 +434,7 @@ async def begin_reconstruction_stage(
                 attempt_count=1,
                 max_attempts=max_attempts,
                 started_at=now,
+                checkpoint_data=stage_input_data,
             )
             session.add(checkpoint)
         elif checkpoint.status == ReconstructionCheckpointStatus.FAILED:
@@ -376,6 +447,10 @@ async def begin_reconstruction_stage(
             if job.current_stage != stage:
                 raise ReconstructionStageTransitionError(
                     "Only the failed current stage can be retried."
+                )
+            if stage_input_data is not None and checkpoint.checkpoint_data != stage_input_data:
+                raise ReconstructionStageTransitionError(
+                    "A retry must use the stage's originally pinned input artifacts."
                 )
             checkpoint.status = ReconstructionCheckpointStatus.RUNNING
             checkpoint.attempt_count += 1
@@ -401,6 +476,13 @@ async def complete_reconstruction_stage(
     checkpoint_data: dict[str, object] | None = None,
 ) -> ReconstructionStageCheckpoint:
     _ensure_inactive_transaction(session, "Reconstruction stage completion")
+    if stage in {
+        ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+        ReconstructionStage.PLANNING,
+    }:
+        raise ReconstructionStageTransitionError(
+            "Behavior analysis and planning must complete with their immutable artifact."
+        )
     async with session.begin():
         job = await _locked_job(session, job_id)
         checkpoint = await _checkpoint(session, job_id, stage)
@@ -513,15 +595,24 @@ async def persist_analysis_report_and_plan(
             revision=1,
             source_manifest_sha256=job.manifest_sha256,
             payload=report_payload,
+            content_sha256=canonical_artifact_sha256(report_payload),
+            payload_schema_version=DEFAULT_PAYLOAD_SCHEMA_VERSION,
+            canonicalization_version=DEFAULT_CANONICALIZATION_VERSION,
         )
         session.add(report)
         await session.flush()
         plan = ReconstructionPlan(
             reconstruction_job_id=job_id,
             analysis_report_id=report.id,
+            analysis_report_revision=report.revision,
+            analysis_report_sha256=report.content_sha256,
             revision=1,
             source_manifest_sha256=job.manifest_sha256,
             payload=plan_payload,
+            content_sha256=canonical_artifact_sha256(plan_payload),
+            payload_schema_version=DEFAULT_PAYLOAD_SCHEMA_VERSION,
+            canonicalization_version=DEFAULT_CANONICALIZATION_VERSION,
+            strategy=job.strategy,
         )
         session.add(plan)
         await session.flush()
@@ -575,10 +666,338 @@ async def persist_analysis_report_only(
             revision=1,
             source_manifest_sha256=job.manifest_sha256,
             payload=report_payload,
+            content_sha256=canonical_artifact_sha256(report_payload),
+            payload_schema_version=DEFAULT_PAYLOAD_SCHEMA_VERSION,
+            canonicalization_version=DEFAULT_CANONICALIZATION_VERSION,
         )
         session.add(report)
         await session.flush()
         job.analysis_report_id = report.id
+    return report
+
+
+async def persist_enriched_analysis_report(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    parent_report_id: UUID,
+    parent_report_sha256: str,
+    report_payload: dict[str, object],
+    attempt_number: int,
+) -> AnalysisReport:
+    """Atomically append a complete enriched snapshot and finish its analysis checkpoint."""
+
+    _ensure_inactive_transaction(session, "Enriched analysis report persistence")
+    async with session.begin():
+        job = await _locked_job(session, job_id)
+        checkpoint = await _checkpoint(session, job_id, ReconstructionStage.BEHAVIOR_UI_ANALYSIS)
+        expected_content_sha256 = canonical_artifact_sha256(report_payload)
+        if (
+            checkpoint is not None
+            and checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+            and checkpoint.attempt_count == attempt_number
+        ):
+            existing = await session.scalar(
+                select(AnalysisReport).where(
+                    AnalysisReport.reconstruction_job_id == job_id,
+                    AnalysisReport.revision == 2,
+                )
+            )
+            checkpoint_data = checkpoint.checkpoint_data or {}
+            if (
+                existing is not None
+                and existing.content_sha256 == expected_content_sha256
+                and existing.parent_report_id == parent_report_id
+                and existing.parent_report_revision == 1
+                and existing.parent_report_sha256 == parent_report_sha256
+                and checkpoint_data.get("report_id") == str(existing.id)
+                and checkpoint_data.get("content_sha256") == expected_content_sha256
+                and checkpoint_data.get("parent_report_id") == str(parent_report_id)
+                and checkpoint_data.get("parent_report_sha256") == parent_report_sha256
+            ):
+                return existing
+            raise ReconstructionAnalysisArtifactError(
+                "A completed behavior-analysis attempt cannot be finalized with different content."
+            )
+
+        if (
+            job.status != ReconstructionJobStatus.RUNNING
+            or job.current_stage != ReconstructionStage.BEHAVIOR_UI_ANALYSIS
+            or checkpoint is None
+            or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
+            or checkpoint.attempt_count != attempt_number
+        ):
+            raise ReconstructionStageTransitionError(
+                "The behavior-analysis report attempt is stale or no longer active."
+            )
+
+        parent = await session.scalar(
+            select(AnalysisReport)
+            .where(
+                AnalysisReport.id == parent_report_id,
+                AnalysisReport.reconstruction_job_id == job_id,
+                AnalysisReport.revision == 1,
+            )
+            .with_for_update()
+        )
+        if (
+            parent is None
+            or parent.content_sha256 != parent_report_sha256
+            or parent.source_manifest_sha256 != job.manifest_sha256
+            or job.analysis_report_id != parent.id
+        ):
+            raise ReconstructionAnalysisArtifactError(
+                "The enriched report parent does not match the pinned M12.3 source report."
+            )
+        expected_checkpoint_data = {
+            "source_report_id": str(parent.id),
+            "source_report_sha256": parent.content_sha256,
+            "source_manifest_sha256": job.manifest_sha256,
+        }
+        if checkpoint.checkpoint_data != expected_checkpoint_data:
+            raise ReconstructionAnalysisArtifactError(
+                "The behavior-analysis checkpoint input lineage does not match its report parent."
+            )
+        if any(
+            key not in report_payload or report_payload[key] != value
+            for key, value in parent.payload.items()
+        ) or not any(key not in parent.payload for key in report_payload):
+            raise ReconstructionAnalysisArtifactError(
+                "An enriched report must be a complete source snapshot with new evidence."
+            )
+        existing_revision = await session.scalar(
+            select(AnalysisReport.id).where(
+                AnalysisReport.reconstruction_job_id == job_id,
+                AnalysisReport.revision > 1,
+            )
+        )
+        if existing_revision is not None:
+            raise ReconstructionAnalysisArtifactError(
+                "An enriched report revision already exists for this behavior-analysis stage."
+            )
+
+        report = AnalysisReport(
+            reconstruction_job_id=job_id,
+            revision=2,
+            source_manifest_sha256=job.manifest_sha256,
+            payload=report_payload,
+            content_sha256=expected_content_sha256,
+            payload_schema_version=DEFAULT_PAYLOAD_SCHEMA_VERSION,
+            canonicalization_version=DEFAULT_CANONICALIZATION_VERSION,
+            parent_report_id=parent.id,
+            parent_report_revision=parent.revision,
+            parent_report_sha256=parent.content_sha256,
+        )
+        session.add(report)
+        await session.flush()
+        job.analysis_report_id = report.id
+        checkpoint.checkpoint_data = {
+            "attempt_number": attempt_number,
+            "source_manifest_sha256": job.manifest_sha256,
+            "parent_report_id": str(parent.id),
+            "parent_report_sha256": parent.content_sha256,
+            "report_id": str(report.id),
+            "report_revision": report.revision,
+            "content_sha256": report.content_sha256,
+        }
+        checkpoint.status = ReconstructionCheckpointStatus.SUCCEEDED
+        checkpoint.finished_at = datetime.now(UTC)
+        job.current_stage = None
+    return report
+
+
+async def persist_reconstruction_plan(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    analysis_report_id: UUID,
+    analysis_report_sha256: str,
+    plan_payload: dict[str, object],
+    attempt_number: int,
+) -> ReconstructionPlan:
+    """Persist caller-produced plan data against the exact report without planning logic."""
+
+    _ensure_inactive_transaction(session, "Reconstruction plan persistence")
+    async with session.begin():
+        job = await _locked_job(session, job_id)
+        checkpoint = await _checkpoint(session, job_id, ReconstructionStage.PLANNING)
+        expected_content_sha256 = canonical_artifact_sha256(plan_payload)
+        if (
+            checkpoint is not None
+            and checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+            and checkpoint.attempt_count == attempt_number
+        ):
+            checkpoint_data = checkpoint.checkpoint_data or {}
+            raw_plan_id = checkpoint_data.get("plan_id")
+            try:
+                existing_plan_id = UUID(raw_plan_id) if isinstance(raw_plan_id, str) else None
+            except ValueError:
+                existing_plan_id = None
+            existing = (
+                await session.get(ReconstructionPlan, existing_plan_id)
+                if existing_plan_id is not None
+                else None
+            )
+            if (
+                existing is not None
+                and existing.content_sha256 == expected_content_sha256
+                and existing.analysis_report_id == analysis_report_id
+                and existing.analysis_report_sha256 == analysis_report_sha256
+                and existing.source_manifest_sha256 == job.manifest_sha256
+                and existing.strategy == job.strategy
+                and checkpoint_data.get("content_sha256") == expected_content_sha256
+            ):
+                return existing
+            raise ReconstructionAnalysisArtifactError(
+                "A completed planning attempt cannot be finalized with different content."
+            )
+
+        if (
+            job.status != ReconstructionJobStatus.RUNNING
+            or job.current_stage != ReconstructionStage.PLANNING
+            or checkpoint is None
+            or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
+            or checkpoint.attempt_count != attempt_number
+        ):
+            raise ReconstructionStageTransitionError(
+                "The planning attempt is stale or no longer active."
+            )
+        expected_checkpoint_data = {
+            "analysis_report_id": str(analysis_report_id),
+            "analysis_report_sha256": analysis_report_sha256,
+            "source_manifest_sha256": job.manifest_sha256,
+            "strategy": job.strategy.value,
+        }
+        if checkpoint.checkpoint_data != expected_checkpoint_data:
+            raise ReconstructionAnalysisArtifactError(
+                "The planning checkpoint input lineage differs from the pinned report."
+            )
+        if job.analysis_report_id != analysis_report_id:
+            raise ReconstructionAnalysisArtifactError(
+                "The plan must consume the job's exact enriched report revision."
+            )
+        report = await get_analysis_report_revision(
+            session,
+            job_id=job_id,
+            report_id=analysis_report_id,
+            content_sha256=analysis_report_sha256,
+        )
+        if report.revision <= 1 or report.source_manifest_sha256 != job.manifest_sha256:
+            raise ReconstructionAnalysisArtifactError(
+                "Planning requires the current enriched report and pinned source manifest."
+            )
+        plan_revisions = (
+            await session.scalars(
+                select(ReconstructionPlan.revision)
+                .where(ReconstructionPlan.reconstruction_job_id == job_id)
+                .order_by(ReconstructionPlan.revision)
+            )
+        ).all()
+        plan = ReconstructionPlan(
+            reconstruction_job_id=job_id,
+            analysis_report_id=report.id,
+            analysis_report_revision=report.revision,
+            analysis_report_sha256=report.content_sha256,
+            revision=(max(plan_revisions) if plan_revisions else 0) + 1,
+            source_manifest_sha256=job.manifest_sha256,
+            payload=plan_payload,
+            content_sha256=expected_content_sha256,
+            payload_schema_version=DEFAULT_PAYLOAD_SCHEMA_VERSION,
+            canonicalization_version=DEFAULT_CANONICALIZATION_VERSION,
+            strategy=job.strategy,
+        )
+        session.add(plan)
+        await session.flush()
+        job.reconstruction_plan_id = plan.id
+        checkpoint.checkpoint_data = {
+            "attempt_number": attempt_number,
+            "source_manifest_sha256": job.manifest_sha256,
+            "analysis_report_id": str(report.id),
+            "analysis_report_revision": report.revision,
+            "analysis_report_sha256": report.content_sha256,
+            "plan_id": str(plan.id),
+            "plan_revision": plan.revision,
+            "content_sha256": plan.content_sha256,
+            "strategy": plan.strategy.value,
+        }
+        checkpoint.status = ReconstructionCheckpointStatus.SUCCEEDED
+        checkpoint.finished_at = datetime.now(UTC)
+        job.current_stage = None
+    return plan
+
+
+async def get_analysis_report_revision(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    report_id: UUID | None = None,
+    content_sha256: str | None = None,
+) -> AnalysisReport:
+    """Return the latest or exact report after validating its immutable hash lineage."""
+
+    if (report_id is None) != (content_sha256 is None):
+        raise ValueError("Exact report retrieval requires both report ID and content hash.")
+    statement = select(AnalysisReport).where(AnalysisReport.reconstruction_job_id == job_id)
+    if report_id is not None:
+        statement = statement.where(AnalysisReport.id == report_id)
+    else:
+        statement = statement.order_by(AnalysisReport.revision.desc()).limit(1)
+    report = await session.scalar(statement)
+    if report is None:
+        raise ReconstructionAnalysisArtifactError("The requested analysis report does not exist.")
+    job_manifest_sha256 = await session.scalar(
+        select(ReconstructionJob.manifest_sha256).where(ReconstructionJob.id == job_id)
+    )
+    if job_manifest_sha256 is None or report.source_manifest_sha256 != job_manifest_sha256:
+        raise ReconstructionAnalysisArtifactError(
+            "The persisted analysis report does not match the pinned job manifest."
+        )
+    if content_sha256 is not None and report.content_sha256 != content_sha256:
+        raise ReconstructionAnalysisArtifactError(
+            "The requested analysis report hash does not match."
+        )
+    try:
+        calculated_sha256 = canonical_artifact_sha256(
+            report.payload,
+            payload_schema_version=report.payload_schema_version,
+            canonicalization_version=report.canonicalization_version,
+        )
+    except ValueError as error:
+        raise ReconstructionAnalysisArtifactError(
+            "The persisted analysis report cannot be canonically verified."
+        ) from error
+    if calculated_sha256 != report.content_sha256:
+        raise ReconstructionAnalysisArtifactError("The persisted analysis report hash is invalid.")
+
+    if report.revision == 1:
+        if (
+            report.parent_report_id is not None
+            or report.parent_report_revision is not None
+            or report.parent_report_sha256 is not None
+        ):
+            raise ReconstructionAnalysisArtifactError(
+                "The source report has invalid parent lineage."
+            )
+        return report
+
+    parent = await session.scalar(
+        select(AnalysisReport).where(
+            AnalysisReport.id == report.parent_report_id,
+            AnalysisReport.reconstruction_job_id == job_id,
+            AnalysisReport.revision == report.parent_report_revision,
+        )
+    )
+    if (
+        parent is None
+        or report.parent_report_revision != 1
+        or report.parent_report_sha256 != parent.content_sha256
+        or report.source_manifest_sha256 != parent.source_manifest_sha256
+        or any(
+            key not in report.payload or report.payload[key] != value
+            for key, value in parent.payload.items()
+        )
+    ):
+        raise ReconstructionAnalysisArtifactError("The enriched report lineage is invalid.")
     return report
 
 
@@ -616,26 +1035,52 @@ async def complete_analysis_only_job(session: AsyncSession, job_id: UUID) -> Rec
                 "Analysis-only requires all analysis stages to succeed."
             )
         report = await session.scalar(
-            select(AnalysisReport).where(
-                AnalysisReport.reconstruction_job_id == job_id, AnalysisReport.revision == 1
-            )
+            select(AnalysisReport)
+            .where(AnalysisReport.reconstruction_job_id == job_id)
+            .order_by(AnalysisReport.revision.desc())
+            .limit(1)
         )
         plan = await session.scalar(
-            select(ReconstructionPlan).where(
-                ReconstructionPlan.reconstruction_job_id == job_id, ReconstructionPlan.revision == 1
-            )
+            select(ReconstructionPlan)
+            .where(ReconstructionPlan.reconstruction_job_id == job_id)
+            .order_by(ReconstructionPlan.revision.desc())
+            .limit(1)
         )
         if (
             report is None
             or plan is None
+            or report.revision <= 1
             or job.analysis_report_id != report.id
             or job.reconstruction_plan_id != plan.id
             or report.source_manifest_sha256 != job.manifest_sha256
             or plan.source_manifest_sha256 != job.manifest_sha256
             or plan.analysis_report_id != report.id
+            or plan.analysis_report_revision != report.revision
+            or plan.analysis_report_sha256 != report.content_sha256
+            or plan.strategy != job.strategy
         ):
             raise ReconstructionAnalysisArtifactError(
-                "Analysis-only requires a matching persisted report and plan."
+                "Analysis-only requires a plan linked to the exact enriched report."
+            )
+        await get_analysis_report_revision(
+            session,
+            job_id=job_id,
+            report_id=report.id,
+            content_sha256=report.content_sha256,
+        )
+        try:
+            plan_sha256 = canonical_artifact_sha256(
+                plan.payload,
+                payload_schema_version=plan.payload_schema_version,
+                canonicalization_version=plan.canonicalization_version,
+            )
+        except ValueError as error:
+            raise ReconstructionAnalysisArtifactError(
+                "The persisted reconstruction plan cannot be canonically verified."
+            ) from error
+        if plan_sha256 != plan.content_sha256:
+            raise ReconstructionAnalysisArtifactError(
+                "The persisted reconstruction plan hash is invalid."
             )
         job.status = ReconstructionJobStatus.SUCCEEDED
         job.outcome = ReconstructionOutcome.ANALYSIS_ONLY

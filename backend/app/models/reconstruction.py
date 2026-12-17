@@ -271,8 +271,46 @@ class AnalysisReport(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("revision > 0", name="revision_positive"),
         CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint("length(content_sha256) = 64", name="content_sha256_length_valid"),
+        CheckConstraint("payload_schema_version > 0", name="payload_schema_version_positive"),
+        CheckConstraint("canonicalization_version > 0", name="canonicalization_version_positive"),
+        CheckConstraint(
+            "((revision = 1 AND parent_report_id IS NULL AND "
+            "parent_report_revision IS NULL AND parent_report_sha256 IS NULL) OR "
+            "(revision > 1 AND parent_report_id IS NOT NULL AND "
+            "parent_report_revision IS NOT NULL AND parent_report_revision = 1 AND "
+            "parent_report_sha256 IS NOT NULL))",
+            name="parent_lineage_consistent",
+        ),
+        CheckConstraint(
+            "parent_report_sha256 IS NULL OR length(parent_report_sha256) = 64",
+            name="parent_report_sha256_length_valid",
+        ),
         UniqueConstraint("reconstruction_job_id", "revision", name="report_job_revision_unique"),
         UniqueConstraint("reconstruction_job_id", "id", name="report_job_id_unique"),
+        UniqueConstraint(
+            "reconstruction_job_id",
+            "id",
+            "revision",
+            "content_sha256",
+            name="report_lineage_target_unique",
+        ),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "parent_report_id",
+                "parent_report_revision",
+                "parent_report_sha256",
+            ],
+            [
+                "analysis_reports.reconstruction_job_id",
+                "analysis_reports.id",
+                "analysis_reports.revision",
+                "analysis_reports.content_sha256",
+            ],
+            name="fk_analysis_reports_parent_lineage",
+            ondelete="RESTRICT",
+        ),
     )
 
     reconstruction_job_id: Mapped[UUID] = mapped_column(
@@ -281,6 +319,12 @@ class AnalysisReport(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    canonicalization_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    parent_report_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    parent_report_revision: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    parent_report_sha256: Mapped[str | None] = mapped_column(String(64), nullable=True)
 
 
 class ReconstructionPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -291,11 +335,27 @@ class ReconstructionPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint("revision > 0", name="revision_positive"),
         CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint(
+            "length(analysis_report_sha256) = 64", name="analysis_report_sha256_length_valid"
+        ),
+        CheckConstraint("length(content_sha256) = 64", name="content_sha256_length_valid"),
+        CheckConstraint("payload_schema_version > 0", name="payload_schema_version_positive"),
+        CheckConstraint("canonicalization_version > 0", name="canonicalization_version_positive"),
         UniqueConstraint("reconstruction_job_id", "revision", name="plan_job_revision_unique"),
         UniqueConstraint("reconstruction_job_id", "id", name="plan_job_id_unique"),
         ForeignKeyConstraint(
-            ["reconstruction_job_id", "analysis_report_id"],
-            ["analysis_reports.reconstruction_job_id", "analysis_reports.id"],
+            [
+                "reconstruction_job_id",
+                "analysis_report_id",
+                "analysis_report_revision",
+                "analysis_report_sha256",
+            ],
+            [
+                "analysis_reports.reconstruction_job_id",
+                "analysis_reports.id",
+                "analysis_reports.revision",
+                "analysis_reports.content_sha256",
+            ],
             name="fk_reconstruction_plans_job_analysis_report",
             ondelete="RESTRICT",
         ),
@@ -305,9 +365,17 @@ class ReconstructionPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"), nullable=False
     )
     analysis_report_id: Mapped[UUID] = mapped_column(nullable=False)
+    analysis_report_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
     source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    canonicalization_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    strategy: Mapped[ReconstructionStrategy] = mapped_column(
+        database_enum(ReconstructionStrategy, "reconstruction_plan_strategy"), nullable=False
+    )
 
 
 def _prevent_evidence_mutation(_mapper: Mapper[Any], _connection: Connection, _target: Any) -> None:

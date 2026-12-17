@@ -25,7 +25,9 @@ from backend.app.schemas.reconstruction import (
     ReconstructionProjectCreate,
     ReconstructionProjectResponse,
 )
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.reconstruction_workflow import (
+    ReconstructionAnalysisArtifactError,
     ReconstructionProjectNotAvailableError,
     ReconstructionProjectNotFoundError,
     ReconstructionSourceAssetNotFoundError,
@@ -33,6 +35,7 @@ from backend.app.services.reconstruction_workflow import (
     ReconstructionSourceSpec,
     admit_reconstruction_job,
     create_reconstruction_project,
+    get_analysis_report_revision,
 )
 
 router = APIRouter(tags=["Software Reconstruction"])
@@ -241,26 +244,66 @@ async def get_reconstruction_analysis_artifacts_endpoint(
     job_id: UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> ReconstructionAnalysisArtifactsResponse:
-    exists = await session.scalar(
-        _job_query(project_id, reconstruction_project_id, job_id).with_only_columns(
-            ReconstructionJob.id
-        )
-    )
-    if exists is None:
+    job = await session.scalar(_job_query(project_id, reconstruction_project_id, job_id))
+    if job is None:
         raise HTTPException(status_code=404, detail="Reconstruction job not found.")
-    report = await session.scalar(
+    latest_report = await session.scalar(
         select(AnalysisReport)
         .where(AnalysisReport.reconstruction_job_id == job_id)
         .order_by(AnalysisReport.revision.desc())
         .limit(1)
     )
+    report = None
+    if latest_report is not None:
+        try:
+            report = await get_analysis_report_revision(
+                session,
+                job_id=job_id,
+                report_id=latest_report.id,
+                content_sha256=latest_report.content_sha256,
+            )
+        except ReconstructionAnalysisArtifactError as error:
+            raise HTTPException(
+                status_code=500, detail="Analysis report integrity validation failed."
+            ) from error
     plan = await session.scalar(
         select(ReconstructionPlan)
         .where(ReconstructionPlan.reconstruction_job_id == job_id)
         .order_by(ReconstructionPlan.revision.desc())
         .limit(1)
     )
+    plan_report = None
+    if plan is not None:
+        try:
+            plan_report = await get_analysis_report_revision(
+                session,
+                job_id=job_id,
+                report_id=plan.analysis_report_id,
+                content_sha256=plan.analysis_report_sha256,
+            )
+            plan_hash = canonical_artifact_sha256(
+                plan.payload,
+                payload_schema_version=plan.payload_schema_version,
+                canonicalization_version=plan.canonicalization_version,
+            )
+        except (ReconstructionAnalysisArtifactError, ValueError) as error:
+            raise HTTPException(
+                status_code=500, detail="Reconstruction plan integrity validation failed."
+            ) from error
+        if (
+            plan.analysis_report_revision != plan_report.revision
+            or plan.source_manifest_sha256 != job.manifest_sha256
+            or plan_report.source_manifest_sha256 != job.manifest_sha256
+            or plan.strategy != job.strategy
+            or plan_hash != plan.content_sha256
+        ):
+            raise HTTPException(
+                status_code=500, detail="Reconstruction plan integrity validation failed."
+            )
     return ReconstructionAnalysisArtifactsResponse(
         report=AnalysisReportResponse.model_validate(report) if report is not None else None,
         plan=ReconstructionPlanResponse.model_validate(plan) if plan is not None else None,
+        plan_report=(
+            AnalysisReportResponse.model_validate(plan_report) if plan_report is not None else None
+        ),
     )

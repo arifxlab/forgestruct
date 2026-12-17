@@ -132,6 +132,12 @@ class AnalysisReportResponse(BaseModel):
     revision: int
     source_manifest_sha256: str
     payload: dict[str, object]
+    content_sha256: str
+    payload_schema_version: int
+    canonicalization_version: int
+    parent_report_id: UUID | None
+    parent_report_revision: int | None
+    parent_report_sha256: str | None
     created_at: datetime
 
 
@@ -141,12 +147,19 @@ class ReconstructionPlanResponse(BaseModel):
     id: UUID
     reconstruction_job_id: UUID
     analysis_report_id: UUID
+    analysis_report_revision: int
+    analysis_report_sha256: str
     revision: int
     source_manifest_sha256: str
     payload: dict[str, object]
+    content_sha256: str
+    payload_schema_version: int
+    canonicalization_version: int
+    strategy: ReconstructionStrategy
     created_at: datetime
 
 
 class ReconstructionAnalysisArtifactsResponse(BaseModel):
     report: AnalysisReportResponse | None
     plan: ReconstructionPlanResponse | None
+    plan_report: AnalysisReportResponse | None
