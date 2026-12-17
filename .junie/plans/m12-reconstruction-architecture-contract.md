@@ -83,35 +83,74 @@ The contract provides independently implementable follow-on milestones and is ch
 - Cross-check terminology and claims against `docs/ARCHITECTURE.md`, `docs/AI_POLICY.md`, `docs/SECURITY.md`, and the relevant existing models/services.
 - Verify diagram/section consistency and confirm the planned diff is documentation-only; no runtime behavior or infrastructure is changed.
 
-## M12.2 remediation requirements (current task)
+## M12.2 completed historical context
 
-The completed M12.1 work above remains historical context. The current task supersedes its earlier M12.2 exclusion and requires porting the existing M12.2 implementation onto the completed M11 commit in a new isolated worktree. Preserve both existing worktrees and the original checkout; modify only intended M12.1/M12.2 deliverables and necessary fixes. Do not start M12.3 or later.
+M12.2 was accepted in commit `21a8530e1d732a088440c36b392e631230acc2ba` on the M11-based branch. Its records, manifest, workflow, migration, and authorization contracts remain the foundation for this M12.3 work. Do not alter the accepted M12.2 worktree or original checkout.
 
-- Reconcile the M12.2 Alembic revision onto M11 head `a9f11c72e6d4`; retain one head and verify clean upgrade/downgrade.
-- Fix ordered stage transitions, analysis-only prohibitions, active-checkpoint terminal closure, database reference/mode-outcome integrity, and retry error history.
-- Correct the invalid deleted-asset test fixture, investigate the five unexplained test differences with clean disposable databases, and run scoped regression/quality checks.
-- Keep generated-project/package persistence, sandbox, AI, generation, repair, packaging, and frontend reconstruction UI out of scope.
+# M12.3 Requirements
 
-### ✓ Step 4: Port M12 deliverables and reconcile M11 migration lineage
-Create the new M11-based worktree, transfer only the intended M12.1/M12.2 files, verify the M11 ancestry, preserve M12.1 content while checking its final newline, and revise the reconstruction migration to descend from the M11 head without creating a second head.
+### Overview & Goals
+Implement deterministic classification, multi-source inventory, static asset/reference and dependency-manifest analysis, and a versioned source analysis report for an existing M12.2 `ReconstructionJob`. Preserve the approved parent-workflow architecture, authorization boundaries, and immutable original-source guarantees.
 
-- Keep the original checkout and existing M12.2 source worktree untouched.
-- Copy the completed M12.1 plan into this isolated worktree and track M12.2 status here only.
-- Port the 13 intended M12.1/M12.2 deliverables; do not transfer unrelated changes.
-- Reconcile migration dependencies and verify lineage before exercising schema changes.
+### Scope
+- **In scope:** classify supported standalone HTML, static web asset collections, and frontend source projects; inventory all registered assets and archive entries pinned in the immutable source manifest; deterministically inspect local asset references and dependency manifests without installation; persist report evidence against the manifest hash; expose it through existing authorized reconstruction analysis reads.
+- **Out of scope:** behavior/UI interpretation and reconstruction planning (M12.4); AI/provider integration; dependency installation, uploaded-code execution, browser rendering, or sandboxing; generation, repair, output packages, frontend reconstruction UI, and unrelated changes to transformation or file-inventory behavior.
+- M12.3 produces source evidence, not a reconstruction plan or a terminal reconstruction outcome. It must not mark an analysis-only job `succeeded`/`analysis_only`; that requires the later behavior-analysis and planning stages from M12.4.
+- Never extract input archives to a shared or executable location, mutate or overwrite registered source assets, or infer application behavior solely from filenames.
 
-### ✓ Step 5: Correct workflow state machine and persistence integrity
-Enforce ordered, mode-aware checkpoint transitions; close active checkpoints on terminal job transitions; enforce report/plan ownership and valid mode/outcome pairs in the database; preserve per-attempt failure evidence.
+### Acceptance Criteria
+- A coordinator processes the complete one-or-more-asset manifest, preserves each registered identity/hash/role/path, and yields stable classifications, inventories, deterministic limitations, and a report tied to the exact manifest hash.
+- Unsupported, ambiguous, malformed, conflicting, or over-limit inputs are explicitly represented as findings or typed stage failures; they are never silently reported as fully understood.
+- Existing per-asset inventory safety and storage-copy behavior are reused; the reconstruction source set receives aggregate limits and collision checks.
+- Reports are immutable/versioned, available through existing project-authorized read paths, and contain no generated project, validation, repair, package, AI interpretation, or executable output.
 
-- Add focused regression tests for each identified transition and integrity defect.
-- Preserve transaction boundaries, locking/concurrency behavior, and safe migration downgrade.
+### Technical Design
+- `backend/app/services/project_inventory.py` provides deterministic per-file/ZIP inventory and `project_inventory_admission.py::inventory_file_asset` safely copies a registered asset through the storage abstraction before scanning. Keep these semantics unchanged.
+- Accepted M12.2 `ReconstructionJobSource` rows pin asset identities, hashes, sizes, roles, paths, and a canonical manifest hash. The existing report/plan API and workflow provide project authorization and immutable evidence contracts; add a narrow report-only persistence operation because M12.3 must leave `ReconstructionPlan` absent.
+- **Selected boundary — reconstruction coordinator:** it validates and consumes the pinned source set, invokes existing per-asset inventory, aggregates deterministic findings, performs reconstruction-specific classification/reference/manifest inspection, and persists the report. It must not become another file parser, storage adapter, archive-safety implementation, queue, or worker.
+- Retain the existing classification and asset/dependency checkpoint stages as the M12.3 workflow boundary. Do not claim automatic job execution; resolve invocation against existing durable processing before enabling dispatch, otherwise keep an explicit service boundary.
+- Persist one immutable M12.3 `AnalysisReport` revision tied to `ReconstructionJob.manifest_sha256`; leave `ReconstructionPlan` absent. Classification is rule-based evidence, not a probabilistic score or behavior/UI analysis.
 
-### ✓ Step 6: Compare and run focused regression tests
-Use separate clean disposable databases for M11-base comparison and M12.2 verification; investigate all five previously unclassified failures and correct the deleted-file fixture.
+### Data Flow and Security
+- Revalidate each selected asset’s availability, parent-project ownership, and pinned size/hash. Preserve manifest `source_path` and `role` when mapping archive entries into a shared logical namespace.
+- Apply deterministic path normalization and cross-source collision detection; enforce aggregate source-count, file-count, byte, depth, parser-input, and time bounds in addition to existing per-asset/archive bounds.
+- Classify via documented content/structure signals. Parse bounded HTML/CSS references and recognized JSON dependency manifests as data only; report unresolved local references and declared dependencies without resolving/installing packages or executing scripts.
+- Reject unsafe/ambiguous paths, special files, malformed manifests, unsupported archive structures, and aggregate-limit violations as attributable findings or typed failures. Never extract or render uploaded content; make no network requests.
+- The versioned canonical report records analyzer/schema version, manifest hash, ordered source and entry inventory, classification signals/limitations, references/dependency declarations, and typed findings. Keep detailed evidence out of checkpoint JSON; checkpoints contain only compact summaries/references.
+- M12.2 has no reconstruction dispatcher. Do not add a queue/worker; keep the job nonterminal for M12.4 and preserve the unset plan pointer.
 
-- Run reconstruction workflow/migration tests and relevant processing/transformation regressions.
-- Install frontend dependencies with `npm ci` only in the isolated worktree if needed for Vite verification.
-- Distinguish reproducible baseline failures from M12.2 regressions with test names and evidence.
+### Validation Strategy
+- Add unit tests for deterministic classification, source-set aggregation, normalized path/reference collisions, manifest parsing, report payload versioning, and stable canonical serialization.
+- Add integration tests for multiple registered assets, archive-plus-supporting-file inputs, project ownership/authorization, manifest hash mismatch, report persistence/readback, retries/recovery, and unchanged original hashes.
+- Exercise malformed/hostile archives, oversized/deep projects, unsupported/ambiguous formats, invalid manifests, duplicate paths, and aggregate limits. Assert no extraction, install, execution, rendering, or outbound network behavior.
+- Run existing project-inventory unit/integration suites and M12.2 reconstruction workflow/migration tests, relevant Ruff/mypy, migration-head/upgrade checks, and `git diff --check`; no unrelated full-backend audit is required.
 
-### ✓ Step 7: Complete final verification and report
-Run requested migration, Alembic, Ruff, mypy, diff, backend, and frontend checks as applicable; report the exact worktree/branch, changed files, results, and remaining gaps. Do not commit or push.
+### Success Conditions
+- Supported fixtures produce stable source-manifest-bound reports; unsupported and ambiguous fixtures produce explicit findings; unsafe or over-limit fixtures fail safely.
+- M12.2 lifecycle, immutable evidence, authorization, migration head, and existing single-file inventory behavior remain intact. Analysis-only is not terminally completed by M12.3 and no reconstruction output artifact is created.
+
+## M12.3 Delivery Steps
+
+### ✓ Step 8: Build multi-source deterministic inventory coordination
+The reconstruction coordinator inventories the complete pinned source set through existing safe per-asset inventory without changing the registered originals.
+
+- Add a reconstruction-specific coordinator under `backend/app/services/` that consumes `ReconstructionJob` and its immutable source entries; keep orchestration separate from scanning and storage access.
+- Reuse `inventory_file_asset`/`build_project_inventory` for registered assets and ZIPs; verify pinned hashes, project ownership, roles, and normalized source paths.
+- Aggregate entries deterministically and enforce cross-source path collision detection plus source-set-wide file, byte, depth, and time bounds.
+- Add fixture tests for one/multiple assets, archive plus supporting assets, corrupt/mutated inputs, collisions, limits, and source-hash preservation.
+
+### ✓ Step 9: Add deterministic classification and source evidence reporting
+M12.3 classifies supported source families and persists a versioned report of deterministic inventory, references, dependencies, and limitations.
+
+- Implement documented rule-based classification for standalone HTML, static web collections, frontend source projects, ambiguous inputs, and unsupported inputs.
+- Inspect bounded HTML/CSS local references and recognized dependency manifests as data; report unresolved/external declarations without installing dependencies or executing content.
+- Define the versioned report payload and add a narrow immutable report-only persistence path using M12.2 `AnalysisReport` and `source_manifest_sha256`; do not create a reconstruction plan or new output entity.
+- Test canonical determinism, manifest provenance, report revisions/readback, typed findings, malformed manifests, and zero-install/zero-execution behavior.
+
+### ✓ Step 10: Integrate authorized workflow stages and verify M12.2 compatibility
+The deterministic report is connected to the M12.2 job/checkpoint and authorized read contracts without adding another queue or worker.
+
+- Integrate classification and asset/dependency analysis with M12.2 stage ordering, retries, and recovery; define the invocation boundary against existing processing infrastructure before enabling automatic dispatch.
+- Preserve project-scoped authorization for source reads and report retrieval; test cross-project references and unauthorized reads/writes.
+- Verify the job remains nonterminal with no plan until M12.4, and that no generated project, validation run, repair attempt, or package can be produced.
+- Run focused reconstruction and inventory tests, migration compatibility/head checks, Ruff, mypy, and `git diff --check`; confirm existing transformation and single-file inventory contracts are unchanged.

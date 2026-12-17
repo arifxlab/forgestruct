@@ -1,15 +1,20 @@
+import hashlib
 import importlib.util
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from io import BytesIO
 from pathlib import Path
 from types import ModuleType
 from uuid import uuid4
+from zipfile import ZipFile
 
+import backend.app.services.project_inventory_admission as project_inventory_admission
 import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from backend.app.core.auth import get_auth_db_session, get_current_user
+from backend.app.core.config import get_settings
 from backend.app.db.base import Base
 from backend.app.db.session import get_db_session
 from backend.app.main import app
@@ -34,7 +39,19 @@ from backend.app.models.reconstruction import (
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.reconstruction_inventory import (
+    ReconstructionInventoryInputError,
+    ReconstructionInventoryIntegrityError,
+    ReconstructionInventoryLimitError,
+    ReconstructionInventoryPathConflictError,
+    coordinate_reconstruction_inventory,
+)
+from backend.app.services.reconstruction_source_analysis import (
+    analyze_reconstruction_sources,
+    canonical_report_sha256,
+)
 from backend.app.services.reconstruction_workflow import (
+    ReconstructionAnalysisArtifactError,
     ReconstructionJobTransitionError,
     ReconstructionSourceAssetNotFoundError,
     ReconstructionSourceSpec,
@@ -48,6 +65,7 @@ from backend.app.services.reconstruction_workflow import (
     fail_reconstruction_job,
     fail_reconstruction_stage,
     persist_analysis_report_and_plan,
+    persist_analysis_report_only,
     recover_reconstruction_job,
     start_reconstruction_job,
 )
@@ -585,12 +603,20 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
     project_id = reconstruction_project.project_id
     reconstruction_project_id = reconstruction_project.id
     job_id = job.id
+    await reconstruction_session.commit()
+    await start_reconstruction_job(reconstruction_session, job_id)
+    report = await persist_analysis_report_only(
+        reconstruction_session,
+        job_id=job_id,
+        report_payload={"schema_version": 1, "manifest_sha256": job.manifest_sha256},
+    )
     outsider = User(email=f"outsider-{uuid4()}@example.com", password_hash="test-hash")
     reconstruction_session.add(outsider)
     await reconstruction_session.commit()
     job_url = (
         f"/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}"
     )
+    analysis_url = f"{job_url}/analysis"
 
     previous_overrides = app.dependency_overrides.copy()
     active_user = owner
@@ -614,6 +640,10 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
         ) as client:
             owner_read = await client.get(job_url)
             assert owner_read.status_code == 200
+            owner_analysis = await client.get(analysis_url)
+            assert owner_analysis.status_code == 200
+            assert owner_analysis.json()["report"]["id"] == str(report.id)
+            assert owner_analysis.json()["plan"] is None
 
             project = await reconstruction_session.get(Project, project_id)
             assert project is not None
@@ -634,10 +664,15 @@ async def test_reconstruction_api_enforces_project_reader_and_writer_roles(
             assert viewer_write.status_code == 403
             viewer_read = await client.get(job_url)
             assert viewer_read.status_code == 200
+            viewer_analysis = await client.get(analysis_url)
+            assert viewer_analysis.status_code == 200
+            assert viewer_analysis.json()["report"]["id"] == str(report.id)
 
             active_user = outsider
             outsider_read = await client.get(job_url)
             assert outsider_read.status_code == 404
+            outsider_analysis = await client.get(analysis_url)
+            assert outsider_analysis.status_code == 404
     finally:
         app.dependency_overrides.clear()
         app.dependency_overrides.update(previous_overrides)
@@ -655,3 +690,475 @@ async def test_migration_downgrade_removes_reconstruction_schema(
 
     async with reconstruction_session.bind.begin() as connection:
         await connection.run_sync(downgrade)
+
+
+@pytest.mark.asyncio
+async def test_report_only_persistence_keeps_job_nonterminal_without_a_plan(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session, mode=ReconstructionMode.ANALYSIS_ONLY)
+    await start_reconstruction_job(reconstruction_session, job.id)
+
+    report = await persist_analysis_report_only(
+        reconstruction_session,
+        job_id=job.id,
+        report_payload={"schema_version": 1, "manifest_sha256": job.manifest_sha256},
+    )
+
+    await reconstruction_session.refresh(job)
+    assert report.revision == 1
+    assert report.source_manifest_sha256 == job.manifest_sha256
+    assert job.analysis_report_id == report.id
+    assert job.reconstruction_plan_id is None
+    assert job.status == ReconstructionJobStatus.RUNNING
+    assert job.outcome is None
+
+    await reconstruction_session.commit()
+    with pytest.raises(ReconstructionAnalysisArtifactError, match="already persisted"):
+        await persist_analysis_report_only(
+            reconstruction_session,
+            job_id=job.id,
+            report_payload={"schema_version": 1},
+        )
+
+
+@pytest.mark.asyncio
+async def test_source_analysis_persists_deterministic_manifest_bound_report(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip(
+        [
+            ("index.html", b'<html><img src="images/logo.svg"></html>'),
+            ("images/logo.svg", b"<svg></svg>"),
+        ]
+    )
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("site.zip", "web/site.zip", "primary", archive)],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    await start_reconstruction_job(reconstruction_session, job.id)
+
+    report = await analyze_reconstruction_sources(reconstruction_session, job.id)
+    await reconstruction_session.refresh(job)
+
+    assert report.source_manifest_sha256 == job.manifest_sha256
+    assert report.payload["schema_version"] == 1
+    assert report.payload["manifest_sha256"] == job.manifest_sha256
+    assert report.payload["classification"]["category"] == "static_web_project"
+    assert report.payload["references"][0]["status"] == "resolved"
+    assert canonical_report_sha256(report.payload) == report.payload["report_sha256"]
+    assert job.analysis_report_id == report.id
+    assert job.reconstruction_plan_id is None
+    assert job.status == ReconstructionJobStatus.RUNNING
+    assert job.outcome is None
+    checkpoints = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == job.id
+            )
+        )
+    ).all()
+    assert {checkpoint.stage for checkpoint in checkpoints} == {
+        ReconstructionStage.CLASSIFICATION,
+        ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+    }
+    assert all(
+        checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED for checkpoint in checkpoints
+    )
+
+
+@pytest.mark.asyncio
+async def test_source_analysis_retries_failed_classification_attempt(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    original = b"<html><img src='logo.svg'></html>"
+    job, assets, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("index.html", "index.html", "primary", original)],
+    )
+    job_id = job.id
+    manifest_sha256 = job.manifest_sha256
+    patch_inventory_storage(monkeypatch, storage_contents)
+    asset = assets[0]
+    storage_key = asset.storage_key
+    storage_contents[storage_key] = b"<html>mutated source bytes</html>"
+    await start_reconstruction_job(reconstruction_session, job_id)
+
+    with pytest.raises(ReconstructionInventoryIntegrityError):
+        await analyze_reconstruction_sources(reconstruction_session, job_id)
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.CLASSIFICATION,
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.FAILED
+    assert checkpoint.attempt_count == 1
+    failed_attempts = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageAttempt)
+            .where(ReconstructionStageAttempt.reconstruction_job_id == job_id)
+            .order_by(ReconstructionStageAttempt.attempt_number)
+        )
+    ).all()
+    assert [
+        (attempt.attempt_number, attempt.error_code, attempt.error) for attempt in failed_attempts
+    ] == [
+        (
+            1,
+            "SOURCE_INVENTORY_FAILED",
+            "Deterministic source inventory did not pass its integrity checks.",
+        )
+    ]
+
+    await reconstruction_session.commit()
+    storage_contents[storage_key] = original
+    report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    await reconstruction_session.refresh(checkpoint)
+
+    assert report.source_manifest_sha256 == manifest_sha256
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 2
+    assert checkpoint.last_error_code is None
+    assert checkpoint.last_error is None
+    persisted_attempts = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageAttempt)
+            .where(ReconstructionStageAttempt.reconstruction_job_id == job_id)
+            .order_by(ReconstructionStageAttempt.attempt_number)
+        )
+    ).all()
+    assert [
+        (attempt.attempt_number, attempt.error_code, attempt.error)
+        for attempt in persisted_attempts
+    ] == [
+        (
+            1,
+            "SOURCE_INVENTORY_FAILED",
+            "Deterministic source inventory did not pass its integrity checks.",
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_source_analysis_resumes_only_after_explicit_checkpoint_recovery(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("index.html", "index.html", "primary", b"<html></html>")],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    await start_reconstruction_job(reconstruction_session, job.id)
+    await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job.id,
+        stage=ReconstructionStage.CLASSIFICATION,
+    )
+
+    with pytest.raises(ReconstructionStageTransitionError, match="explicit job recovery"):
+        await analyze_reconstruction_sources(reconstruction_session, job.id)
+
+    recovered = await recover_reconstruction_job(reconstruction_session, job.id)
+    assert recovered.attempt_count == 2
+    assert recovered.recovery_count == 1
+    report = await analyze_reconstruction_sources(reconstruction_session, job.id)
+
+    assert report.source_manifest_sha256 == job.manifest_sha256
+    assert job.status == ReconstructionJobStatus.RUNNING
+    assert job.reconstruction_plan_id is None
+
+
+async def make_inventory_job(
+    session: AsyncSession,
+    sources: list[tuple[str, str, str, bytes]],
+) -> tuple[ReconstructionJob, list[FileAsset], dict[str, bytes]]:
+    workspace = Workspace(name=f"Inventory {uuid4()}")
+    user = User(email=f"inventory-{uuid4()}@example.com", password_hash="test-hash")
+    session.add_all([workspace, user])
+    await session.flush()
+    project = Project(workspace_id=workspace.id, name=f"Inventory project {uuid4()}")
+    session.add_all(
+        [
+            project,
+            WorkspaceMembership(
+                workspace_id=workspace.id, user_id=user.id, role=WorkspaceRole.OWNER
+            ),
+        ]
+    )
+    await session.flush()
+
+    assets: list[FileAsset] = []
+    storage_contents: dict[str, bytes] = {}
+    source_specs: list[ReconstructionSourceSpec] = []
+    media_types = {
+        ".css": "text/css",
+        ".html": "text/html",
+        ".png": "image/png",
+        ".svg": "image/svg+xml",
+        ".zip": "application/zip",
+    }
+    for filename, source_path, role, content in sources:
+        extension = Path(filename).suffix.lstrip(".")
+        storage_key = f"reconstruction-inventory/{uuid4()}/{filename}"
+        asset = FileAsset(
+            project_id=project.id,
+            original_filename=filename,
+            original_extension=extension,
+            declared_media_type=media_types.get(f".{extension}", "application/octet-stream"),
+            size_bytes=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+            storage_backend="test-memory",
+            storage_key=storage_key,
+            status=FileAssetStatus.AVAILABLE,
+        )
+        assets.append(asset)
+        storage_contents[storage_key] = content
+        session.add(asset)
+        await session.flush()
+        source_specs.append(ReconstructionSourceSpec(asset.id, source_path, role))
+
+    await session.commit()
+    reconstruction_project = await create_reconstruction_project(
+        session,
+        project_id=project.id,
+        created_by_user_id=user.id,
+        display_name="Inventory session",
+    )
+    job = await admit_reconstruction_job(
+        session,
+        project_id=project.id,
+        reconstruction_project_id=reconstruction_project.id,
+        strategy=ReconstructionStrategy.FAITHFUL,
+        reconstruction_mode=ReconstructionMode.RECONSTRUCTION,
+        sources=source_specs,
+    )
+    return job, assets, storage_contents
+
+
+class MemoryStorageBackend:
+    def __init__(self, content_by_key: dict[str, bytes]) -> None:
+        self.content_by_key = content_by_key
+        self.copied_keys: list[str] = []
+
+    async def copy_to(self, storage_key: str, destination: Path) -> None:
+        self.copied_keys.append(storage_key)
+        destination.write_bytes(self.content_by_key[storage_key])
+
+
+def patch_inventory_storage(monkeypatch, content_by_key: dict[str, bytes]) -> MemoryStorageBackend:
+    storage = MemoryStorageBackend(content_by_key)
+    monkeypatch.setattr(
+        project_inventory_admission,
+        "create_storage_backend_for",
+        lambda _backend, _settings: storage,
+    )
+    return storage
+
+
+def make_zip(entries: list[tuple[str, bytes]]) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w") as archive:
+        for path, content in entries:
+            archive.writestr(path, content)
+    return output.getvalue()
+
+
+@pytest.mark.asyncio
+async def test_reconstruction_inventory_aggregates_archive_and_supporting_assets(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    png = b"\x89PNG\r\n\x1a\nstatic-image"
+    archive = make_zip(
+        [
+            ("index.html", b"<!doctype html><link rel='stylesheet' href='styles/site.css'>"),
+            ("images/logo.png", png),
+        ]
+    )
+    job, assets, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [
+            ("site.zip", "web/site.zip", "primary", archive),
+            ("favicon.png", "web/images/favicon.png", "favicon", png),
+            ("theme.css", "web/themes/theme.css", "theme", b"body { color: navy; }"),
+        ],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    hashes_before = {asset.id: asset.sha256 for asset in assets}
+
+    result = await coordinate_reconstruction_inventory(reconstruction_session, job.id)
+
+    assert result.manifest_sha256 == job.manifest_sha256
+    assert result.file_count == 4
+    assert [entry.logical_path for entry in result.entries] == [
+        "web/images/favicon.png",
+        "web/images/logo.png",
+        "web/index.html",
+        "web/themes/theme.css",
+    ]
+    assert result.total_input_bytes == sum(len(content) for content in storage_contents.values())
+    assert result.total_expanded_bytes == sum(entry.size_bytes for entry in result.entries)
+    assert {source.source_path for source in result.sources} == {
+        "web/site.zip",
+        "web/images/favicon.png",
+        "web/themes/theme.css",
+    }
+    assert {entry.role for entry in result.entries} == {"primary", "favicon", "theme"}
+    persisted_assets = (
+        await reconstruction_session.scalars(
+            select(FileAsset).where(FileAsset.id.in_(hashes_before))
+        )
+    ).all()
+    assert {asset.id: asset.sha256 for asset in persisted_assets} == hashes_before
+
+
+@pytest.mark.asyncio
+async def test_reconstruction_inventory_rejects_cross_source_path_collisions(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip([("assets/logo.svg", b"<svg></svg>")])
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [
+            ("site.zip", "site.zip", "primary", archive),
+            ("logo.svg", "assets/logo.svg", "logo", b"<svg></svg>"),
+        ],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+
+    with pytest.raises(ReconstructionInventoryPathConflictError):
+        await coordinate_reconstruction_inventory(reconstruction_session, job.id)
+
+
+@pytest.mark.asyncio
+async def test_reconstruction_inventory_checks_source_manifest_and_storage_hashes(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, assets, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("index.html", "index.html", "primary", b"<html>original</html>")],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    asset = assets[0]
+    job_id = job.id
+    asset_id = asset.id
+    storage_key = asset.storage_key
+    original_hash = asset.sha256
+    asset.sha256 = "f" * 64
+    await reconstruction_session.commit()
+
+    with pytest.raises(ReconstructionInventoryIntegrityError):
+        await coordinate_reconstruction_inventory(reconstruction_session, job_id)
+
+    await reconstruction_session.execute(
+        update(FileAsset).where(FileAsset.id == asset_id).values(sha256=original_hash)
+    )
+    await reconstruction_session.commit()
+    storage_contents[storage_key] = b"<html>tampered!!</html>"
+    with pytest.raises(ReconstructionInventoryIntegrityError):
+        await coordinate_reconstruction_inventory(reconstruction_session, job_id)
+
+
+@pytest.mark.asyncio
+async def test_reconstruction_inventory_enforces_aggregate_limits(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip([("index.html", b"<html></html>"), ("app.js", b"console.log(1)")])
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [
+            ("site.zip", "site.zip", "primary", archive),
+            ("theme.css", "theme.css", "theme", b"body { color: navy; }"),
+        ],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    bounded_settings = get_settings().model_copy(update={"reconstruction_inventory_max_files": 2})
+
+    with pytest.raises(ReconstructionInventoryLimitError) as error:
+        await coordinate_reconstruction_inventory(reconstruction_session, job.id, bounded_settings)
+
+    assert error.value.limit == "files"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("setting", "value", "expected_limit"),
+    [
+        ("reconstruction_inventory_max_sources", 1, "sources"),
+        ("reconstruction_inventory_max_total_input_bytes", 1, "input_bytes"),
+        ("reconstruction_inventory_max_total_expanded_bytes", 1, "expanded_bytes"),
+        ("reconstruction_inventory_max_path_depth", 1, "nesting"),
+        ("reconstruction_inventory_timeout_seconds", 1e-12, "time"),
+    ],
+)
+async def test_reconstruction_inventory_enforces_source_set_bounds(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+    setting: str,
+    value: int | float,
+    expected_limit: str,
+) -> None:
+    archive = make_zip([("nested/index.html", b"<html></html>")])
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [
+            ("site.zip", "site.zip", "primary", archive),
+            ("theme.css", "theme.css", "theme", b"body { color: navy; }"),
+        ],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+    bounded_settings = get_settings().model_copy(update={setting: value})
+
+    with pytest.raises(ReconstructionInventoryLimitError) as error:
+        await coordinate_reconstruction_inventory(reconstruction_session, job.id, bounded_settings)
+
+    assert error.value.limit == expected_limit
+
+
+@pytest.mark.asyncio
+async def test_per_asset_limit_is_checked_before_copying_from_storage(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive = make_zip([("index.html", b"<html></html>")])
+    job, assets, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [
+            ("site.zip", "site.zip", "primary", archive),
+            ("theme.css", "theme.css", "theme", b"body { color: navy; }"),
+        ],
+    )
+    storage = patch_inventory_storage(monkeypatch, storage_contents)
+    bounded_settings = get_settings().model_copy(
+        update={"project_inventory_max_single_file_bytes": 1}
+    )
+
+    with pytest.raises(ReconstructionInventoryLimitError) as error:
+        await coordinate_reconstruction_inventory(reconstruction_session, job.id, bounded_settings)
+
+    assert error.value.limit == "file"
+    assert storage.copied_keys == [assets[0].storage_key]
+
+
+@pytest.mark.asyncio
+async def test_reconstruction_inventory_reports_malformed_archives(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _, storage_contents = await make_inventory_job(
+        reconstruction_session,
+        [("site.zip", "site.zip", "primary", b"not a zip archive")],
+    )
+    patch_inventory_storage(monkeypatch, storage_contents)
+
+    with pytest.raises(ReconstructionInventoryInputError):
+        await coordinate_reconstruction_inventory(reconstruction_session, job.id)

@@ -169,6 +169,23 @@ class Settings(BaseSettings):
     project_inventory_max_single_file_bytes: int = Field(default=104857600, gt=0)
     project_inventory_max_nesting_depth: int = Field(default=64, gt=0, le=256)
 
+    # Reconstruction source-set inventory safety
+    reconstruction_inventory_max_sources: int = Field(default=100, gt=0, le=1000)
+    reconstruction_inventory_max_files: int = Field(default=20000, gt=0)
+    reconstruction_inventory_max_total_input_bytes: int = Field(default=1073741824, gt=0)
+    reconstruction_inventory_max_total_expanded_bytes: int = Field(default=1073741824, gt=0)
+    reconstruction_inventory_max_path_depth: int = Field(default=64, gt=0, le=256)
+    reconstruction_inventory_max_parser_file_bytes: int = Field(default=262144, gt=0)
+    reconstruction_inventory_max_parser_total_bytes: int = Field(default=1048576, gt=0)
+    reconstruction_inventory_max_references: int = Field(default=5000, gt=0)
+    reconstruction_inventory_max_dependency_declarations: int = Field(default=5000, gt=0)
+    reconstruction_inventory_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0.0,
+        le=3600.0,
+        allow_inf_nan=False,
+    )
+
     # Optional AI analysis
     ai_provider: Literal["none", "gemini", "mock"] = "none"
     gemini_api_key: SecretStr | None = None

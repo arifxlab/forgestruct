@@ -4,6 +4,7 @@ import hashlib
 import json
 import stat
 import struct
+import time
 import unicodedata
 import zlib
 from dataclasses import asdict, dataclass
@@ -89,6 +90,26 @@ _SOURCE_FILE_NAMES = {
     "pyproject.toml": "toml",
     "requirements.txt": "text",
 }
+_STATIC_ASSET_SUFFIXES = {
+    ".avif",
+    ".bmp",
+    ".eot",
+    ".gif",
+    ".ico",
+    ".jpeg",
+    ".jpg",
+    ".mp3",
+    ".mp4",
+    ".otf",
+    ".png",
+    ".svg",
+    ".ttf",
+    ".wav",
+    ".webm",
+    ".webp",
+    ".woff",
+    ".woff2",
+}
 _MAGIC_FILE_TYPES = (
     (b"%PDF-", "application/pdf"),
     (b"\x89PNG\r\n\x1a\n", "image/png"),
@@ -139,6 +160,13 @@ class ProjectInventoryEntry:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectInventoryTextFile:
+    path: str
+    content: bytes | None
+    limitation: str | None
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectInventoryResult:
     source_sha256: str
     source_format: str
@@ -146,6 +174,7 @@ class ProjectInventoryResult:
     file_count: int
     total_bytes: int
     entries: tuple[ProjectInventoryEntry, ...]
+    text_files: tuple[ProjectInventoryTextFile, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -159,13 +188,22 @@ class ProjectInventoryResult:
         }
 
 
-def supported_project_file(filename: str) -> bool:
+def supported_project_file(
+    filename: str,
+    *,
+    include_static_assets: bool = False,
+    include_htm: bool = False,
+) -> bool:
     """Return whether the filename is an explicitly supported project input."""
 
     basename = filename.replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip().casefold()
     suffix = Path(basename).suffix.casefold()
     return (
-        basename.endswith(".zip") or basename in _SOURCE_FILE_NAMES or suffix in _SOURCE_FILE_TYPES
+        basename.endswith(".zip")
+        or basename in _SOURCE_FILE_NAMES
+        or suffix in _SOURCE_FILE_TYPES
+        or (include_static_assets and suffix in _STATIC_ASSET_SUFFIXES)
+        or (include_htm and suffix == ".htm")
     )
 
 
@@ -175,7 +213,9 @@ def _read_source_metadata(
     max_bytes: int,
     expected_size_bytes: int,
     expected_sha256: str,
+    deadline_monotonic: float | None = None,
 ) -> tuple[int, str, bytes]:
+    _check_inventory_deadline(deadline_monotonic)
     try:
         source_stat = path.lstat()
     except OSError as exc:
@@ -191,6 +231,7 @@ def _read_source_metadata(
     try:
         with path.open("rb") as source:
             while chunk := source.read(_CHUNK_SIZE):
+                _check_inventory_deadline(deadline_monotonic)
                 actual_size += len(chunk)
                 if actual_size > max_bytes:
                     raise ProjectInventoryLimitError("compressed")
@@ -233,6 +274,17 @@ def _normalize_member_path(name: str, *, is_directory: bool, max_depth: int) -> 
             raise ProjectInventoryInvalidArchiveError("ZIP member path contains an unsafe segment.")
         parts.append(part)
     return "/".join(parts)
+
+
+def normalize_project_inventory_path(path: str, *, max_depth: int) -> str:
+    """Normalize and validate a relative file path with the inventory path rules."""
+
+    return _normalize_member_path(path, is_directory=False, max_depth=max_depth)
+
+
+def _check_inventory_deadline(deadline_monotonic: float | None) -> None:
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        raise ProjectInventoryLimitError("time")
 
 
 def _register_archive_path(
@@ -295,32 +347,45 @@ def _hash_single_file(
     filename: str,
     size_bytes: int,
     max_file_bytes: int,
-) -> ProjectInventoryEntry:
+    deadline_monotonic: float | None = None,
+    capture_text: bool = False,
+    max_text_bytes: int = 0,
+) -> tuple[ProjectInventoryEntry, bytes | None]:
+    _check_inventory_deadline(deadline_monotonic)
     if size_bytes > max_file_bytes:
         raise ProjectInventoryLimitError("file")
     digest = hashlib.sha256()
     actual_size = 0
     prefix = bytearray()
+    content = bytearray() if capture_text and size_bytes <= max_text_bytes else None
     try:
         with path.open("rb") as source:
             while chunk := source.read(_CHUNK_SIZE):
+                _check_inventory_deadline(deadline_monotonic)
                 actual_size += len(chunk)
                 if actual_size > max_file_bytes:
                     raise ProjectInventoryLimitError("file")
                 digest.update(chunk)
                 if len(prefix) < 8192:
                     prefix.extend(chunk[: 8192 - len(prefix)])
+                if content is not None and actual_size <= size_bytes:
+                    content.extend(chunk)
+                elif content is not None:
+                    content = None
     except ProjectInventoryError:
         raise
     except OSError as exc:
         raise ProjectInventoryIntegrityError("Stored source cannot be read.") from exc
     if actual_size != size_bytes:
         raise ProjectInventoryIntegrityError("Stored source size changed during inventory.")
-    return ProjectInventoryEntry(
-        path=filename,
-        size_bytes=actual_size,
-        sha256=digest.hexdigest(),
-        file_type=_detect_file_type(filename, bytes(prefix)),
+    return (
+        ProjectInventoryEntry(
+            path=filename,
+            size_bytes=actual_size,
+            sha256=digest.hexdigest(),
+            file_type=_detect_file_type(filename, bytes(prefix)),
+        ),
+        bytes(content) if content is not None else None,
     )
 
 
@@ -350,15 +415,20 @@ def _read_zip_member(
     *,
     max_member_bytes: int,
     remaining_archive_bytes: int,
-) -> tuple[ProjectInventoryEntry, int]:
+    deadline_monotonic: float | None = None,
+    capture_text: bool = False,
+) -> tuple[ProjectInventoryEntry, int, bytes | None]:
+    _check_inventory_deadline(deadline_monotonic)
     if info.file_size > max_member_bytes:
         raise ProjectInventoryLimitError("file")
     digest = hashlib.sha256()
     actual_size = 0
     prefix = bytearray()
+    content = bytearray() if capture_text else None
     try:
         with archive.open(info) as source:
             while chunk := source.read(_CHUNK_SIZE):
+                _check_inventory_deadline(deadline_monotonic)
                 actual_size += len(chunk)
                 if actual_size > max_member_bytes:
                     raise ProjectInventoryLimitError("file")
@@ -367,6 +437,10 @@ def _read_zip_member(
                 digest.update(chunk)
                 if len(prefix) < 8192:
                     prefix.extend(chunk[: 8192 - len(prefix)])
+                if content is not None and actual_size <= info.file_size:
+                    content.extend(chunk)
+                elif content is not None:
+                    content = None
     except ProjectInventoryError:
         raise
     except (
@@ -392,6 +466,7 @@ def _read_zip_member(
             file_type=_detect_file_type(info.filename, bytes(prefix)),
         ),
         actual_size,
+        bytes(content) if content is not None else None,
     )
 
 
@@ -399,7 +474,12 @@ def _inventory_zip(
     path: Path,
     *,
     settings: Settings,
-) -> tuple[tuple[ProjectInventoryEntry, ...], int]:
+    deadline_monotonic: float | None = None,
+    capture_text_suffixes: frozenset[str] = frozenset(),
+    max_text_file_bytes: int = 0,
+    max_total_text_bytes: int = 0,
+) -> tuple[tuple[ProjectInventoryEntry, ...], int, tuple[ProjectInventoryTextFile, ...]]:
+    _check_inventory_deadline(deadline_monotonic)
     try:
         preflight = preflight_zip_archive(
             path,
@@ -407,6 +487,7 @@ def _inventory_zip(
             max_entries=settings.project_inventory_max_archive_entries,
             max_expanded_bytes=settings.project_inventory_max_archive_uncompressed_bytes,
             max_member_bytes=settings.project_inventory_max_file_bytes,
+            deadline_monotonic=deadline_monotonic,
         )
     except ZipArchiveLimitExceeded as exc:
         limit = {
@@ -416,11 +497,13 @@ def _inventory_zip(
             "entries": "entries",
             "central_directory": "entries",
             "member_name": "path",
+            "time": "time",
         }.get(exc.limit, "archive")
         raise ProjectInventoryLimitError(limit) from exc
     except (ZipArchivePreflightError, ZipArchiveDuplicateEntryError) as exc:
         raise ProjectInventoryInvalidArchiveError("ZIP structure is malformed or unsafe.") from exc
 
+    _check_inventory_deadline(deadline_monotonic)
     try:
         with ZipFile(path) as archive:
             infos = archive.infolist()
@@ -435,6 +518,7 @@ def _inventory_zip(
             header_offsets: set[int] = set()
             files: list[ZipInfo] = []
             for info in infos:
+                _check_inventory_deadline(deadline_monotonic)
                 kind = _zip_member_type(info)
                 normalized_path = _normalize_member_path(
                     info.filename,
@@ -480,20 +564,46 @@ def _inventory_zip(
                 raise ProjectInventoryLimitError("files")
 
             entries: list[ProjectInventoryEntry] = []
+            text_files: list[ProjectInventoryTextFile] = []
             expanded_bytes = 0
+            captured_text_bytes = 0
             for info in files:
-                entry, actual_size = _read_zip_member(
+                _check_inventory_deadline(deadline_monotonic)
+                normalized_path = unicodedata.normalize("NFC", info.filename)
+                is_text_candidate = Path(normalized_path).suffix.casefold() in capture_text_suffixes
+                limitation = None
+                capture_text = False
+                if is_text_candidate:
+                    if info.file_size > max_text_file_bytes:
+                        limitation = "parser_file_bytes"
+                    elif info.file_size + captured_text_bytes > max_total_text_bytes:
+                        limitation = "parser_total_bytes"
+                    else:
+                        capture_text = True
+                entry, actual_size, content = _read_zip_member(
                     archive,
                     info,
                     max_member_bytes=settings.project_inventory_max_file_bytes,
                     remaining_archive_bytes=(
                         settings.project_inventory_max_archive_uncompressed_bytes - expanded_bytes
                     ),
+                    deadline_monotonic=deadline_monotonic,
+                    capture_text=capture_text,
                 )
                 expanded_bytes += actual_size
+                if capture_text:
+                    captured_text_bytes += actual_size
+                if is_text_candidate:
+                    text_files.append(
+                        ProjectInventoryTextFile(
+                            path=normalized_path,
+                            content=content,
+                            limitation=limitation,
+                        )
+                    )
                 entries.append(
                     ProjectInventoryEntry(
-                        path=unicodedata.normalize("NFC", info.filename),
+                        path=normalized_path,
                         size_bytes=entry.size_bytes,
                         sha256=entry.sha256,
                         file_type=entry.file_type,
@@ -515,7 +625,11 @@ def _inventory_zip(
     ) as exc:
         raise ProjectInventoryInvalidArchiveError("ZIP structure is malformed or corrupt.") from exc
 
-    return tuple(sorted(entries, key=lambda entry: entry.path)), expanded_bytes
+    return (
+        tuple(sorted(entries, key=lambda entry: entry.path)),
+        expanded_bytes,
+        tuple(sorted(text_files, key=lambda text_file: text_file.path)),
+    )
 
 
 def build_project_inventory(
@@ -525,11 +639,23 @@ def build_project_inventory(
     expected_size_bytes: int,
     expected_sha256: str,
     settings: Settings,
+    deadline_monotonic: float | None = None,
+    allow_static_assets: bool = False,
+    allow_htm: bool = False,
+    capture_text_suffixes: frozenset[str] = frozenset(),
+    max_text_file_bytes: int = 0,
+    max_total_text_bytes: int = 0,
 ) -> ProjectInventoryResult:
     """Inspect an upload and return a deterministic inventory without extracting it."""
 
+    _check_inventory_deadline(deadline_monotonic)
+
     basename = original_filename.replace("\\", "/").rsplit("/", maxsplit=1)[-1].strip()
-    if not supported_project_file(basename):
+    if not supported_project_file(
+        basename,
+        include_static_assets=allow_static_assets,
+        include_htm=allow_htm,
+    ):
         raise ProjectInventoryUnsupportedFileError("The uploaded file type is unsupported.")
 
     filename_is_zip = basename.casefold().endswith(".zip")
@@ -542,6 +668,7 @@ def build_project_inventory(
         max_bytes=max_input_bytes,
         expected_size_bytes=expected_size_bytes,
         expected_sha256=expected_sha256,
+        deadline_monotonic=deadline_monotonic,
     )
     is_archive = filename_is_zip or prefix.startswith(_ZIP_SIGNATURES)
 
@@ -549,7 +676,14 @@ def build_project_inventory(
         if input_size > settings.project_inventory_max_archive_compressed_bytes:
             raise ProjectInventoryLimitError("compressed")
         source_format = "zip"
-        entries, total_bytes = _inventory_zip(path, settings=settings)
+        entries, total_bytes, text_files = _inventory_zip(
+            path,
+            settings=settings,
+            deadline_monotonic=deadline_monotonic,
+            capture_text_suffixes=capture_text_suffixes,
+            max_text_file_bytes=max_text_file_bytes,
+            max_total_text_bytes=max_total_text_bytes,
+        )
     else:
         if input_size > settings.project_inventory_max_single_file_bytes:
             raise ProjectInventoryLimitError("file")
@@ -558,23 +692,48 @@ def build_project_inventory(
             is_directory=False,
             max_depth=settings.project_inventory_max_nesting_depth,
         )
-        entry = _hash_single_file(
+        text_candidate = Path(filename).suffix.casefold() in capture_text_suffixes
+        text_limitation = None
+        capture_text = False
+        if text_candidate:
+            if input_size > max_text_file_bytes:
+                text_limitation = "parser_file_bytes"
+            elif input_size > max_total_text_bytes:
+                text_limitation = "parser_total_bytes"
+            else:
+                capture_text = True
+        entry, content = _hash_single_file(
             path,
             filename=filename,
             size_bytes=input_size,
             max_file_bytes=settings.project_inventory_max_single_file_bytes,
+            deadline_monotonic=deadline_monotonic,
+            capture_text=capture_text,
+            max_text_bytes=max_text_file_bytes,
         )
         if entry.sha256 != source_sha256:
             raise ProjectInventoryIntegrityError("Stored source changed during inventory.")
         source_format = "file"
         entries = (entry,)
         total_bytes = entry.size_bytes
+        text_files = (
+            (
+                ProjectInventoryTextFile(
+                    path=filename,
+                    content=content,
+                    limitation=text_limitation,
+                ),
+            )
+            if text_candidate
+            else ()
+        )
 
     _read_source_metadata(
         path,
         max_bytes=max_input_bytes,
         expected_size_bytes=expected_size_bytes,
         expected_sha256=source_sha256,
+        deadline_monotonic=deadline_monotonic,
     )
 
     entries = tuple(sorted(entries, key=lambda entry: entry.path))
@@ -597,4 +756,5 @@ def build_project_inventory(
         file_count=len(entries),
         total_bytes=total_bytes,
         entries=entries,
+        text_files=text_files,
     )

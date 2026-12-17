@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 import re
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import UUID
@@ -119,6 +119,21 @@ def normalize_source_role(role: str) -> str:
     return normalized
 
 
+def reconstruction_source_manifest_sha256(
+    entries: Sequence[Mapping[str, str | int]],
+) -> str:
+    """Hash source manifest entries using the canonical admission serialization."""
+
+    ordered_entries = sorted(
+        entries,
+        key=lambda entry: (str(entry["source_path"]).casefold(), str(entry["file_asset_id"])),
+    )
+    manifest = json.dumps(
+        ordered_entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True
+    )
+    return hashlib.sha256(manifest.encode("utf-8")).hexdigest()
+
+
 def _ensure_inactive_transaction(session: AsyncSession, operation: str) -> None:
     if session.in_transaction():
         raise RuntimeError(f"{operation} requires an inactive session transaction.")
@@ -230,10 +245,6 @@ async def admit_reconstruction_job(
                     "source_size_bytes": asset.size_bytes,
                 }
             )
-        entries.sort(
-            key=lambda entry: (str(entry["source_path"]).casefold(), str(entry["file_asset_id"]))
-        )
-        manifest = json.dumps(entries, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
         job = ReconstructionJob(
             reconstruction_project_id=reconstruction_project_id,
             strategy=strategy,
@@ -241,7 +252,7 @@ async def admit_reconstruction_job(
             status=ReconstructionJobStatus.QUEUED,
             outcome=None,
             source_count=len(entries),
-            manifest_sha256=hashlib.sha256(manifest.encode("utf-8")).hexdigest(),
+            manifest_sha256=reconstruction_source_manifest_sha256(entries),
         )
         session.add(job)
         await session.flush()
@@ -517,6 +528,58 @@ async def persist_analysis_report_and_plan(
         job.analysis_report_id = report.id
         job.reconstruction_plan_id = plan.id
     return report, plan
+
+
+async def persist_analysis_report_only(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    report_payload: dict[str, object],
+    stage: ReconstructionStage | None = None,
+    attempt_number: int | None = None,
+) -> AnalysisReport:
+    """Persist immutable source-analysis evidence before a later milestone creates a plan."""
+
+    _ensure_inactive_transaction(session, "Analysis report persistence")
+    if (stage is None) != (attempt_number is None):
+        raise ValueError("Report checkpoint stage and attempt number must be provided together.")
+    async with session.begin():
+        job = await _locked_job(session, job_id)
+        if job.status != ReconstructionJobStatus.RUNNING:
+            raise ReconstructionAnalysisArtifactError("Reports require a running job.")
+        if stage is not None and attempt_number is not None:
+            checkpoint = await _checkpoint(session, job_id, stage)
+            if (
+                job.current_stage != stage
+                or checkpoint is None
+                or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
+                or checkpoint.attempt_count != attempt_number
+            ):
+                raise ReconstructionStageTransitionError(
+                    "The report stage attempt is stale or no longer active."
+                )
+        existing = await session.scalar(
+            select(AnalysisReport.id).where(
+                AnalysisReport.reconstruction_job_id == job_id,
+                AnalysisReport.revision == 1,
+            )
+        )
+        if existing is not None:
+            raise ReconstructionAnalysisArtifactError("The initial report is already persisted.")
+        if job.analysis_report_id is not None or job.reconstruction_plan_id is not None:
+            raise ReconstructionAnalysisArtifactError(
+                "A report-only revision cannot replace existing analysis artifacts."
+            )
+        report = AnalysisReport(
+            reconstruction_job_id=job_id,
+            revision=1,
+            source_manifest_sha256=job.manifest_sha256,
+            payload=report_payload,
+        )
+        session.add(report)
+        await session.flush()
+        job.analysis_report_id = report.id
+    return report
 
 
 async def complete_analysis_only_job(session: AsyncSession, job_id: UUID) -> ReconstructionJob:
