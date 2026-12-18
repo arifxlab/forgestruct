@@ -30,6 +30,11 @@ from backend.app.services.project_inventory import (
     normalize_project_inventory_path,
 )
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
+from backend.app.services.reconstruction_behavior_analysis import (
+    ReconstructionBehaviorAnalysisError,
+    ReconstructionBehaviorAnalysisLimitError,
+    build_reconstruction_behavior_evidence,
+)
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryError,
     ReconstructionInventoryLimitError,
@@ -42,7 +47,9 @@ from backend.app.services.reconstruction_workflow import (
     begin_reconstruction_stage,
     complete_reconstruction_stage,
     fail_reconstruction_stage,
+    get_analysis_report_revision,
     persist_analysis_report_only,
+    persist_enriched_analysis_report,
 )
 
 _ANALYZER_VERSION = "m12.3.1"
@@ -827,6 +834,7 @@ class _AnalysisProgress:
     reconstruction_plan_id: UUID | None
     checkpoints: dict[ReconstructionStage, ReconstructionStageCheckpoint]
     report: AnalysisReport | None
+    latest_report: AnalysisReport | None
 
 
 async def _load_analysis_progress(
@@ -854,6 +862,12 @@ async def _load_analysis_progress(
                 AnalysisReport.revision == 1,
             )
         )
+        latest_report = await session.scalar(
+            select(AnalysisReport).where(
+                AnalysisReport.reconstruction_job_id == reconstruction_job_id,
+                AnalysisReport.id == job.analysis_report_id,
+            )
+        )
         progress = _AnalysisProgress(
             status=job.status,
             current_stage=job.current_stage,
@@ -862,6 +876,7 @@ async def _load_analysis_progress(
             reconstruction_plan_id=job.reconstruction_plan_id,
             checkpoints={checkpoint.stage: checkpoint for checkpoint in checkpoints},
             report=report,
+            latest_report=latest_report,
         )
     return progress
 
@@ -897,7 +912,6 @@ def _validate_report(progress: _AnalysisProgress) -> AnalysisReport:
     report = progress.report
     if (
         report is None
-        or progress.analysis_report_id != report.id
         or report.source_manifest_sha256 != progress.manifest_sha256
         or progress.reconstruction_plan_id is not None
     ):
@@ -913,6 +927,28 @@ def _validate_report(progress: _AnalysisProgress) -> AnalysisReport:
         canonicalization_version=report.canonicalization_version,
     ):
         raise ReconstructionInventoryError("The persisted source artifact hash is invalid.")
+    if progress.analysis_report_id == report.id:
+        return report
+    latest_report = progress.latest_report
+    behavior_checkpoint = progress.checkpoints.get(ReconstructionStage.BEHAVIOR_UI_ANALYSIS)
+    if (
+        latest_report is None
+        or latest_report.revision <= 1
+        or latest_report.parent_report_id != report.id
+        or latest_report.parent_report_sha256 != report.content_sha256
+        or latest_report.source_manifest_sha256 != progress.manifest_sha256
+        or behavior_checkpoint is None
+        or behavior_checkpoint.status != ReconstructionCheckpointStatus.SUCCEEDED
+        or latest_report.content_sha256
+        != canonical_artifact_sha256(
+            latest_report.payload,
+            payload_schema_version=latest_report.payload_schema_version,
+            canonicalization_version=latest_report.canonicalization_version,
+        )
+    ):
+        raise ReconstructionInventoryError(
+            "The latest enriched report is inconsistent with its immutable source parent."
+        )
     return report
 
 
@@ -924,12 +960,31 @@ async def _record_stage_failure(
     attempt_number: int,
     error: Exception,
 ) -> None:
-    if isinstance(error, ReconstructionInventoryLimitError):
+    if isinstance(error, ReconstructionBehaviorAnalysisLimitError):
+        error_code = "BEHAVIOR_UI_ANALYSIS_LIMIT"
+        message = "Behavior/UI analysis exceeded its configured processing limit."
+    elif isinstance(error, ReconstructionBehaviorAnalysisError):
+        error_code = "BEHAVIOR_UI_ANALYSIS_FAILED"
+        message = "Deterministic behavior/UI analysis could not complete its consistency checks."
+    elif stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS and isinstance(
+        error, ReconstructionInventoryLimitError
+    ):
+        error_code = f"BEHAVIOR_UI_INVENTORY_LIMIT_{error.limit.upper()}"
+        message = "Behavior/UI source capture exceeded a configured inventory limit."
+    elif stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS and isinstance(
+        error, ReconstructionInventoryError
+    ):
+        error_code = "BEHAVIOR_UI_INVENTORY_FAILED"
+        message = "Behavior/UI source inventory did not pass its integrity checks."
+    elif isinstance(error, ReconstructionInventoryLimitError):
         error_code = f"SOURCE_INVENTORY_LIMIT_{error.limit.upper()}"
         message = "Source inventory exceeded a configured aggregate limit."
     elif isinstance(error, ReconstructionInventoryError):
         error_code = "SOURCE_INVENTORY_FAILED"
         message = "Deterministic source inventory did not pass its integrity checks."
+    elif stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS:
+        error_code = "BEHAVIOR_UI_ANALYSIS_FAILED"
+        message = "Deterministic behavior/UI analysis could not complete."
     else:
         error_code = "SOURCE_ANALYSIS_FAILED"
         message = "Deterministic source analysis could not complete."
@@ -1041,6 +1096,92 @@ async def analyze_reconstruction_sources(
             reconstruction_job_id=reconstruction_job_id,
             stage=ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
             attempt_number=asset_checkpoint.attempt_count,
+            error=error,
+        )
+        raise
+
+
+def _validate_enriched_report(progress: _AnalysisProgress) -> AnalysisReport:
+    source_report = _validate_report(progress)
+    report = progress.latest_report
+    checkpoint = progress.checkpoints.get(ReconstructionStage.BEHAVIOR_UI_ANALYSIS)
+    if (
+        report is None
+        or report.id == source_report.id
+        or report.parent_report_id != source_report.id
+        or report.parent_report_sha256 != source_report.content_sha256
+        or report.source_manifest_sha256 != progress.manifest_sha256
+        or checkpoint is None
+        or checkpoint.status != ReconstructionCheckpointStatus.SUCCEEDED
+        or "behavior_ui" not in report.payload
+    ):
+        raise ReconstructionBehaviorAnalysisError(
+            "The behavior/UI checkpoint has no valid enriched report snapshot."
+        )
+    return report
+
+
+async def analyze_reconstruction_behavior_ui(
+    session: AsyncSession,
+    reconstruction_job_id: UUID,
+    settings: Settings | None = None,
+) -> AnalysisReport:
+    """Append deterministic behavior/UI evidence as an independent report revision."""
+
+    effective_settings = settings or get_settings()
+    checkpoint = await _prepare_stage(
+        session,
+        reconstruction_job_id,
+        ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    if checkpoint is None:
+        progress = await _load_analysis_progress(session, reconstruction_job_id)
+        report = _validate_enriched_report(progress)
+        return await get_analysis_report_revision(
+            session,
+            job_id=reconstruction_job_id,
+            report_id=report.id,
+            content_sha256=report.content_sha256,
+        )
+
+    attempt_number = checkpoint.attempt_count
+    try:
+        progress = await _load_analysis_progress(session, reconstruction_job_id)
+        source_report = _validate_report(progress)
+        if progress.latest_report is None or progress.latest_report.id != source_report.id:
+            raise ReconstructionBehaviorAnalysisError(
+                "Behavior/UI analysis must consume the pinned M12.3 source report."
+            )
+        inventory = await coordinate_reconstruction_inventory(
+            session,
+            reconstruction_job_id,
+            effective_settings,
+            include_frontend_source_text=True,
+        )
+        if inventory.manifest_sha256 != source_report.source_manifest_sha256:
+            raise ReconstructionBehaviorAnalysisError(
+                "Behavior/UI inventory does not match the source report manifest."
+            )
+        report_payload = build_reconstruction_behavior_evidence(
+            inventory,
+            source_report.payload,
+            max_evidence=effective_settings.reconstruction_inventory_max_references,
+            timeout_seconds=effective_settings.reconstruction_inventory_timeout_seconds,
+        )
+        return await persist_enriched_analysis_report(
+            session,
+            job_id=reconstruction_job_id,
+            parent_report_id=source_report.id,
+            parent_report_sha256=source_report.content_sha256,
+            report_payload=report_payload,
+            attempt_number=attempt_number,
+        )
+    except Exception as error:
+        await _record_stage_failure(
+            session,
+            reconstruction_job_id=reconstruction_job_id,
+            stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            attempt_number=attempt_number,
             error=error,
         )
         raise

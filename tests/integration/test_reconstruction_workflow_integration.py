@@ -10,6 +10,8 @@ from uuid import uuid4
 from zipfile import ZipFile
 
 import backend.app.services.project_inventory_admission as project_inventory_admission
+import backend.app.services.reconstruction_behavior_analysis as reconstruction_behavior_analysis
+import backend.app.services.reconstruction_source_analysis as reconstruction_source_analysis
 import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
@@ -50,6 +52,7 @@ from backend.app.services.reconstruction_inventory import (
     coordinate_reconstruction_inventory,
 )
 from backend.app.services.reconstruction_source_analysis import (
+    analyze_reconstruction_behavior_ui,
     analyze_reconstruction_sources,
     canonical_report_sha256,
 )
@@ -213,6 +216,85 @@ async def make_job(
         sources=[ReconstructionSourceSpec(asset.id, "index.html", "primary")],
     )
     return job, reconstruction_project, asset
+
+
+async def make_behavior_job(session: AsyncSession, archive_bytes: bytes):
+    workspace = Workspace(name=f"Behavior reconstruction {uuid4()}")
+    user = User(email=f"behavior-{uuid4()}@example.com", password_hash="test-hash")
+    session.add_all([workspace, user])
+    await session.flush()
+    project = Project(workspace_id=workspace.id, name=f"Behavior project {uuid4()}")
+    session.add_all(
+        [
+            project,
+            WorkspaceMembership(
+                workspace_id=workspace.id,
+                user_id=user.id,
+                role=WorkspaceRole.OWNER,
+            ),
+        ]
+    )
+    await session.flush()
+    asset = FileAsset(
+        project_id=project.id,
+        original_filename="source.zip",
+        original_extension="zip",
+        declared_media_type="application/zip",
+        size_bytes=len(archive_bytes),
+        sha256=hashlib.sha256(archive_bytes).hexdigest(),
+        storage_backend="local",
+        storage_key=f"reconstruction/{uuid4()}/source.zip",
+        status=FileAssetStatus.AVAILABLE,
+    )
+    session.add(asset)
+    await session.commit()
+    reconstruction_project = await create_reconstruction_project(
+        session,
+        project_id=project.id,
+        created_by_user_id=user.id,
+        display_name="Behavior test session",
+    )
+    job = await admit_reconstruction_job(
+        session,
+        project_id=project.id,
+        reconstruction_project_id=reconstruction_project.id,
+        strategy=ReconstructionStrategy.FAITHFUL,
+        reconstruction_mode=ReconstructionMode.RECONSTRUCTION,
+        sources=[ReconstructionSourceSpec(asset.id, "source.zip", "primary")],
+    )
+    return job, asset
+
+
+def make_behavior_archive() -> bytes:
+    archive_buffer = BytesIO()
+    with ZipFile(archive_buffer, "w") as archive:
+        archive.writestr(
+            "index.html",
+            """<!doctype html><html><head><title>Catalog</title></head>
+            <body><main><h1>Items</h1><a href='about.html'>About</a>
+            <form><input name='query'><button>Search</button></form></main></body></html>""",
+        )
+        archive.writestr("about.html", "<main><h1>About</h1></main>")
+        archive.writestr("styles.css", ".layout { display: grid; gap: 1rem; }")
+        archive.writestr(
+            "src/main.tsx",
+            """import { View } from './view';
+            const [value, setValue] = useState('');
+            export const App = () => <form onSubmit={submit}>
+              <button onClick={save}>Save</button>
+            </form>;
+            navigate('/about.html'); fetch('/api/items');""",
+        )
+        archive.writestr("src/view.tsx", "export const View = () => null;")
+    return archive_buffer.getvalue()
+
+
+class _MemoryStorageBackend:
+    def __init__(self, content: bytes) -> None:
+        self.content = content
+
+    async def copy_to(self, storage_key: str, destination: Path) -> None:
+        destination.write_bytes(self.content)
 
 
 @pytest.mark.asyncio
@@ -1840,3 +1922,196 @@ async def test_reconstruction_inventory_reports_malformed_archives(
 
     with pytest.raises(ReconstructionInventoryInputError):
         await coordinate_reconstruction_inventory(reconstruction_session, job.id)
+
+
+@pytest.mark.asyncio
+async def test_behavior_ui_analysis_persists_complete_snapshot_and_is_idempotent(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive_bytes = make_behavior_archive()
+    job, asset = await make_behavior_job(reconstruction_session, archive_bytes)
+    storage = _MemoryStorageBackend(archive_bytes)
+    monkeypatch.setattr(
+        project_inventory_admission,
+        "create_storage_backend_for",
+        lambda *_args, **_kwargs: storage,
+    )
+    job_id = job.id
+    original_sha256 = asset.sha256
+    await start_reconstruction_job(reconstruction_session, job_id)
+    source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    source_payload = json.loads(json.dumps(source_report.payload))
+
+    enriched_report = await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
+
+    assert enriched_report.revision == 2
+    assert enriched_report.parent_report_id == source_report.id
+    assert enriched_report.parent_report_sha256 == source_report.content_sha256
+    assert {key: enriched_report.payload[key] for key in source_payload} == source_payload
+    assert enriched_report.payload["behavior_ui"]["analyzer_version"] == "m12.4.2"
+    assert any(
+        item["kind"] == "module_import"
+        for item in enriched_report.payload["behavior_ui"]["evidence"]
+    )
+    assert enriched_report.content_sha256 == canonical_artifact_sha256(
+        enriched_report.payload,
+        payload_schema_version=enriched_report.payload_schema_version,
+        canonicalization_version=enriched_report.canonicalization_version,
+    )
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+        )
+    )
+    persisted_job = await reconstruction_session.scalar(
+        select(ReconstructionJob).where(ReconstructionJob.id == job_id)
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert persisted_job is not None
+    assert persisted_job.analysis_report_id == enriched_report.id
+    assert persisted_job.reconstruction_plan_id is None
+    assert persisted_job.status == ReconstructionJobStatus.RUNNING
+    await reconstruction_session.rollback()
+
+    replayed_report = await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
+    await reconstruction_session.rollback()
+    replayed_source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    await reconstruction_session.refresh(asset)
+    assert replayed_report.id == enriched_report.id
+    assert replayed_report.content_sha256 == enriched_report.content_sha256
+    assert replayed_source_report.id == source_report.id
+    assert asset.sha256 == original_sha256
+
+
+@pytest.mark.asyncio
+async def test_behavior_ui_analysis_failure_can_retry_without_repeating_source_report(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive_bytes = make_behavior_archive()
+    job, _ = await make_behavior_job(reconstruction_session, archive_bytes)
+    monkeypatch.setattr(
+        project_inventory_admission,
+        "create_storage_backend_for",
+        lambda *_args, **_kwargs: _MemoryStorageBackend(archive_bytes),
+    )
+    job_id = job.id
+    await start_reconstruction_job(reconstruction_session, job_id)
+    source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+
+    def fail_analysis(*_args: object, **_kwargs: object) -> dict[str, object]:
+        raise RuntimeError("Injected deterministic analyzer failure.")
+
+    monkeypatch.setattr(
+        reconstruction_source_analysis,
+        "build_reconstruction_behavior_evidence",
+        fail_analysis,
+    )
+    with pytest.raises(RuntimeError, match="Injected deterministic analyzer failure"):
+        await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
+
+    failed_checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+        )
+    )
+    failed_evidence = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageAttempt).where(
+                ReconstructionStageAttempt.reconstruction_job_id == job_id,
+                ReconstructionStageAttempt.stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            )
+        )
+    ).all()
+    assert failed_checkpoint is not None
+    assert failed_checkpoint.status == ReconstructionCheckpointStatus.FAILED
+    assert failed_checkpoint.attempt_count == 1
+    assert len(failed_evidence) == 1
+    assert failed_evidence[0].error_code == "BEHAVIOR_UI_ANALYSIS_FAILED"
+    await reconstruction_session.rollback()
+
+    monkeypatch.setattr(
+        reconstruction_source_analysis,
+        "build_reconstruction_behavior_evidence",
+        reconstruction_behavior_analysis.build_reconstruction_behavior_evidence,
+    )
+    retried_report = await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
+
+    assert retried_report.revision == 2
+    assert retried_report.parent_report_id == source_report.id
+    retried_checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+        )
+    )
+    attempts = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageAttempt).where(
+                ReconstructionStageAttempt.reconstruction_job_id == job_id,
+                ReconstructionStageAttempt.stage == ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            )
+        )
+    ).all()
+    assert retried_checkpoint is not None
+    assert retried_checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert retried_checkpoint.attempt_count == 2
+    assert len(attempts) == 1
+
+
+@pytest.mark.asyncio
+async def test_behavior_ui_recovery_fences_stale_report_attempt(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    archive_bytes = make_behavior_archive()
+    job, _ = await make_behavior_job(reconstruction_session, archive_bytes)
+    monkeypatch.setattr(
+        project_inventory_admission,
+        "create_storage_backend_for",
+        lambda *_args, **_kwargs: _MemoryStorageBackend(archive_bytes),
+    )
+    job_id = job.id
+    await start_reconstruction_job(reconstruction_session, job_id)
+    source_report = await analyze_reconstruction_sources(reconstruction_session, job_id)
+    stale_checkpoint = await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    stale_attempt = stale_checkpoint.attempt_count
+    recovered_checkpoint = await recover_reconstruction_job(reconstruction_session, job_id)
+    assert recovered_checkpoint.attempt_count == stale_attempt + 1
+
+    inventory = await coordinate_reconstruction_inventory(
+        reconstruction_session,
+        job_id,
+        include_frontend_source_text=True,
+    )
+    stale_payload = reconstruction_behavior_analysis.build_reconstruction_behavior_evidence(
+        inventory, source_report.payload
+    )
+    with pytest.raises(ReconstructionStageTransitionError, match="stale"):
+        await persist_enriched_analysis_report(
+            reconstruction_session,
+            job_id=job_id,
+            parent_report_id=source_report.id,
+            parent_report_sha256=source_report.content_sha256,
+            report_payload=stale_payload,
+            attempt_number=stale_attempt,
+        )
+
+    reports_before_retry = (
+        await reconstruction_session.scalars(
+            select(AnalysisReport).where(AnalysisReport.reconstruction_job_id == job_id)
+        )
+    ).all()
+    assert len(reports_before_retry) == 1
+    await reconstruction_session.rollback()
+    enriched_report = await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
+    assert enriched_report.revision == 2
+    assert enriched_report.parent_report_id == source_report.id

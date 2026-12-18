@@ -130,6 +130,7 @@ class _SourceSnapshot:
 
 
 _PARSER_TEXT_SUFFIXES = frozenset({".css", ".htm", ".html", ".json"})
+_FRONTEND_SOURCE_TEXT_SUFFIXES = frozenset({".js", ".jsx", ".mjs", ".ts", ".tsx"})
 
 
 def _check_deadline(deadline_monotonic: float, *, source_path: str | None = None) -> None:
@@ -323,6 +324,8 @@ async def coordinate_reconstruction_inventory(
     session: AsyncSession,
     reconstruction_job_id: UUID,
     settings: Settings | None = None,
+    *,
+    include_frontend_source_text: bool = False,
 ) -> ReconstructionInventoryResult:
     """Inventory every pinned source and aggregate it into one bounded logical namespace."""
 
@@ -341,6 +344,9 @@ async def coordinate_reconstruction_inventory(
     inventory_sources: list[ReconstructionInventorySource] = []
     inventory_entries: list[ReconstructionInventoryEntry] = []
     inventory_text_files: list[ReconstructionInventoryTextFile] = []
+    capture_text_suffixes = _PARSER_TEXT_SUFFIXES
+    if include_frontend_source_text:
+        capture_text_suffixes = capture_text_suffixes | _FRONTEND_SOURCE_TEXT_SUFFIXES
     path_registry: dict[str, tuple[str, str]] = {}
     total_files = 0
     total_expanded_bytes = 0
@@ -357,7 +363,7 @@ async def coordinate_reconstruction_inventory(
                 deadline_monotonic=deadline,
                 allow_static_assets=True,
                 allow_htm=True,
-                capture_text_suffixes=_PARSER_TEXT_SUFFIXES,
+                capture_text_suffixes=capture_text_suffixes,
                 max_text_file_bytes=(
                     effective_settings.reconstruction_inventory_max_parser_file_bytes
                 ),
