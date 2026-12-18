@@ -1,15 +1,18 @@
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.enums import (
+    ModernizationOutcome,
+    ModernizationRunStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
     ProjectStatus,
 )
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.reconstruction import ModernizationRun
 
 PROJECT_PURGE_OPERATION_KEY = "parent-project-purge-v1"
 
@@ -58,6 +61,48 @@ async def request_project_deletion(session: AsyncSession, project_id: UUID) -> P
             raise ProjectDeletionIntegrityError(
                 "An untombstoned project already has a purge operation."
             )
+
+        run_ids = select(ModernizationRun.id).where(
+            ModernizationRun.parent_project_id == project_id
+        )
+        await session.execute(
+            update(ProcessingOperation)
+            .where(
+                ProcessingOperation.modernization_run_id.in_(run_ids),
+                ProcessingOperation.status.in_(
+                    {
+                        ProcessingOperationStatus.PENDING,
+                        ProcessingOperationStatus.PROCESSING,
+                        ProcessingOperationStatus.RETRY_WAIT,
+                    }
+                ),
+            )
+            .values(
+                status=ProcessingOperationStatus.CANCELLED,
+                lease_generation=ProcessingOperation.lease_generation + 1,
+                lease_owner=None,
+                lease_expires_at=None,
+                next_attempt_at=None,
+                last_error_code="PARENT_PROJECT_DELETION",
+                last_error="Parent-project deletion canceled modernization processing.",
+                last_attempt_finished_at=func.clock_timestamp(),
+            )
+        )
+        await session.execute(
+            update(ModernizationRun)
+            .where(
+                ModernizationRun.parent_project_id == project_id,
+                ModernizationRun.status.in_(
+                    {ModernizationRunStatus.QUEUED, ModernizationRunStatus.RUNNING}
+                ),
+            )
+            .values(
+                status=ModernizationRunStatus.CANCELED,
+                outcome=ModernizationOutcome.CANCELED,
+                last_error_code="PARENT_PROJECT_DELETION",
+                last_error="Parent-project deletion canceled modernization processing.",
+            )
+        )
 
         operation = ProcessingOperation(
             id=uuid4(),

@@ -60,6 +60,7 @@ class ProcessingOperationType(StrEnum):
     RECONSTRUCTION_GENERATION = "reconstruction_generation"
     RECONSTRUCTION_VALIDATION = "reconstruction_validation"
     RECONSTRUCTION_PACKAGING = "reconstruction_packaging"
+    MODERNIZATION_ANALYSIS = "modernization_analysis"
 
 
 class ProcessingOperationStatus(StrEnum):
@@ -106,6 +107,20 @@ class ReconstructionOutcome(StrEnum):
     ANALYSIS_ONLY = "analysis_only"
     SUCCESS = "success"
     PARTIAL = "partial"
+    FAILURE = "failure"
+    CANCELED = "canceled"
+
+
+class ModernizationRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class ModernizationOutcome(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
     FAILURE = "failure"
     CANCELED = "canceled"
 

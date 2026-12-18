@@ -15,6 +15,7 @@ from backend.app.api.file_activity import router as file_activity_router
 from backend.app.api.file_content import router as file_content_router
 from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
+from backend.app.api.modernization import router as modernization_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.api.processing_operations import router as processing_operations_router
 from backend.app.api.project_deletion import router as project_deletion_router
@@ -76,6 +77,7 @@ app.include_router(project_search_router)
 app.include_router(transformation_capabilities_router)
 app.include_router(project_inventory_router)
 app.include_router(reconstruction_router)
+app.include_router(modernization_router)
 app.include_router(file_activity_router, prefix="/files")
 app.include_router(file_content_router, prefix="/files")
 

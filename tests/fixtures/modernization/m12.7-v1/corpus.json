@@ -1,0 +1,48 @@
+{
+  "schema_version": 1,
+  "corpus_version": "m12.7-v1",
+  "provenance": "ForgeStruct-authored synthetic source; no customer or third-party project data.",
+  "acceptance_thresholds": {
+    "deterministic_replay_match": 1.0,
+    "expected_rule_membership_on_fixtures": 1.0,
+    "unknown_behavior_overclaim_tolerance": 0.0,
+    "comparative_quality_claims_enabled": false,
+    "threshold_owners": ["Modernization Engineering Owner", "Product Quality Owner"]
+  },
+  "cases": [
+    {
+      "case_id": "explicit-type-and-image-indicators",
+      "split": "development",
+      "files": {
+        "src/App.tsx": "const value: any = source;\nexport const App = () => <img src=\"/logo.svg\" />;\n"
+      },
+      "expected_rule_ids": [
+        "accessibility.img_without_alt_attribute.v1",
+        "typescript.explicit_any_indicator.v1"
+      ],
+      "expected_preservation": "unknown",
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "comment-and-string-noise",
+      "split": "development",
+      "files": {
+        "src/App.tsx": "// const value: any = source;\nconst label = \"eval( and dangerouslySetInnerHTML\";\nexport function App() { return <img alt=\"\" src=\"/logo.svg\" />; }\n"
+      },
+      "expected_rule_ids": [],
+      "expected_preservation": "unknown",
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "held-out-preserved-source",
+      "split": "held_out",
+      "files": {
+        "src/App.tsx": "export const App = () => <main><img src=\"/image.svg\" /></main>;\n",
+        "public/source/index.html": "<button onclick=\"go()\">Continue</button>"
+      },
+      "expected_rule_ids": ["accessibility.img_without_alt_attribute.v1"],
+      "expected_preservation": "unknown",
+      "adjudication_status": "pending_human_review"
+    }
+  ]
+}

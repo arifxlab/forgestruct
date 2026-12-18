@@ -18,3 +18,4 @@ class ProcessingClaim:
     lease_expires_at: datetime
     project_id: UUID | None = None
     reconstruction_job_id: UUID | None = None
+    modernization_run_id: UUID | None = None

@@ -23,6 +23,8 @@ from sqlalchemy.orm import Mapped, Mapper, mapped_column, relationship
 
 from backend.app.db.base import Base
 from backend.app.models.enums import (
+    ModernizationOutcome,
+    ModernizationRunStatus,
     ReconstructionCheckpointStatus,
     ReconstructionJobStatus,
     ReconstructionMode,
@@ -42,6 +44,7 @@ class ReconstructionProject(UUIDPrimaryKeyMixin, TimestampMixin, Base):
 
     __table_args__ = (
         CheckConstraint("length(trim(display_name)) > 0", name="display_name_not_blank"),
+        UniqueConstraint("id", "project_id", name="id_project_lineage_unique"),
         Index("ix_reconstruction_projects_project_created", "project_id", "created_at"),
     )
 
@@ -84,6 +87,8 @@ class ReconstructionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         Index("ix_reconstruction_jobs_session_created", "reconstruction_project_id", "created_at"),
         Index("ix_reconstruction_jobs_status_created", "status", "created_at"),
+        UniqueConstraint("id", "reconstruction_project_id", name="id_session_lineage_unique"),
+        UniqueConstraint("id", "manifest_sha256", name="id_manifest_lineage_unique"),
         ForeignKeyConstraint(
             ["id", "analysis_report_id"],
             ["analysis_reports.reconstruction_job_id", "analysis_reports.id"],
@@ -414,6 +419,13 @@ class GeneratedProjectRevision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             name="revision_supersedes_required",
         ),
         UniqueConstraint("reconstruction_job_id", "revision_number", name="job_revision_unique"),
+        UniqueConstraint(
+            "reconstruction_job_id",
+            "id",
+            "archive_sha256",
+            "file_manifest_sha256",
+            name="revision_artifact_lineage_unique",
+        ),
         CheckConstraint(
             "archive_write_intent_id <> manifest_write_intent_id",
             name="storage_intents_distinct",
@@ -666,6 +678,187 @@ class OutputPackage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     limitation_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
 
 
+class ModernizationRun(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Immutable input lineage and mutable lifecycle for one child modernization analysis."""
+
+    __tablename__ = "modernization_runs"
+
+    __table_args__ = (
+        CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint("length(input_archive_sha256) = 64", name="archive_sha256_length_valid"),
+        CheckConstraint(
+            "length(input_file_manifest_sha256) = 64",
+            name="file_manifest_sha256_length_valid",
+        ),
+        CheckConstraint("length(analysis_report_sha256) = 64", name="report_sha256_length_valid"),
+        CheckConstraint("length(reconstruction_plan_sha256) = 64", name="plan_sha256_length_valid"),
+        CheckConstraint("attempt_count >= 0", name="attempt_count_non_negative"),
+        CheckConstraint(
+            "((status IN ('queued', 'running') AND outcome IS NULL) OR "
+            "(status = 'succeeded' AND outcome = 'analysis_only') OR "
+            "(status = 'failed' AND outcome = 'failure') OR "
+            "(status = 'canceled' AND outcome = 'canceled'))",
+            name="status_outcome_consistent",
+        ),
+        CheckConstraint(
+            "input_outcome <> 'partial' OR partial_baseline_acknowledged = true",
+            name="partial_baseline_acknowledged",
+        ),
+        CheckConstraint(
+            "input_outcome IN ('success', 'partial')",
+            name="input_outcome_valid",
+        ),
+        UniqueConstraint(
+            "id",
+            "parent_project_id",
+            "reconstruction_job_id",
+            name="run_owner_lineage_unique",
+        ),
+        Index("ix_modernization_runs_project_created", "parent_project_id", "created_at"),
+        Index("ix_modernization_runs_job_created", "reconstruction_job_id", "created_at"),
+        ForeignKeyConstraint(
+            ["reconstruction_project_id", "parent_project_id"],
+            ["reconstruction_projects.id", "reconstruction_projects.project_id"],
+            name="fk_modernization_run_session_project",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "reconstruction_project_id"],
+            ["reconstruction_jobs.id", "reconstruction_jobs.reconstruction_project_id"],
+            name="fk_modernization_run_job_session",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "source_manifest_sha256"],
+            ["reconstruction_jobs.id", "reconstruction_jobs.manifest_sha256"],
+            name="fk_modernization_run_source_manifest",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "input_revision_id",
+                "input_archive_sha256",
+                "input_file_manifest_sha256",
+            ],
+            [
+                "generated_project_revisions.reconstruction_job_id",
+                "generated_project_revisions.id",
+                "generated_project_revisions.archive_sha256",
+                "generated_project_revisions.file_manifest_sha256",
+            ],
+            name="fk_modernization_run_exact_input_revision",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "analysis_report_id",
+                "analysis_report_revision",
+                "analysis_report_sha256",
+            ],
+            [
+                "analysis_reports.reconstruction_job_id",
+                "analysis_reports.id",
+                "analysis_reports.revision",
+                "analysis_reports.content_sha256",
+            ],
+            name="fk_modernization_run_exact_report",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "reconstruction_plan_id",
+                "reconstruction_plan_revision",
+                "reconstruction_plan_sha256",
+            ],
+            [
+                "reconstruction_plans.reconstruction_job_id",
+                "reconstruction_plans.id",
+                "reconstruction_plans.revision",
+                "reconstruction_plans.content_sha256",
+            ],
+            name="fk_modernization_run_exact_reconstruction_plan",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    parent_project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconstruction_project_id: Mapped[UUID] = mapped_column(nullable=False)
+    reconstruction_job_id: Mapped[UUID] = mapped_column(nullable=False)
+    created_by_user_id: Mapped[UUID] = mapped_column(
+        ForeignKey("users.id", ondelete="RESTRICT"), nullable=False
+    )
+    input_revision_id: Mapped[UUID] = mapped_column(nullable=False)
+    input_archive_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_file_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    analysis_report_id: Mapped[UUID] = mapped_column(nullable=False)
+    analysis_report_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    reconstruction_plan_id: Mapped[UUID] = mapped_column(nullable=False)
+    reconstruction_plan_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    reconstruction_plan_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_outcome: Mapped[str] = mapped_column(String(32), nullable=False)
+    partial_baseline_acknowledged: Mapped[bool] = mapped_column(nullable=False, default=False)
+    acknowledged_limitation_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    status: Mapped[ModernizationRunStatus] = mapped_column(
+        database_enum(ModernizationRunStatus, "modernization_run_status"),
+        nullable=False,
+        default=ModernizationRunStatus.QUEUED,
+        server_default=ModernizationRunStatus.QUEUED.value,
+    )
+    outcome: Mapped[ModernizationOutcome | None] = mapped_column(
+        database_enum(ModernizationOutcome, "modernization_outcome"), nullable=True
+    )
+    attempt_count: Mapped[int] = mapped_column(
+        Integer, nullable=False, default=0, server_default="0"
+    )
+    last_error_code: Mapped[str | None] = mapped_column(String(100), nullable=True)
+    last_error: Mapped[str | None] = mapped_column(String(500), nullable=True)
+
+
+class ModernizationPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Append-only canonical analysis and recommendations for one pinned modernization run."""
+
+    __tablename__ = "modernization_plans"
+
+    __table_args__ = (
+        CheckConstraint("revision > 0", name="revision_positive"),
+        CheckConstraint("length(content_sha256) = 64", name="content_sha256_length_valid"),
+        CheckConstraint("payload_schema_version > 0", name="payload_schema_version_positive"),
+        CheckConstraint("canonicalization_version > 0", name="canonicalization_version_positive"),
+        CheckConstraint("length(trim(analyzer_version)) > 0", name="analyzer_version_not_blank"),
+        UniqueConstraint("modernization_run_id", "revision", name="run_revision_unique"),
+        UniqueConstraint("modernization_run_id", "id", name="run_id_unique"),
+        UniqueConstraint(
+            "modernization_run_id",
+            "id",
+            "revision",
+            "content_sha256",
+            name="modernization_plan_lineage_target_unique",
+        ),
+        Index("ix_modernization_plans_run_created", "modernization_run_id", "created_at"),
+        ForeignKeyConstraint(
+            ["modernization_run_id"],
+            ["modernization_runs.id"],
+            name="fk_modernization_plan_run",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    modernization_run_id: Mapped[UUID] = mapped_column(nullable=False)
+    revision: Mapped[int] = mapped_column(Integer, nullable=False, default=1, server_default="1")
+    payload: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    content_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    payload_schema_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    canonicalization_version: Mapped[int] = mapped_column(Integer, nullable=False)
+    analyzer_version: Mapped[str] = mapped_column(String(100), nullable=False)
+
+
 def _prevent_evidence_mutation(_mapper: Mapper[Any], _connection: Connection, _target: Any) -> None:
     raise ValueError("Reconstruction source and analysis evidence records are immutable.")
 
@@ -690,8 +883,82 @@ for _evidence_model in (
     GeneratedProjectValidationResult,
     ReconstructionRepairAttempt,
     OutputPackage,
+    ModernizationPlan,
 ):
     event.listen(_evidence_model, "before_update", _prevent_evidence_mutation)
     event.listen(_evidence_model, "before_delete", _prevent_evidence_mutation)
 
 event.listen(ReconstructionJob, "before_update", _prevent_source_manifest_change)
+
+
+def _prevent_modernization_lineage_change(
+    _mapper: Mapper[Any], _connection: Connection, target: ModernizationRun
+) -> None:
+    state = inspect(target)
+    immutable_fields = (
+        "parent_project_id",
+        "reconstruction_project_id",
+        "reconstruction_job_id",
+        "created_by_user_id",
+        "input_revision_id",
+        "input_archive_sha256",
+        "input_file_manifest_sha256",
+        "source_manifest_sha256",
+        "analysis_report_id",
+        "analysis_report_revision",
+        "analysis_report_sha256",
+        "reconstruction_plan_id",
+        "reconstruction_plan_revision",
+        "reconstruction_plan_sha256",
+        "input_outcome",
+        "partial_baseline_acknowledged",
+        "acknowledged_limitation_codes",
+    )
+    if any(state.attrs[field].history.has_changes() for field in immutable_fields):
+        raise ValueError("Modernization input lineage and approvals are immutable.")
+    status_history = state.attrs.status.history
+    if status_history.has_changes() and status_history.deleted:
+        previous_status = status_history.deleted[0]
+        next_status = target.status
+        if previous_status in {
+            ModernizationRunStatus.SUCCEEDED,
+            ModernizationRunStatus.FAILED,
+            ModernizationRunStatus.CANCELED,
+        }:
+            raise ValueError("A terminal modernization run is immutable.")
+        allowed_transitions = {
+            ModernizationRunStatus.QUEUED: {
+                ModernizationRunStatus.RUNNING,
+                ModernizationRunStatus.FAILED,
+                ModernizationRunStatus.CANCELED,
+            },
+            ModernizationRunStatus.RUNNING: {
+                ModernizationRunStatus.SUCCEEDED,
+                ModernizationRunStatus.FAILED,
+                ModernizationRunStatus.CANCELED,
+            },
+        }
+        if next_status not in allowed_transitions.get(previous_status, set()):
+            raise ValueError("The modernization run status transition is not allowed.")
+        if (
+            next_status
+            in {
+                ModernizationRunStatus.SUCCEEDED,
+                ModernizationRunStatus.FAILED,
+                ModernizationRunStatus.CANCELED,
+            }
+            and state.attrs.attempt_count.history.has_changes()
+        ):
+            raise ValueError("A terminal modernization run cannot change its attempt count.")
+    elif target.status in {
+        ModernizationRunStatus.SUCCEEDED,
+        ModernizationRunStatus.FAILED,
+        ModernizationRunStatus.CANCELED,
+    } and any(
+        state.attrs[field].history.has_changes()
+        for field in ("outcome", "attempt_count", "last_error_code", "last_error")
+    ):
+        raise ValueError("A terminal modernization run's lifecycle evidence is immutable.")
+
+
+event.listen(ModernizationRun, "before_update", _prevent_modernization_lineage_change)

@@ -1,7 +1,7 @@
 from dataclasses import dataclass
 from uuid import UUID
 
-from sqlalchemy import delete, func, or_, select
+from sqlalchemy import delete, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
@@ -11,6 +11,8 @@ from backend.app.models.docx_extraction import DocxExtraction
 from backend.app.models.enums import (
     FileAssetStatus,
     FileRegistrationStatus,
+    ModernizationOutcome,
+    ModernizationRunStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
     ProjectStatus,
@@ -29,6 +31,8 @@ from backend.app.models.project_inventory import ProjectInventory
 from backend.app.models.reconstruction import (
     GeneratedProjectRevision,
     GeneratedProjectValidationResult,
+    ModernizationPlan,
+    ModernizationRun,
     OutputPackage,
     ReconstructionJob,
     ReconstructionProject,
@@ -967,6 +971,48 @@ async def _finalize_project_purge(
                 "A reconstruction processing operation is still active for the project."
             )
 
+        modernization_run_ids = select(ModernizationRun.id).where(
+            ModernizationRun.parent_project_id == claim.project_id
+        )
+        await session.execute(
+            update(ProcessingOperation)
+            .where(
+                ProcessingOperation.modernization_run_id.in_(modernization_run_ids),
+                ProcessingOperation.status.in_(
+                    {
+                        ProcessingOperationStatus.PENDING,
+                        ProcessingOperationStatus.PROCESSING,
+                        ProcessingOperationStatus.RETRY_WAIT,
+                    }
+                ),
+            )
+            .values(
+                status=ProcessingOperationStatus.CANCELLED,
+                lease_generation=ProcessingOperation.lease_generation + 1,
+                lease_owner=None,
+                lease_expires_at=None,
+                next_attempt_at=None,
+                last_error_code="PARENT_PROJECT_DELETION",
+                last_error="Parent-project deletion canceled modernization processing.",
+                last_attempt_finished_at=func.clock_timestamp(),
+            )
+        )
+        await session.execute(
+            update(ModernizationRun)
+            .where(
+                ModernizationRun.parent_project_id == claim.project_id,
+                ModernizationRun.status.in_(
+                    {ModernizationRunStatus.QUEUED, ModernizationRunStatus.RUNNING}
+                ),
+            )
+            .values(
+                status=ModernizationRunStatus.CANCELED,
+                outcome=ModernizationOutcome.CANCELED,
+                last_error_code="PARENT_PROJECT_DELETION",
+                last_error="Parent-project deletion canceled modernization processing.",
+            )
+        )
+
         active_registrations = await session.scalar(
             select(FileRegistrationOperation.id)
             .where(
@@ -1009,6 +1055,19 @@ async def _finalize_project_purge(
                     FileRegistrationOperation.id.in_(registration_ids)
                 )
             )
+        await session.execute(
+            delete(ModernizationPlan).where(
+                ModernizationPlan.modernization_run_id.in_(modernization_run_ids)
+            )
+        )
+        await session.execute(
+            delete(ProcessingOperation).where(
+                ProcessingOperation.modernization_run_id.in_(modernization_run_ids)
+            )
+        )
+        await session.execute(
+            delete(ModernizationRun).where(ModernizationRun.parent_project_id == claim.project_id)
+        )
         await session.execute(
             delete(OutputPackage).where(OutputPackage.parent_project_id == claim.project_id)
         )

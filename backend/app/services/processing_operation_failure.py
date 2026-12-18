@@ -7,13 +7,20 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
 
-from sqlalchemy import func, update
+from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
-from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
+from backend.app.models.enums import (
+    ModernizationOutcome,
+    ModernizationRunStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+)
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.reconstruction import ModernizationRun
 from backend.app.services.processing_claim import ProcessingClaim
 
 logger = get_logger(__name__)
@@ -187,7 +194,9 @@ async def transition_processing_failure(
 ) -> ProcessingFailureResult:
     """Persist a classified processing failure using a fenced transaction.
 
-    Callers should provide a concise safe diagnostic, not exception reprs or document text.
+    Modernization failures lock project, run, then operation, matching cancellation and
+    completion. Callers should provide a concise safe diagnostic, not exception reprs or
+    document text.
     """
 
     if session.in_transaction():
@@ -244,6 +253,36 @@ async def transition_processing_failure(
     }
 
     async with session.begin():
+        modernization_run: ModernizationRun | None = None
+        if operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS:
+            if (
+                claim.project_id is None
+                or claim.reconstruction_job_id is None
+                or claim.modernization_run_id is None
+            ):
+                raise ProcessingFailureLeaseLostError(
+                    "Processing lease is expired or no longer owned by this worker."
+                )
+
+            project = await session.scalar(
+                select(Project).where(Project.id == claim.project_id).with_for_update()
+            )
+            modernization_run = await session.scalar(
+                select(ModernizationRun)
+                .where(
+                    ModernizationRun.id == claim.modernization_run_id,
+                    ModernizationRun.parent_project_id == claim.project_id,
+                    ModernizationRun.reconstruction_job_id == claim.reconstruction_job_id,
+                    ModernizationRun.status == ModernizationRunStatus.RUNNING,
+                    ModernizationRun.attempt_count == claim.attempt_count,
+                )
+                .with_for_update()
+            )
+            if project is None or modernization_run is None:
+                raise ProcessingFailureLeaseLostError(
+                    "The modernization run is no longer current for this worker attempt."
+                )
+
         statement = (
             update(ProcessingOperation)
             .where(
@@ -251,6 +290,7 @@ async def transition_processing_failure(
                 ProcessingOperation.file_asset_id == claim.file_asset_id,
                 ProcessingOperation.project_id == claim.project_id,
                 ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.modernization_run_id == claim.modernization_run_id,
                 ProcessingOperation.operation_type == operation_type,
                 ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
                 ProcessingOperation.lease_owner == claim.lease_owner,
@@ -269,6 +309,17 @@ async def transition_processing_failure(
             raise ProcessingFailureLeaseLostError(
                 "Processing lease is expired or no longer owned by this worker."
             )
+
+        if operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS:
+            if modernization_run is None:
+                raise ProcessingFailureLeaseLostError(
+                    "The modernization run is no longer current for this worker attempt."
+                )
+            modernization_run.last_error_code = normalized_code
+            modernization_run.last_error = normalized_message[:500]
+            if transitioned.status != ProcessingOperationStatus.RETRY_WAIT:
+                modernization_run.status = ModernizationRunStatus.FAILED
+                modernization_run.outcome = ModernizationOutcome.FAILURE
 
         result = ProcessingFailureResult(
             status=transitioned.status,

@@ -3,11 +3,12 @@ import hashlib
 import importlib.util
 import json
 from collections.abc import AsyncGenerator
-from datetime import UTC, datetime
+from contextlib import suppress
+from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from pathlib import Path
 from types import ModuleType
-from uuid import uuid4
+from uuid import UUID, uuid4
 from zipfile import ZipFile
 
 import backend.app.services.project_inventory_admission as project_inventory_admission
@@ -28,27 +29,59 @@ from backend.app.db.session import get_db_session
 from backend.app.main import app
 from backend.app.models.enums import (
     FileAssetStatus,
+    ModernizationOutcome,
+    ModernizationRunStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
     ReconstructionCheckpointStatus,
     ReconstructionJobStatus,
     ReconstructionMode,
     ReconstructionOutcome,
     ReconstructionStage,
     ReconstructionStrategy,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
     WorkspaceRole,
 )
 from backend.app.models.file_asset import FileAsset
+from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import (
     AnalysisReport,
+    GeneratedProjectRevision,
+    GeneratedProjectValidationResult,
+    ModernizationPlan,
+    ModernizationRun,
     ReconstructionJob,
     ReconstructionJobSource,
     ReconstructionPlan,
+    ReconstructionProject,
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.file_purge import FilePurgeError, _finalize_project_purge
+from backend.app.services.modernization_execution import (
+    ModernizationAnalysisOutput,
+    complete_modernization_analysis,
+)
+from backend.app.services.modernization_workflow import (
+    ModernizationRunNotCancelableError,
+    admit_modernization_run,
+    cancel_modernization_run,
+)
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.processing_operation_completion import ProcessingCompletionLeaseLostError
+from backend.app.services.processing_operation_failure import (
+    ProcessingFailureDisposition,
+    ProcessingFailureLeaseLostError,
+    transition_processing_failure,
+)
+from backend.app.services.project_deletion import request_project_deletion
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryInputError,
@@ -93,8 +126,8 @@ from backend.app.validation.contracts import (
     ValidationProfile,
 )
 from httpx import ASGITransport, AsyncClient
-from sqlalchemy import select, text, update
-from sqlalchemy.engine import Connection
+from sqlalchemy import func, select, text, update
+from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -189,6 +222,70 @@ async def reconstruction_session() -> AsyncGenerator[AsyncSession, None]:
         async with engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         await engine.dispose()
+
+
+@pytest_asyncio.fixture
+async def modernization_session() -> AsyncGenerator[AsyncSession, None]:
+    schema = f"test_modernization_{uuid4().hex}"
+    settings = get_settings()
+    database_url = make_url(settings.database_url.get_secret_value())
+    if (
+        settings.app_env != "testing"
+        or database_url.drivername != "postgresql+asyncpg"
+        or database_url.username != "test"
+        or database_url.host != "127.0.0.1"
+        or database_url.port != 55432
+        or database_url.database != "test"
+    ):
+        pytest.fail(
+            "Modernization PostgreSQL integration tests require the isolated "
+            "127.0.0.1:55432 test database."
+        )
+    engine = create_async_engine(
+        settings.database_url.get_secret_value(),
+        poolclass=NullPool,
+        connect_args={"server_settings": {"search_path": schema}},
+    )
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+
+            def create_schema(sync_connection: Connection) -> None:
+                config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+                config.attributes["connection"] = sync_connection
+                command.upgrade(config, "d7b1c9a4f263")
+
+            await connection.run_sync(create_schema)
+        factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
+        async with factory() as session:
+            yield session
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_modernization_migration_downgrade_and_reupgrade(
+    modernization_session: AsyncSession,
+) -> None:
+    engine = modernization_session.bind
+    assert engine is not None
+    async with engine.begin() as connection:
+
+        def downgrade_and_reupgrade(sync_connection: Connection) -> None:
+            config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+            config.attributes["connection"] = sync_connection
+            command.downgrade(config, "f4a2d8e617bc")
+            command.upgrade(config, "d7b1c9a4f263")
+
+        await connection.run_sync(downgrade_and_reupgrade)
+        version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
+        modernization_table = await connection.scalar(
+            text("SELECT to_regclass('modernization_runs') IS NOT NULL")
+        )
+    assert version == "d7b1c9a4f263"
+    assert modernization_table is True
 
 
 async def make_job(
@@ -2668,3 +2765,1106 @@ async def test_behavior_ui_recovery_fences_stale_report_attempt(
     enriched_report = await analyze_reconstruction_behavior_ui(reconstruction_session, job_id)
     assert enriched_report.revision == 2
     assert enriched_report.parent_report_id == source_report.id
+
+
+@pytest.mark.asyncio
+async def test_modernization_admission_cancellation_and_parent_purge_lineage(
+    modernization_session: AsyncSession,
+) -> None:
+    job, report = await make_planning_ready_job(modernization_session)
+    await run_reconstruction_planning(modernization_session, job_id=job.id)
+    job = await modernization_session.get(ReconstructionJob, job.id)
+    assert job is not None
+    reconstruction_project = await modernization_session.get(
+        ReconstructionProject, job.reconstruction_project_id
+    )
+    plan = await modernization_session.scalar(
+        select(ReconstructionPlan).where(ReconstructionPlan.reconstruction_job_id == job.id)
+    )
+    assert reconstruction_project is not None
+    assert plan is not None
+    parent_project_id = reconstruction_project.project_id
+    reconstruction_job_id = job.id
+    created_by_user_id = reconstruction_project.created_by_user_id
+    analysis_report_id = report.id
+    analysis_report_sha256 = report.content_sha256
+    reconstruction_plan_id = plan.id
+    reconstruction_plan_sha256 = plan.content_sha256
+
+    job.status = ReconstructionJobStatus.SUCCEEDED
+    job.outcome = ReconstructionOutcome.SUCCESS
+    job.analysis_report_id = report.id
+    job.reconstruction_plan_id = plan.id
+    now = datetime.now(UTC)
+    manifest = {
+        "schema_version": 1,
+        "files": [
+            {
+                "path": "src/App.tsx",
+                "sha256": "a" * 64,
+                "size_bytes": 12,
+            }
+        ],
+    }
+    file_manifest_sha256 = hashlib.sha256(
+        json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    archive_sha256 = "b" * 64
+    archive_intent = StorageWriteIntent(
+        id=uuid4(),
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key=f"generated/{uuid4()}/archive.zip",
+        project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        state=StorageWriteIntentState.PUBLISHED,
+        write_started_at=now,
+        published_at=now,
+    )
+    manifest_intent = StorageWriteIntent(
+        id=uuid4(),
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key=f"generated/{uuid4()}/manifest.json",
+        project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        state=StorageWriteIntentState.PUBLISHED,
+        write_started_at=now,
+        published_at=now,
+    )
+    modernization_revision = GeneratedProjectRevision(
+        parent_project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        revision_number=1,
+        generation_attempt_number=1,
+        repair_attempt_number=None,
+        supersedes_revision_id=None,
+        source_manifest_sha256=job.manifest_sha256,
+        analysis_report_id=report.id,
+        analysis_report_revision=report.revision,
+        analysis_report_sha256=report.content_sha256,
+        reconstruction_plan_id=plan.id,
+        reconstruction_plan_revision=plan.revision,
+        reconstruction_plan_sha256=plan.content_sha256,
+        generator_version="m12.6-test-generator",
+        toolchain_metadata={"test": True},
+        file_manifest=manifest,
+        file_manifest_sha256=file_manifest_sha256,
+        archive_sha256=archive_sha256,
+        archive_size_bytes=100,
+        manifest_size_bytes=100,
+        archive_write_intent_id=archive_intent.id,
+        manifest_write_intent_id=manifest_intent.id,
+        outcome=ReconstructionOutcome.SUCCESS,
+        limitation_codes=[],
+    )
+    modernization_session.add_all([archive_intent, manifest_intent])
+    await modernization_session.flush()
+    modernization_session.add(modernization_revision)
+    await modernization_session.flush()
+    input_revision_id = modernization_revision.id
+    for profile in (
+        "generated_project_security",
+        "generated_project_typecheck",
+        "generated_project_build",
+    ):
+        modernization_session.add(
+            GeneratedProjectValidationResult(
+                parent_project_id=reconstruction_project.project_id,
+                reconstruction_job_id=job.id,
+                generated_project_revision_id=modernization_revision.id,
+                validation_attempt_number=1,
+                execution_id=uuid4(),
+                profile=profile,
+                profile_version="fixed-profile-v1",
+                runtime_version="docker-test-runtime-v1",
+                source_manifest_sha256=job.manifest_sha256,
+                archive_sha256=archive_sha256,
+                input_sha256="c" * 64,
+                status="succeeded",
+                exit_code=0,
+                cleanup_succeeded=True,
+                diagnostics=[],
+            )
+        )
+    await modernization_session.execute(
+        update(ProcessingOperation)
+        .where(
+            ProcessingOperation.reconstruction_job_id == reconstruction_job_id,
+            ProcessingOperation.operation_type.in_(
+                {
+                    ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                    ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                    ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                }
+            ),
+            ProcessingOperation.status.in_(
+                {
+                    ProcessingOperationStatus.PENDING,
+                    ProcessingOperationStatus.PROCESSING,
+                    ProcessingOperationStatus.RETRY_WAIT,
+                }
+            ),
+        )
+        .values(
+            status=ProcessingOperationStatus.COMPLETED,
+            lease_owner=None,
+            lease_expires_at=None,
+            next_attempt_at=None,
+            last_attempt_finished_at=now,
+        )
+    )
+    await modernization_session.commit()
+
+    first_run = await admit_modernization_run(
+        modernization_session,
+        parent_project_id=parent_project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        input_revision_id=input_revision_id,
+        created_by_user_id=created_by_user_id,
+    )
+    first_run_id = first_run.id
+    assert first_run.status == ModernizationRunStatus.QUEUED
+    first_operation = await modernization_session.scalar(
+        select(ProcessingOperation).where(ProcessingOperation.modernization_run_id == first_run_id)
+    )
+    assert first_operation is not None
+    assert first_operation.operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS
+    assert first_operation.project_id == parent_project_id
+    assert first_operation.reconstruction_job_id == reconstruction_job_id
+    assert first_operation.file_asset_id is None
+    await modernization_session.commit()
+
+    invalid_revision_run = ModernizationRun(
+        id=uuid4(),
+        parent_project_id=first_run.parent_project_id,
+        reconstruction_project_id=first_run.reconstruction_project_id,
+        reconstruction_job_id=first_run.reconstruction_job_id,
+        created_by_user_id=first_run.created_by_user_id,
+        input_revision_id=uuid4(),
+        input_archive_sha256=first_run.input_archive_sha256,
+        input_file_manifest_sha256=first_run.input_file_manifest_sha256,
+        source_manifest_sha256=first_run.source_manifest_sha256,
+        analysis_report_id=first_run.analysis_report_id,
+        analysis_report_revision=first_run.analysis_report_revision,
+        analysis_report_sha256=first_run.analysis_report_sha256,
+        reconstruction_plan_id=first_run.reconstruction_plan_id,
+        reconstruction_plan_revision=first_run.reconstruction_plan_revision,
+        reconstruction_plan_sha256=first_run.reconstruction_plan_sha256,
+        input_outcome=first_run.input_outcome,
+        partial_baseline_acknowledged=first_run.partial_baseline_acknowledged,
+        acknowledged_limitation_codes=list(first_run.acknowledged_limitation_codes),
+        status=ModernizationRunStatus.QUEUED,
+        attempt_count=0,
+    )
+    modernization_session.add(invalid_revision_run)
+    with pytest.raises(IntegrityError):
+        await modernization_session.flush()
+    await modernization_session.rollback()
+
+    duplicate_operation = ProcessingOperation(
+        id=uuid4(),
+        project_id=parent_project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        modernization_run_id=first_run_id,
+        operation_type=ProcessingOperationType.MODERNIZATION_ANALYSIS,
+        operation_key=f"duplicate-modernization-analysis:{first_run_id}",
+        status=ProcessingOperationStatus.PENDING,
+    )
+    modernization_session.add(duplicate_operation)
+    with pytest.raises(IntegrityError):
+        await modernization_session.flush()
+    await modernization_session.rollback()
+
+    parent_project = await modernization_session.get(Project, parent_project_id)
+    assert parent_project is not None
+    unrelated_project = Project(
+        workspace_id=parent_project.workspace_id,
+        name=f"Unrelated {uuid4()}",
+    )
+    modernization_session.add(unrelated_project)
+    await modernization_session.flush()
+    unrelated_project_id = unrelated_project.id
+    await modernization_session.commit()
+    mismatched_owner_operation = ProcessingOperation(
+        id=uuid4(),
+        project_id=unrelated_project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        modernization_run_id=first_run_id,
+        operation_type=ProcessingOperationType.MODERNIZATION_ANALYSIS,
+        operation_key=f"mismatched-modernization-owner:{first_run_id}",
+        status=ProcessingOperationStatus.PENDING,
+    )
+    modernization_session.add(mismatched_owner_operation)
+    with pytest.raises(IntegrityError):
+        await modernization_session.flush()
+    await modernization_session.rollback()
+
+    first_run = await modernization_session.get(ModernizationRun, first_run_id)
+    assert first_run is not None
+    first_run.source_manifest_sha256 = "d" * 64
+    with pytest.raises(ValueError, match="lineage.*immutable"):
+        await modernization_session.flush()
+    await modernization_session.rollback()
+
+    canceled_run = await cancel_modernization_run(
+        modernization_session,
+        parent_project_id=parent_project_id,
+        run_id=first_run_id,
+    )
+    assert canceled_run.status == ModernizationRunStatus.CANCELED
+    canceled_operation = await modernization_session.scalar(
+        select(ProcessingOperation).where(ProcessingOperation.modernization_run_id == first_run_id)
+    )
+    assert canceled_operation is not None
+    assert canceled_operation.status == ProcessingOperationStatus.CANCELLED
+    assert canceled_operation.lease_generation == 1
+    assert canceled_operation.lease_owner is None
+    await modernization_session.commit()
+    canceled_run.last_error = "tampered terminal evidence"
+    with pytest.raises(ValueError, match="terminal modernization run's lifecycle evidence"):
+        await modernization_session.flush()
+    await modernization_session.rollback()
+
+    second_run = await admit_modernization_run(
+        modernization_session,
+        parent_project_id=parent_project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        input_revision_id=input_revision_id,
+        created_by_user_id=created_by_user_id,
+    )
+    second_run_id = second_run.id
+    await modernization_session.commit()
+
+    claim = await claim_next_processing_operation(
+        modernization_session,
+        worker_id="modernization-integration-worker",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert claim is not None
+    assert claim.modernization_run_id == second_run_id
+    assert claim.operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS.value
+    await modernization_session.commit()
+    running_run = await modernization_session.get(ModernizationRun, second_run_id)
+    assert running_run is not None
+    assert running_run.status == ModernizationRunStatus.RUNNING
+    assert running_run.attempt_count == claim.attempt_count == 1
+    await modernization_session.commit()
+
+    canceled_running_run = await cancel_modernization_run(
+        modernization_session,
+        parent_project_id=parent_project_id,
+        run_id=second_run_id,
+    )
+    assert canceled_running_run.status == ModernizationRunStatus.CANCELED
+    canceled_running_operation = await modernization_session.scalar(
+        select(ProcessingOperation).where(ProcessingOperation.modernization_run_id == second_run_id)
+    )
+    assert canceled_running_operation is not None
+    assert canceled_running_operation.lease_generation == claim.lease_generation + 1
+    await modernization_session.commit()
+
+    stale_output = ModernizationAnalysisOutput(
+        run_id=second_run_id,
+        project_id=parent_project_id,
+        job_id=reconstruction_job_id,
+        input_revision_id=input_revision_id,
+        input_archive_sha256=archive_sha256,
+        input_file_manifest_sha256=file_manifest_sha256,
+        report_id=analysis_report_id,
+        report_sha256=analysis_report_sha256,
+        plan_id=reconstruction_plan_id,
+        plan_sha256=reconstruction_plan_sha256,
+        analysis_payload={},
+        analysis_sha256="e" * 64,
+        plan_payload={"schema_version": 1},
+        content_sha256="f" * 64,
+    )
+    with pytest.raises(ProcessingCompletionLeaseLostError):
+        await complete_modernization_analysis(modernization_session, claim, stale_output)
+    await modernization_session.rollback()
+
+    third_run = await admit_modernization_run(
+        modernization_session,
+        parent_project_id=parent_project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        input_revision_id=input_revision_id,
+        created_by_user_id=created_by_user_id,
+    )
+    third_run_id = third_run.id
+    await modernization_session.commit()
+    purge_plan = ModernizationPlan(
+        modernization_run_id=third_run_id,
+        revision=1,
+        payload={"schema_version": 1, "findings": []},
+        content_sha256="9" * 64,
+        payload_schema_version=1,
+        canonicalization_version=1,
+        analyzer_version="test-analyzer-v1",
+    )
+    modernization_session.add(purge_plan)
+    await modernization_session.flush()
+    purge_plan_id = purge_plan.id
+    await modernization_session.commit()
+
+    purge_operation = await request_project_deletion(
+        modernization_session, project_id=parent_project_id
+    )
+    repeated_purge_operation = await request_project_deletion(
+        modernization_session, project_id=parent_project_id
+    )
+    assert repeated_purge_operation.id == purge_operation.id
+    await modernization_session.commit()
+    assert purge_operation.operation_type == ProcessingOperationType.PROJECT_PURGE
+    canceled_by_purge = await modernization_session.scalar(
+        select(ModernizationRun).where(ModernizationRun.id == third_run_id)
+    )
+    assert canceled_by_purge is not None
+    assert canceled_by_purge.status == ModernizationRunStatus.CANCELED
+    canceled_by_purge_operation = await modernization_session.scalar(
+        select(ProcessingOperation).where(ProcessingOperation.modernization_run_id == third_run_id)
+    )
+    assert canceled_by_purge_operation is not None
+    assert canceled_by_purge_operation.status == ProcessingOperationStatus.CANCELLED
+    assert canceled_by_purge_operation.lease_generation == 1
+
+    source = await modernization_session.scalar(
+        select(ReconstructionJobSource).where(
+            ReconstructionJobSource.reconstruction_job_id == reconstruction_job_id
+        )
+    )
+    assert source is not None
+    asset = await modernization_session.get(FileAsset, source.file_asset_id)
+    assert asset is not None
+    file_purge_operation = ProcessingOperation(
+        file_asset_id=asset.id,
+        operation_type=ProcessingOperationType.FILE_PURGE,
+        operation_key=f"file-purge:{asset.id}",
+        status=ProcessingOperationStatus.COMPLETED,
+    )
+    modernization_session.add(file_purge_operation)
+    await modernization_session.flush()
+    asset.status = FileAssetStatus.DELETED
+    asset.deleted_at = now
+    asset.deletion_operation_id = file_purge_operation.id
+    asset.original_filename = None
+    asset.original_extension = None
+    asset.declared_media_type = None
+    asset.sha256 = None
+    asset.storage_backend = None
+    asset.storage_key = None
+    asset.size_bytes = 0
+    asset.ingestion_batch_id = None
+    asset.registration_operation_id = None
+    intents = (
+        await modernization_session.scalars(
+            select(StorageWriteIntent).where(StorageWriteIntent.project_id == parent_project_id)
+        )
+    ).all()
+    assert len(intents) >= 2
+    intent_ids = {intent.id for intent in intents}
+    intents[0].state = StorageWriteIntentState.PURGED
+    intents[0].purge_started_at = now
+    intents[0].purged_at = now
+
+    purge_operation.status = ProcessingOperationStatus.PROCESSING
+    purge_operation.attempt_count = 1
+    purge_operation.lease_generation = 1
+    purge_operation.lease_owner = "integration-project-purger"
+    purge_operation.lease_expires_at = now + timedelta(minutes=2)
+    await modernization_session.commit()
+
+    claim = ProcessingClaim(
+        operation_id=purge_operation.id,
+        file_asset_id=None,
+        operation_type=ProcessingOperationType.PROJECT_PURGE.value,
+        attempt_count=1,
+        lease_generation=1,
+        lease_owner="integration-project-purger",
+        lease_expires_at=now + timedelta(minutes=2),
+        project_id=parent_project_id,
+    )
+    session_factory = async_sessionmaker(
+        modernization_session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    with pytest.raises(FilePurgeError, match="Not every parent-project storage object"):
+        await _finalize_project_purge(claim, session_factory, intent_ids, set())
+    modernization_session.expire_all()
+    assert await modernization_session.get(ModernizationRun, third_run_id) is not None
+    assert await modernization_session.get(ModernizationPlan, purge_plan_id) is not None
+    remaining_intents = (
+        await modernization_session.scalars(
+            select(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))
+        )
+    ).all()
+    assert len(remaining_intents) == len(intent_ids)
+    for intent in remaining_intents:
+        intent.state = StorageWriteIntentState.PURGED
+        intent.purge_started_at = now
+        intent.purged_at = now
+    await modernization_session.commit()
+
+    await _finalize_project_purge(claim, session_factory, intent_ids, set())
+    modernization_session.expire_all()
+    await modernization_session.refresh(purge_operation)
+    assert purge_operation.status == ProcessingOperationStatus.COMPLETED
+    assert await modernization_session.get(ModernizationRun, first_run_id) is None
+    assert await modernization_session.get(ModernizationRun, second_run_id) is None
+    assert await modernization_session.get(ModernizationRun, third_run_id) is None
+    assert await modernization_session.get(ModernizationPlan, purge_plan_id) is None
+    assert (
+        await modernization_session.scalar(
+            select(ModernizationPlan.id).where(
+                ModernizationPlan.modernization_run_id.in_(
+                    [first_run_id, second_run_id, third_run_id]
+                )
+            )
+        )
+        is None
+    )
+    assert (
+        await modernization_session.scalar(
+            select(StorageWriteIntent.id).where(StorageWriteIntent.id.in_(intent_ids))
+        )
+        is None
+    )
+    await modernization_session.commit()
+    repeated_purge_operation = await request_project_deletion(
+        modernization_session, project_id=parent_project_id
+    )
+    assert repeated_purge_operation.id == purge_operation.id
+    assert repeated_purge_operation.status == ProcessingOperationStatus.COMPLETED
+
+
+async def make_running_modernization_claim(
+    session: AsyncSession,
+) -> tuple[UUID, UUID, ProcessingClaim, UUID, UUID, str, str]:
+    job, report = await make_planning_ready_job(session)
+    await run_reconstruction_planning(session, job_id=job.id)
+    job = await session.get(ReconstructionJob, job.id)
+    assert job is not None
+    reconstruction_project = await session.get(ReconstructionProject, job.reconstruction_project_id)
+    plan = await session.scalar(
+        select(ReconstructionPlan).where(ReconstructionPlan.reconstruction_job_id == job.id)
+    )
+    assert reconstruction_project is not None
+    assert plan is not None
+    job.status = ReconstructionJobStatus.SUCCEEDED
+    job.outcome = ReconstructionOutcome.SUCCESS
+    job.analysis_report_id = report.id
+    job.reconstruction_plan_id = plan.id
+
+    now = datetime.now(UTC)
+    manifest = {
+        "schema_version": 1,
+        "files": [{"path": "src/App.tsx", "sha256": "a" * 64, "size_bytes": 12}],
+    }
+    file_manifest_sha256 = hashlib.sha256(
+        json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
+    ).hexdigest()
+    archive_sha256 = "b" * 64
+    archive_intent = StorageWriteIntent(
+        id=uuid4(),
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key=f"generated/{uuid4()}/archive.zip",
+        project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        state=StorageWriteIntentState.PUBLISHED,
+        write_started_at=now,
+        published_at=now,
+    )
+    manifest_intent = StorageWriteIntent(
+        id=uuid4(),
+        backend="local",
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key=f"generated/{uuid4()}/manifest.json",
+        project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        state=StorageWriteIntentState.PUBLISHED,
+        write_started_at=now,
+        published_at=now,
+    )
+    revision = GeneratedProjectRevision(
+        parent_project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        revision_number=1,
+        generation_attempt_number=1,
+        repair_attempt_number=None,
+        supersedes_revision_id=None,
+        source_manifest_sha256=job.manifest_sha256,
+        analysis_report_id=report.id,
+        analysis_report_revision=report.revision,
+        analysis_report_sha256=report.content_sha256,
+        reconstruction_plan_id=plan.id,
+        reconstruction_plan_revision=plan.revision,
+        reconstruction_plan_sha256=plan.content_sha256,
+        generator_version="m12.6-test-generator",
+        toolchain_metadata={"test": True},
+        file_manifest=manifest,
+        file_manifest_sha256=file_manifest_sha256,
+        archive_sha256=archive_sha256,
+        archive_size_bytes=100,
+        manifest_size_bytes=100,
+        archive_write_intent_id=archive_intent.id,
+        manifest_write_intent_id=manifest_intent.id,
+        outcome=ReconstructionOutcome.SUCCESS,
+        limitation_codes=[],
+    )
+    session.add_all([archive_intent, manifest_intent])
+    await session.flush()
+    session.add(revision)
+    await session.flush()
+    for profile in (
+        "generated_project_security",
+        "generated_project_typecheck",
+        "generated_project_build",
+    ):
+        session.add(
+            GeneratedProjectValidationResult(
+                parent_project_id=reconstruction_project.project_id,
+                reconstruction_job_id=job.id,
+                generated_project_revision_id=revision.id,
+                validation_attempt_number=1,
+                execution_id=uuid4(),
+                profile=profile,
+                profile_version="fixed-profile-v1",
+                runtime_version="docker-test-runtime-v1",
+                source_manifest_sha256=job.manifest_sha256,
+                archive_sha256=archive_sha256,
+                input_sha256="c" * 64,
+                status="succeeded",
+                exit_code=0,
+                cleanup_succeeded=True,
+                diagnostics=[],
+            )
+        )
+    await session.execute(
+        update(ProcessingOperation)
+        .where(
+            ProcessingOperation.reconstruction_job_id == job.id,
+            ProcessingOperation.operation_type.in_(
+                {
+                    ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                    ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                    ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                }
+            ),
+            ProcessingOperation.status.in_(
+                {
+                    ProcessingOperationStatus.PENDING,
+                    ProcessingOperationStatus.PROCESSING,
+                    ProcessingOperationStatus.RETRY_WAIT,
+                }
+            ),
+        )
+        .values(
+            status=ProcessingOperationStatus.COMPLETED,
+            lease_owner=None,
+            lease_expires_at=None,
+            next_attempt_at=None,
+            last_attempt_finished_at=now,
+        )
+    )
+    await session.commit()
+
+    run = await admit_modernization_run(
+        session,
+        parent_project_id=reconstruction_project.project_id,
+        reconstruction_job_id=job.id,
+        input_revision_id=revision.id,
+        created_by_user_id=reconstruction_project.created_by_user_id,
+    )
+    parent_project_id = reconstruction_project.project_id
+    run_id = run.id
+    job_id = job.id
+    revision_id = revision.id
+    await session.commit()
+
+    claim = await claim_next_processing_operation(
+        session,
+        worker_id="modernization-concurrency-worker",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert claim is not None
+    assert claim.modernization_run_id == run_id
+    assert claim.operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS.value
+    await session.commit()
+    return (
+        parent_project_id,
+        run_id,
+        claim,
+        job_id,
+        revision_id,
+        archive_sha256,
+        file_manifest_sha256,
+    )
+
+
+@pytest.mark.asyncio
+async def test_modernization_cancellation_serializes_with_worker_failure(
+    modernization_session: AsyncSession,
+) -> None:
+    (
+        parent_project_id,
+        run_id,
+        claim,
+        job_id,
+        revision_id,
+        archive_sha256,
+        file_manifest_sha256,
+    ) = await make_running_modernization_claim(modernization_session)
+    schema = await modernization_session.scalar(text("SELECT current_schema()"))
+    assert schema is not None
+    settings = get_settings()
+    suffix = uuid4().hex
+    failure_application = f"m127-failure-{suffix}"
+    cancel_application = f"m127-cancel-{suffix}"
+    gate_table = f"test_failure_gate_{suffix}"
+    trigger_function = f"test_failure_gate_fn_{suffix}"
+    trigger_name = f"test_failure_gate_trigger_{suffix}"
+    operation_id = claim.operation_id
+    await modernization_session.execute(
+        text(f"CREATE TABLE {gate_table} (released boolean NOT NULL)")
+    )
+    await modernization_session.execute(text(f"INSERT INTO {gate_table} VALUES (false)"))
+    await modernization_session.execute(
+        text(
+            f"""CREATE FUNCTION {trigger_function}() RETURNS trigger LANGUAGE plpgsql AS $$
+            DECLARE gate_released boolean;
+            BEGIN
+                IF OLD.id = '{operation_id}'::uuid AND OLD.status = 'processing'
+                   AND NEW.status = 'failed' THEN
+                    LOOP
+                        PERFORM pg_sleep(0.02);
+                        SELECT released INTO gate_released FROM {gate_table};
+                        EXIT WHEN gate_released;
+                    END LOOP;
+                END IF;
+                RETURN NEW;
+            END;
+            $$"""
+        )
+    )
+    await modernization_session.execute(
+        text(
+            f"CREATE TRIGGER {trigger_name} BEFORE UPDATE ON processing_operations "
+            f"FOR EACH ROW EXECUTE FUNCTION {trigger_function}()"
+        )
+    )
+    await modernization_session.commit()
+
+    database_url = settings.database_url.get_secret_value()
+    failure_engine = create_async_engine(
+        database_url,
+        poolclass=NullPool,
+        connect_args={
+            "server_settings": {
+                "search_path": schema,
+                "application_name": failure_application,
+            }
+        },
+    )
+    cancel_engine = create_async_engine(
+        database_url,
+        poolclass=NullPool,
+        connect_args={
+            "server_settings": {
+                "search_path": schema,
+                "application_name": cancel_application,
+            }
+        },
+    )
+    failure_factory = async_sessionmaker(failure_engine, expire_on_commit=False, autoflush=False)
+    cancel_factory = async_sessionmaker(cancel_engine, expire_on_commit=False, autoflush=False)
+
+    async def fail_worker() -> ProcessingOperationStatus:
+        async with failure_factory() as session:
+            result = await transition_processing_failure(
+                session,
+                claim,
+                disposition=ProcessingFailureDisposition.PERMANENT,
+                error_code="TEST_FAILURE",
+                error_message="A controlled modernization worker failure.",
+                settings=settings,
+            )
+            return result.status
+
+    async def cancel_run() -> None:
+        async with cancel_factory() as session:
+            await cancel_modernization_run(
+                session,
+                parent_project_id=parent_project_id,
+                run_id=run_id,
+            )
+
+    async def wait_for_activity(
+        application_name: str,
+        *,
+        wait_event: str | None = None,
+        wait_event_type: str | None = None,
+    ) -> dict[str, object]:
+        deadline = asyncio.get_running_loop().time() + 10
+        while asyncio.get_running_loop().time() < deadline:
+            activity_result = await modernization_session.execute(
+                text(
+                    "SELECT wait_event, wait_event_type, query "
+                    "FROM pg_stat_activity WHERE application_name = :application_name"
+                ),
+                {"application_name": application_name},
+            )
+            activity = activity_result.mappings().one_or_none()
+            await modernization_session.commit()
+            if activity is not None and (
+                (wait_event is None or activity["wait_event"] == wait_event)
+                and (wait_event_type is None or activity["wait_event_type"] == wait_event_type)
+            ):
+                return dict(activity)
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"PostgreSQL backend {application_name} did not reach expected wait.")
+
+    failure_task = asyncio.create_task(fail_worker())
+    cancellation_task: asyncio.Task[None] | None = None
+    try:
+        await wait_for_activity(failure_application, wait_event="PgSleep")
+        cancellation_task = asyncio.create_task(cancel_run())
+        assert cancellation_task is not None
+        cancellation_wait = await wait_for_activity(
+            cancel_application,
+            wait_event_type="Lock",
+        )
+        assert "projects" in str(cancellation_wait["query"]).lower()
+
+        await modernization_session.execute(text(f"UPDATE {gate_table} SET released = true"))
+        await modernization_session.commit()
+        assert await asyncio.wait_for(failure_task, timeout=10) == ProcessingOperationStatus.FAILED
+        with pytest.raises(ModernizationRunNotCancelableError):
+            await asyncio.wait_for(cancellation_task, timeout=10)
+    finally:
+        await asyncio.wait_for(
+            modernization_session.execute(text(f"UPDATE {gate_table} SET released = true")),
+            timeout=10,
+        )
+        await asyncio.wait_for(modernization_session.commit(), timeout=10)
+        for task in (failure_task, cancellation_task):
+            if task is None:
+                continue
+            try:
+                await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=10)
+            except TimeoutError:
+                task.cancel()
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=5)
+        await failure_engine.dispose()
+        await cancel_engine.dispose()
+
+    modernization_session.expire_all()
+    persisted_run = await modernization_session.get(ModernizationRun, run_id)
+    persisted_operation = await modernization_session.get(ProcessingOperation, claim.operation_id)
+    assert persisted_run is not None
+    assert persisted_operation is not None
+    assert persisted_run.status == ModernizationRunStatus.FAILED
+    assert persisted_run.outcome == ModernizationOutcome.FAILURE
+    assert persisted_operation.status == ProcessingOperationStatus.FAILED
+    assert persisted_operation.lease_owner is None
+    assert persisted_operation.lease_expires_at is None
+
+    pinned_run = await modernization_session.get(ModernizationRun, run_id)
+    assert pinned_run is not None
+    stale_output = ModernizationAnalysisOutput(
+        run_id=run_id,
+        project_id=parent_project_id,
+        job_id=job_id,
+        input_revision_id=revision_id,
+        input_archive_sha256=archive_sha256,
+        input_file_manifest_sha256=file_manifest_sha256,
+        report_id=pinned_run.analysis_report_id,
+        report_sha256=pinned_run.analysis_report_sha256,
+        plan_id=pinned_run.reconstruction_plan_id,
+        plan_sha256=pinned_run.reconstruction_plan_sha256,
+        analysis_payload={},
+        analysis_sha256="e" * 64,
+        plan_payload={"schema_version": 1},
+        content_sha256="f" * 64,
+    )
+    await modernization_session.commit()
+    with pytest.raises(ProcessingCompletionLeaseLostError):
+        await complete_modernization_analysis(modernization_session, claim, stale_output)
+    await modernization_session.rollback()
+    assert (
+        await modernization_session.scalar(
+            select(ModernizationPlan.id).where(ModernizationPlan.modernization_run_id == run_id)
+        )
+        is None
+    )
+    await modernization_session.commit()
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await transition_processing_failure(
+            modernization_session,
+            claim,
+            disposition=ProcessingFailureDisposition.PERMANENT,
+            error_code="STALE_FAILURE",
+            error_message="A stale worker must not transition a terminal run.",
+            settings=settings,
+        )
+
+
+@pytest.mark.asyncio
+async def test_modernization_claim_serializes_with_cancellation(
+    modernization_session: AsyncSession,
+) -> None:
+    (
+        parent_project_id,
+        run_id,
+        stale_claim,
+        job_id,
+        revision_id,
+        archive_sha256,
+        file_manifest_sha256,
+    ) = await make_running_modernization_claim(modernization_session)
+    await modernization_session.execute(
+        update(ProcessingOperation)
+        .where(ProcessingOperation.id == stale_claim.operation_id)
+        .values(lease_expires_at=func.clock_timestamp() - timedelta(seconds=1))
+    )
+    await modernization_session.commit()
+
+    schema = await modernization_session.scalar(text("SELECT current_schema()"))
+    assert schema is not None
+    settings = get_settings()
+    database_url = settings.database_url.get_secret_value()
+    suffix = uuid4().hex
+    blocker_application = f"m127-claim-blocker-{suffix}"
+    cancel_application = f"m127-claim-cancel-{suffix}"
+    claim_application = f"m127-claim-worker-{suffix}"
+
+    def create_engine(application_name: str):
+        return create_async_engine(
+            database_url,
+            poolclass=NullPool,
+            connect_args={
+                "server_settings": {
+                    "search_path": schema,
+                    "application_name": application_name,
+                }
+            },
+        )
+
+    blocker_engine = create_engine(blocker_application)
+    cancel_engine = create_engine(cancel_application)
+    claim_engine = create_engine(claim_application)
+    blocker_factory = async_sessionmaker(blocker_engine, expire_on_commit=False, autoflush=False)
+    cancel_factory = async_sessionmaker(cancel_engine, expire_on_commit=False, autoflush=False)
+    claim_factory = async_sessionmaker(claim_engine, expire_on_commit=False, autoflush=False)
+    blocker_session = blocker_factory()
+    cancellation_task: asyncio.Task[ModernizationRun] | None = None
+    claim_task: asyncio.Task[ProcessingClaim | None] | None = None
+
+    async def cancel_run() -> ModernizationRun:
+        async with cancel_factory() as session:
+            return await cancel_modernization_run(
+                session,
+                parent_project_id=parent_project_id,
+                run_id=run_id,
+            )
+
+    async def claim_operation() -> ProcessingClaim | None:
+        async with claim_factory() as session:
+            return await claim_next_processing_operation(
+                session,
+                worker_id="modernization-racing-worker",
+                lease_seconds=60,
+                settings=settings,
+            )
+
+    async def wait_for_lock_wait(application_name: str) -> dict[str, object]:
+        deadline = asyncio.get_running_loop().time() + 10
+        while asyncio.get_running_loop().time() < deadline:
+            result = await modernization_session.execute(
+                text(
+                    "SELECT wait_event_type, wait_event, query "
+                    "FROM pg_stat_activity WHERE application_name = :application_name"
+                ),
+                {"application_name": application_name},
+            )
+            activity = result.mappings().one_or_none()
+            await modernization_session.commit()
+            if activity is not None and activity["wait_event_type"] == "Lock":
+                return dict(activity)
+            await asyncio.sleep(0.01)
+        raise AssertionError(f"PostgreSQL backend {application_name} did not reach a lock wait.")
+
+    try:
+        await blocker_session.begin()
+        locked_run = await blocker_session.scalar(
+            select(ModernizationRun).where(ModernizationRun.id == run_id).with_for_update()
+        )
+        assert locked_run is not None
+
+        cancellation_task = asyncio.create_task(cancel_run())
+        cancellation_wait = await wait_for_lock_wait(cancel_application)
+        assert "modernization_runs" in str(cancellation_wait["query"]).lower()
+
+        claim_task = asyncio.create_task(claim_operation())
+        claim_wait = await wait_for_lock_wait(claim_application)
+        # With the canonical order, the claim waits on Project behind cancellation. The old
+        # operation-first implementation instead holds ProcessingOperation and waits on the run.
+        assert "projects" in str(claim_wait["query"]).lower()
+
+        await asyncio.wait_for(blocker_session.commit(), timeout=10)
+        canceled_run = await asyncio.wait_for(cancellation_task, timeout=10)
+        assert canceled_run.status == ModernizationRunStatus.CANCELED
+        assert await asyncio.wait_for(claim_task, timeout=10) is None
+    finally:
+        if blocker_session.in_transaction():
+            with suppress(TimeoutError):
+                await asyncio.wait_for(blocker_session.rollback(), timeout=5)
+        for task in (cancellation_task, claim_task):
+            if task is not None:
+                try:
+                    await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=10)
+                except TimeoutError:
+                    task.cancel()
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(
+                            asyncio.gather(task, return_exceptions=True), timeout=5
+                        )
+        await blocker_session.close()
+        await blocker_engine.dispose()
+        await cancel_engine.dispose()
+        await claim_engine.dispose()
+
+    modernization_session.expire_all()
+    persisted_run = await modernization_session.get(ModernizationRun, run_id)
+    persisted_operation = await modernization_session.get(
+        ProcessingOperation, stale_claim.operation_id
+    )
+    assert persisted_run is not None
+    assert persisted_operation is not None
+    assert persisted_run.status == ModernizationRunStatus.CANCELED
+    assert persisted_run.outcome == ModernizationOutcome.CANCELED
+    assert persisted_operation.status == ProcessingOperationStatus.CANCELLED
+    assert persisted_operation.lease_generation > stale_claim.lease_generation
+    assert persisted_operation.lease_owner is None
+    assert persisted_operation.lease_expires_at is None
+    assert (
+        await modernization_session.scalar(
+            select(ModernizationPlan.id).where(ModernizationPlan.modernization_run_id == run_id)
+        )
+        is None
+    )
+    revision_ids = list(
+        await modernization_session.scalars(
+            select(GeneratedProjectRevision.id).where(
+                GeneratedProjectRevision.reconstruction_job_id == job_id
+            )
+        )
+    )
+    assert len(revision_ids) == 1
+    await modernization_session.commit()
+
+    stale_output = ModernizationAnalysisOutput(
+        run_id=run_id,
+        project_id=parent_project_id,
+        job_id=job_id,
+        input_revision_id=revision_id,
+        input_archive_sha256=archive_sha256,
+        input_file_manifest_sha256=file_manifest_sha256,
+        report_id=persisted_run.analysis_report_id,
+        report_sha256=persisted_run.analysis_report_sha256,
+        plan_id=persisted_run.reconstruction_plan_id,
+        plan_sha256=persisted_run.reconstruction_plan_sha256,
+        analysis_payload={},
+        analysis_sha256="e" * 64,
+        plan_payload={"schema_version": 1},
+        content_sha256="f" * 64,
+    )
+    with pytest.raises(ProcessingCompletionLeaseLostError):
+        await complete_modernization_analysis(modernization_session, stale_claim, stale_output)
+    await modernization_session.rollback()
+    assert (
+        await modernization_session.scalar(
+            select(ModernizationPlan.id).where(ModernizationPlan.modernization_run_id == run_id)
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_modernization_stale_worker_rejected_after_newer_attempt_claimed(
+    modernization_session: AsyncSession,
+) -> None:
+    (
+        parent_project_id,
+        run_id,
+        stale_claim,
+        job_id,
+        revision_id,
+        archive_sha256,
+        file_manifest_sha256,
+    ) = await make_running_modernization_claim(modernization_session)
+    await modernization_session.execute(
+        update(ProcessingOperation)
+        .where(ProcessingOperation.id == stale_claim.operation_id)
+        .values(lease_expires_at=func.clock_timestamp() - timedelta(seconds=1))
+    )
+    await modernization_session.commit()
+
+    current_claim = await claim_next_processing_operation(
+        modernization_session,
+        worker_id="modernization-newer-attempt-worker",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert current_claim is not None
+    assert current_claim.operation_id == stale_claim.operation_id
+    assert current_claim.attempt_count == stale_claim.attempt_count + 1
+    assert current_claim.lease_generation > stale_claim.lease_generation
+    assert current_claim.lease_owner != stale_claim.lease_owner
+
+    current_run = await modernization_session.get(ModernizationRun, run_id)
+    assert current_run is not None
+    stale_output = ModernizationAnalysisOutput(
+        run_id=run_id,
+        project_id=parent_project_id,
+        job_id=job_id,
+        input_revision_id=revision_id,
+        input_archive_sha256=archive_sha256,
+        input_file_manifest_sha256=file_manifest_sha256,
+        report_id=current_run.analysis_report_id,
+        report_sha256=current_run.analysis_report_sha256,
+        plan_id=current_run.reconstruction_plan_id,
+        plan_sha256=current_run.reconstruction_plan_sha256,
+        analysis_payload={},
+        analysis_sha256="e" * 64,
+        plan_payload={"schema_version": 1},
+        content_sha256="f" * 64,
+    )
+    await modernization_session.commit()
+
+    with pytest.raises(ProcessingCompletionLeaseLostError):
+        await complete_modernization_analysis(modernization_session, stale_claim, stale_output)
+    await modernization_session.rollback()
+
+    persisted_operation = await modernization_session.get(
+        ProcessingOperation, stale_claim.operation_id
+    )
+    persisted_run = await modernization_session.get(ModernizationRun, run_id)
+    assert persisted_operation is not None
+    assert persisted_run is not None
+    assert persisted_operation.status == ProcessingOperationStatus.PROCESSING
+    assert persisted_operation.lease_owner == current_claim.lease_owner
+    assert persisted_operation.lease_generation == current_claim.lease_generation
+    assert persisted_operation.attempt_count == current_claim.attempt_count
+    assert persisted_run.status == ModernizationRunStatus.RUNNING
+    assert persisted_run.attempt_count == current_claim.attempt_count
+    assert (
+        await modernization_session.scalar(
+            select(ModernizationPlan.id).where(ModernizationPlan.modernization_run_id == run_id)
+        )
+        is None
+    )

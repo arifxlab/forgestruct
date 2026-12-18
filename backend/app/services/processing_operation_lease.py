@@ -54,6 +54,7 @@ async def renew_processing_lease(
                 ProcessingOperation.file_asset_id == claim.file_asset_id,
                 ProcessingOperation.project_id == claim.project_id,
                 ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.modernization_run_id == claim.modernization_run_id,
                 ProcessingOperation.operation_type == operation_type,
                 ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
                 ProcessingOperation.lease_generation == claim.lease_generation,

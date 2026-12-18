@@ -64,6 +64,13 @@ from backend.app.services.json_csv_transformer import (
     JsonCsvTransformationResult,
     transform_json_file,
 )
+from backend.app.services.modernization_analysis import ModernizationAnalysisError
+from backend.app.services.modernization_execution import (
+    ModernizationExecutionIntegrityError,
+    ModernizationExecutionLeaseLostError,
+    analyze_modernization_claim,
+    complete_modernization_analysis,
+)
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
     FileAssetNotFoundError,
@@ -399,6 +406,24 @@ def _classify_failure(
             ProcessingFailureDisposition.RETRYABLE,
             "OUTPUT_PACKAGE_FAILED",
             "Output packaging failed and will be retried.",
+        )
+    if operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS:
+        if isinstance(error, ModernizationAnalysisError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "MODERNIZATION_ANALYSIS_LIMIT_EXCEEDED",
+                "The generated project exceeds supported deterministic analysis bounds.",
+            )
+        if isinstance(error, ModernizationExecutionIntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "MODERNIZATION_INPUT_INTEGRITY_ERROR",
+                "The pinned modernization input or lineage failed integrity verification.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "MODERNIZATION_ANALYSIS_FAILED",
+            "Modernization analysis failed and will be retried.",
         )
     if operation_type == ProcessingOperationType.CSV_EXTRACTION:
         if isinstance(error, CsvResourceLimitError):
@@ -775,6 +800,9 @@ class ProcessingOperationExecutor:
         if claim.operation_type == ProcessingOperationType.RECONSTRUCTION_PACKAGING.value:
             return await self._process_reconstruction_packaging_claim(claim)
 
+        if claim.operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS.value:
+            return await self._process_modernization_analysis_claim(claim)
+
         if claim.operation_type not in {
             ProcessingOperationType.PDF_EXTRACTION.value,
             ProcessingOperationType.DOCX_EXTRACTION.value,
@@ -1001,6 +1029,62 @@ class ProcessingOperationExecutor:
                     task.cancel()
             with suppress(asyncio.CancelledError, Exception):
                 await generation_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _process_modernization_analysis_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        lease_lost = asyncio.Event()
+        analysis_task = asyncio.create_task(
+            analyze_modernization_claim(
+                self._session_factory,
+                claim,
+                settings=self._settings,
+            )
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (analysis_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                analysis_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await analysis_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                output = await analysis_task
+            except ModernizationExecutionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            try:
+                async with self._session_factory() as session:
+                    await complete_modernization_analysis(session, claim, output)
+            except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (analysis_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await analysis_task
             with suppress(asyncio.CancelledError):
                 await renewal_task
 
