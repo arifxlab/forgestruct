@@ -1,3 +1,4 @@
+import asyncio
 import hashlib
 import importlib.util
 import json
@@ -12,6 +13,7 @@ from zipfile import ZipFile
 import backend.app.services.project_inventory_admission as project_inventory_admission
 import backend.app.services.reconstruction_behavior_analysis as reconstruction_behavior_analysis
 import backend.app.services.reconstruction_source_analysis as reconstruction_source_analysis
+import backend.app.services.reconstruction_workflow as reconstruction_workflow
 import pytest
 import pytest_asyncio
 from alembic.migration import MigrationContext
@@ -37,6 +39,7 @@ from backend.app.models.reconstruction import (
     AnalysisReport,
     ReconstructionJob,
     ReconstructionJobSource,
+    ReconstructionPlan,
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
@@ -76,6 +79,7 @@ from backend.app.services.reconstruction_workflow import (
     persist_enriched_analysis_report,
     persist_reconstruction_plan,
     recover_reconstruction_job,
+    run_reconstruction_planning,
     start_reconstruction_job,
 )
 from httpx import ASGITransport, AsyncClient
@@ -216,6 +220,64 @@ async def make_job(
         sources=[ReconstructionSourceSpec(asset.id, "index.html", "primary")],
     )
     return job, reconstruction_project, asset
+
+
+async def make_planning_ready_job(
+    session: AsyncSession,
+    *,
+    mode: ReconstructionMode = ReconstructionMode.RECONSTRUCTION,
+):
+    job, _, _ = await make_job(session, mode=mode)
+    await start_reconstruction_job(session, job.id)
+    for stage in (
+        ReconstructionStage.CLASSIFICATION,
+        ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+    ):
+        checkpoint = await begin_reconstruction_stage(session, job_id=job.id, stage=stage)
+        await complete_reconstruction_stage(
+            session,
+            job_id=job.id,
+            stage=stage,
+            attempt_number=checkpoint.attempt_count,
+        )
+    source_payload: dict[str, object] = {
+        "schema_version": 1,
+        "manifest_sha256": job.manifest_sha256,
+        "classification": {},
+        "entries": [],
+        "references": [],
+        "dependencies": [],
+        "limitations": [],
+        "findings": [],
+    }
+    source_report = await persist_analysis_report_only(
+        session,
+        job_id=job.id,
+        report_payload=source_payload,
+    )
+    behavior_checkpoint = await begin_reconstruction_stage(
+        session,
+        job_id=job.id,
+        stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+    )
+    enriched_report = await persist_enriched_analysis_report(
+        session,
+        job_id=job.id,
+        parent_report_id=source_report.id,
+        parent_report_sha256=source_report.content_sha256,
+        report_payload={
+            **source_payload,
+            "behavior_ui": {
+                "schema_version": 1,
+                "analyzer_version": "test-analyzer",
+                "source_manifest_sha256": job.manifest_sha256,
+                "evidence": [],
+                "limitations": [],
+            },
+        },
+        attempt_number=behavior_checkpoint.attempt_count,
+    )
+    return job, enriched_report
 
 
 async def make_behavior_job(session: AsyncSession, archive_bytes: bytes):
@@ -361,6 +423,202 @@ async def test_order_and_analysis_only_invariants(reconstruction_session: AsyncS
     completed = await complete_analysis_only_job(reconstruction_session, job_id)
     assert completed.status == ReconstructionJobStatus.SUCCEEDED
     assert completed.outcome == ReconstructionOutcome.ANALYSIS_ONLY
+
+
+@pytest.mark.asyncio
+async def test_planning_runner_persists_exact_report_lineage_and_replays_idempotently(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, enriched_report = await make_planning_ready_job(
+        reconstruction_session, mode=ReconstructionMode.ANALYSIS_ONLY
+    )
+
+    plan = await run_reconstruction_planning(reconstruction_session, job_id=job.id)
+    replayed = await run_reconstruction_planning(reconstruction_session, job_id=job.id)
+
+    assert plan.id == replayed.id
+    assert plan.revision == replayed.revision == 1
+    assert plan.analysis_report_id == enriched_report.id
+    assert plan.analysis_report_revision == enriched_report.revision == 2
+    assert plan.analysis_report_sha256 == enriched_report.content_sha256
+    assert plan.payload["lineage"]["analysis_report_id"] == str(enriched_report.id)
+    assert plan.payload["lineage"]["analysis_report_revision"] == 2
+    assert plan.payload["lineage"]["analysis_report_sha256"] == enriched_report.content_sha256
+    assert plan.payload["lineage"]["source_manifest_sha256"] == job.manifest_sha256
+    assert plan.payload["lineage"]["strategy"] == job.strategy.value
+
+    persisted_plans = (
+        await reconstruction_session.scalars(
+            select(ReconstructionPlan).where(ReconstructionPlan.reconstruction_job_id == job.id)
+        )
+    ).all()
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job.id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+        )
+    )
+    assert len(persisted_plans) == 1
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 1
+    assert checkpoint.checkpoint_data["analysis_report_id"] == str(enriched_report.id)
+    assert checkpoint.checkpoint_data["content_sha256"] == plan.content_sha256
+    await reconstruction_session.commit()
+    completed = await complete_analysis_only_job(reconstruction_session, job.id)
+    assert completed.status == ReconstructionJobStatus.SUCCEEDED
+    assert completed.outcome == ReconstructionOutcome.ANALYSIS_ONLY
+
+
+@pytest.mark.asyncio
+async def test_planning_failure_is_recorded_and_retry_reuses_pinned_report(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, enriched_report = await make_planning_ready_job(reconstruction_session)
+    original_planner = reconstruction_workflow.build_reconstruction_plan
+
+    def fail_planning(*args, **kwargs):
+        raise RuntimeError("deterministic planner failure")
+
+    monkeypatch.setattr(reconstruction_workflow, "build_reconstruction_plan", fail_planning)
+    with pytest.raises(RuntimeError, match="deterministic planner failure"):
+        await run_reconstruction_planning(reconstruction_session, job_id=job.id)
+
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job.id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.FAILED
+    assert checkpoint.attempt_count == 1
+    assert checkpoint.last_error_code == "planning_attempt_failed"
+    assert checkpoint.checkpoint_data["analysis_report_id"] == str(enriched_report.id)
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionPlan.id).where(ReconstructionPlan.reconstruction_job_id == job.id)
+        )
+        is None
+    )
+    await reconstruction_session.commit()
+
+    monkeypatch.setattr(reconstruction_workflow, "build_reconstruction_plan", original_planner)
+    plan = await run_reconstruction_planning(reconstruction_session, job_id=job.id)
+    assert plan.analysis_report_id == enriched_report.id
+    assert plan.revision == 1
+    retry_checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job.id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+        )
+    )
+    assert retry_checkpoint is not None
+    assert retry_checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert retry_checkpoint.attempt_count == 2
+    attempts = (
+        await reconstruction_session.scalars(
+            select(ReconstructionStageAttempt)
+            .where(ReconstructionStageAttempt.reconstruction_job_id == job.id)
+            .order_by(ReconstructionStageAttempt.attempt_number)
+        )
+    ).all()
+    assert len(attempts) == 1
+    assert attempts[0].stage == ReconstructionStage.PLANNING
+    assert attempts[0].error_code == "planning_attempt_failed"
+
+
+@pytest.mark.asyncio
+async def test_recovered_planning_attempt_fences_stale_worker(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _ = await make_planning_ready_job(reconstruction_session)
+    job_id = job.id
+    await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.PLANNING,
+    )
+    entered_persist = asyncio.Event()
+    release_persist = asyncio.Event()
+    original_persist = reconstruction_workflow.persist_reconstruction_plan
+
+    async def delayed_persist(*args, **kwargs):
+        entered_persist.set()
+        await release_persist.wait()
+        return await original_persist(*args, **kwargs)
+
+    monkeypatch.setattr(reconstruction_workflow, "persist_reconstruction_plan", delayed_persist)
+    stale_worker = asyncio.create_task(
+        run_reconstruction_planning(reconstruction_session, job_id=job_id)
+    )
+    await asyncio.wait_for(entered_persist.wait(), timeout=10)
+    factory = async_sessionmaker(
+        bind=reconstruction_session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    async with factory() as recovery_session:
+        recovered = await recover_reconstruction_job(recovery_session, job_id)
+        assert recovered.attempt_count == 2
+
+    release_persist.set()
+    with pytest.raises(ReconstructionStageTransitionError, match="stale"):
+        await stale_worker
+    monkeypatch.setattr(reconstruction_workflow, "persist_reconstruction_plan", original_persist)
+    plan = await run_reconstruction_planning(reconstruction_session, job_id=job_id)
+    assert plan.revision == 1
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 2
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionPlan.id).where(ReconstructionPlan.reconstruction_job_id == job_id)
+        )
+        == plan.id
+    )
+
+
+@pytest.mark.asyncio
+async def test_planning_rejects_a_missing_pinned_report_without_fallback(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _ = await make_planning_ready_job(reconstruction_session)
+    job_id = job.id
+    await reconstruction_session.execute(
+        update(ReconstructionJob)
+        .where(ReconstructionJob.id == job_id)
+        .values(analysis_report_id=None)
+    )
+    await reconstruction_session.commit()
+
+    with pytest.raises(
+        ReconstructionStageTransitionError, match="successfully finalized enriched report"
+    ):
+        await run_reconstruction_planning(reconstruction_session, job_id=job_id)
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionPlan.id).where(ReconstructionPlan.reconstruction_job_id == job_id)
+        )
+        is None
+    )
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionStageCheckpoint.id).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+            )
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio

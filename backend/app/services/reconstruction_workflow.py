@@ -37,6 +37,7 @@ from backend.app.services.reconstruction_artifact_hashing import (
     DEFAULT_PAYLOAD_SCHEMA_VERSION,
     canonical_artifact_sha256,
 )
+from backend.app.services.reconstruction_planning import build_reconstruction_plan
 
 _ROLE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _DRIVE_PREFIX_PATTERN = re.compile(r"[A-Za-z]:")
@@ -281,7 +282,10 @@ async def admit_reconstruction_job(
 
 async def _locked_job(session: AsyncSession, job_id: UUID) -> ReconstructionJob:
     job = await session.scalar(
-        select(ReconstructionJob).where(ReconstructionJob.id == job_id).with_for_update()
+        select(ReconstructionJob)
+        .where(ReconstructionJob.id == job_id)
+        .execution_options(populate_existing=True)
+        .with_for_update()
     )
     if job is None:
         raise ReconstructionJobNotFoundError("Reconstruction job not found.")
@@ -307,6 +311,7 @@ async def _checkpoint(
             ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
             ReconstructionStageCheckpoint.stage == stage,
         )
+        .execution_options(populate_existing=True)
         .with_for_update()
     )
 
@@ -458,6 +463,33 @@ async def begin_reconstruction_stage(
             checkpoint.finished_at = None
             checkpoint.last_error_code = None
             checkpoint.last_error = None
+        elif (
+            stage == ReconstructionStage.PLANNING
+            and checkpoint.status == ReconstructionCheckpointStatus.RUNNING
+            and job.current_stage == stage
+            and stage_input_data is not None
+            and isinstance(checkpoint.checkpoint_data, dict)
+            and all(
+                checkpoint.checkpoint_data.get(key) == value
+                for key, value in stage_input_data.items()
+            )
+        ):
+            return checkpoint
+        elif (
+            stage == ReconstructionStage.PLANNING
+            and checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+        ):
+            checkpoint_data = checkpoint.checkpoint_data or {}
+            if (
+                job.current_stage is not None
+                or checkpoint.max_attempts != max_attempts
+                or stage_input_data is None
+                or any(checkpoint_data.get(key) != value for key, value in stage_input_data.items())
+            ):
+                raise ReconstructionStageTransitionError(
+                    "A completed planning stage cannot be replayed with different inputs."
+                )
+            return checkpoint
         else:
             raise ReconstructionStageTransitionError(
                 "Only the next stage in lifecycle order or a failed stage can be started."
@@ -924,6 +956,96 @@ async def persist_reconstruction_plan(
         checkpoint.finished_at = datetime.now(UTC)
         job.current_stage = None
     return plan
+
+
+async def run_reconstruction_planning(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    max_attempts: int = 3,
+) -> ReconstructionPlan:
+    """Plan from the checkpoint-pinned enriched report and persist atomically."""
+    _ensure_inactive_transaction(session, "Reconstruction planning")
+    checkpoint = await begin_reconstruction_stage(
+        session,
+        job_id=job_id,
+        stage=ReconstructionStage.PLANNING,
+        max_attempts=max_attempts,
+    )
+    attempt_number = checkpoint.attempt_count
+    try:
+        checkpoint_data = checkpoint.checkpoint_data
+        if not isinstance(checkpoint_data, dict):
+            raise ReconstructionAnalysisArtifactError(
+                "The planning checkpoint has no pinned input lineage."
+            )
+        report_id_value = checkpoint_data.get("analysis_report_id")
+        report_sha256 = checkpoint_data.get("analysis_report_sha256")
+        source_manifest_sha256 = checkpoint_data.get("source_manifest_sha256")
+        strategy_value = checkpoint_data.get("strategy")
+        if (
+            not isinstance(report_id_value, str)
+            or not report_id_value
+            or not isinstance(report_sha256, str)
+            or not report_sha256
+            or not isinstance(source_manifest_sha256, str)
+            or not source_manifest_sha256
+            or not isinstance(strategy_value, str)
+            or not strategy_value
+        ):
+            raise ReconstructionAnalysisArtifactError(
+                "The planning checkpoint input lineage is malformed."
+            )
+        try:
+            report_id = UUID(report_id_value)
+            strategy = ReconstructionStrategy(strategy_value)
+        except ValueError as error:
+            raise ReconstructionAnalysisArtifactError(
+                "The planning checkpoint input lineage is invalid."
+            ) from error
+
+        report = await get_analysis_report_revision(
+            session,
+            job_id=job_id,
+            report_id=report_id,
+            content_sha256=report_sha256,
+        )
+        if report.revision <= 1 or report.source_manifest_sha256 != source_manifest_sha256:
+            raise ReconstructionAnalysisArtifactError(
+                "Planning requires the exact pinned enriched report revision."
+            )
+        await session.commit()
+        plan_result = build_reconstruction_plan(
+            report.payload,
+            job_id=str(job_id),
+            source_manifest_sha256=source_manifest_sha256,
+            analysis_report_id=str(report.id),
+            analysis_report_revision=report.revision,
+            analysis_report_sha256=report.content_sha256,
+            strategy=strategy,
+            report_payload_schema_version=report.payload_schema_version,
+            report_canonicalization_version=report.canonicalization_version,
+        )
+        return await persist_reconstruction_plan(
+            session,
+            job_id=job_id,
+            analysis_report_id=report.id,
+            analysis_report_sha256=report.content_sha256,
+            plan_payload=plan_result.payload,
+            attempt_number=attempt_number,
+        )
+    except Exception as error:
+        if session.in_transaction():
+            await session.rollback()
+        await fail_reconstruction_stage(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.PLANNING,
+            attempt_number=attempt_number,
+            error_code="planning_attempt_failed",
+            error=f"Planning attempt failed ({type(error).__name__}).",
+        )
+        raise
 
 
 async def get_analysis_report_revision(
