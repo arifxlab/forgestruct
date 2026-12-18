@@ -13,6 +13,7 @@ from zipfile import ZipFile
 import backend.app.services.project_inventory_admission as project_inventory_admission
 import backend.app.services.reconstruction_behavior_analysis as reconstruction_behavior_analysis
 import backend.app.services.reconstruction_source_analysis as reconstruction_source_analysis
+import backend.app.services.reconstruction_validation as reconstruction_validation
 import backend.app.services.reconstruction_workflow as reconstruction_workflow
 import pytest
 import pytest_asyncio
@@ -65,6 +66,7 @@ from backend.app.services.reconstruction_workflow import (
     ReconstructionSourceAssetNotFoundError,
     ReconstructionSourceSpec,
     ReconstructionStageTransitionError,
+    ReconstructionValidationExecutionError,
     admit_reconstruction_job,
     begin_reconstruction_stage,
     cancel_reconstruction_job,
@@ -80,7 +82,13 @@ from backend.app.services.reconstruction_workflow import (
     persist_reconstruction_plan,
     recover_reconstruction_job,
     run_reconstruction_planning,
+    run_reconstruction_validation,
     start_reconstruction_job,
+)
+from backend.app.validation.contracts import (
+    ValidationExecutionResult,
+    ValidationExecutionStatus,
+    ValidationProfile,
 )
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import select, text, update
@@ -278,6 +286,46 @@ async def make_planning_ready_job(
         attempt_number=behavior_checkpoint.attempt_count,
     )
     return job, enriched_report
+
+
+async def make_validation_ready_job(session: AsyncSession):
+    job, enriched_report = await make_planning_ready_job(session)
+    await run_reconstruction_planning(session, job_id=job.id)
+    generation_checkpoint = await begin_reconstruction_stage(
+        session,
+        job_id=job.id,
+        stage=ReconstructionStage.GENERATION,
+    )
+    await complete_reconstruction_stage(
+        session,
+        job_id=job.id,
+        stage=ReconstructionStage.GENERATION,
+        attempt_number=generation_checkpoint.attempt_count,
+    )
+    return job, enriched_report
+
+
+def make_validation_result(
+    job: ReconstructionJob,
+    profile: ValidationProfile,
+    *,
+    status: ValidationExecutionStatus = ValidationExecutionStatus.SUCCEEDED,
+    exit_code: int | None = 0,
+    cleanup_succeeded: bool = True,
+    diagnostics: tuple[str, ...] = (),
+) -> ValidationExecutionResult:
+    return ValidationExecutionResult(
+        execution_id=uuid4(),
+        profile=profile,
+        status=status,
+        exit_code=exit_code,
+        input_sha256="d" * 64,
+        source_manifest_sha256=job.manifest_sha256,
+        profile_version="fixed-static-profile-v1",
+        runtime_version="docker-runtime-test-v1",
+        diagnostics=diagnostics,
+        cleanup_succeeded=cleanup_succeeded,
+    )
 
 
 async def make_behavior_job(session: AsyncSession, archive_bytes: bytes):
@@ -615,6 +663,247 @@ async def test_planning_rejects_a_missing_pinned_report_without_fallback(
             select(ReconstructionStageCheckpoint.id).where(
                 ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
                 ReconstructionStageCheckpoint.stage == ReconstructionStage.PLANNING,
+            )
+        )
+        is None
+    )
+
+
+@pytest.mark.asyncio
+async def test_validation_runner_persists_bounded_lineage_and_replays_idempotently(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, enriched_report = await make_validation_ready_job(reconstruction_session)
+    calls = 0
+
+    async def execute_validation(session, *, job_id, profile):
+        nonlocal calls
+        calls += 1
+        assert job_id == job.id
+        return make_validation_result(job, profile)
+
+    monkeypatch.setattr(
+        reconstruction_validation,
+        "execute_reconstruction_validation",
+        execute_validation,
+    )
+    result = await run_reconstruction_validation(
+        reconstruction_session,
+        job_id=job.id,
+        profile=ValidationProfile.JAVASCRIPT_SYNTAX,
+    )
+    replayed = await run_reconstruction_validation(
+        reconstruction_session,
+        job_id=job.id,
+        profile=ValidationProfile.JAVASCRIPT_SYNTAX,
+    )
+
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job.id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
+        )
+    )
+    assert result == replayed
+    assert calls == 1
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 1
+    assert checkpoint.checkpoint_data["source_kind"] == "registered_uploads"
+    assert checkpoint.checkpoint_data["profile"] == ValidationProfile.JAVASCRIPT_SYNTAX.value
+    assert checkpoint.checkpoint_data["source_manifest_sha256"] == job.manifest_sha256
+    assert (
+        checkpoint.checkpoint_data["source_manifest_sha256"]
+        == enriched_report.source_manifest_sha256
+    )
+    assert checkpoint.checkpoint_data["input_sha256"] == "d" * 64
+    assert checkpoint.checkpoint_data["execution_id"] == str(result.execution_id)
+    assert checkpoint.checkpoint_data["cleanup_succeeded"] is True
+
+
+@pytest.mark.asyncio
+async def test_validation_failure_retry_pins_profile_and_preserves_prior_artifacts(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, enriched_report = await make_validation_ready_job(reconstruction_session)
+    job_id = job.id
+    enriched_report_id = enriched_report.id
+    initial_plan_id = job.reconstruction_plan_id
+    calls = 0
+
+    async def execute_validation(session, *, job_id, profile):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            return make_validation_result(
+                job,
+                profile,
+                status=ValidationExecutionStatus.FAILED,
+                exit_code=1,
+                diagnostics=("syntax error",),
+            )
+        return make_validation_result(job, profile)
+
+    monkeypatch.setattr(
+        reconstruction_validation,
+        "execute_reconstruction_validation",
+        execute_validation,
+    )
+    with pytest.raises(ReconstructionValidationExecutionError, match="did not complete"):
+        await run_reconstruction_validation(
+            reconstruction_session,
+            job_id=job_id,
+            profile=ValidationProfile.JAVASCRIPT_SYNTAX,
+        )
+
+    failed_checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
+        )
+    )
+    assert failed_checkpoint is not None
+    assert failed_checkpoint.status == ReconstructionCheckpointStatus.FAILED
+    assert failed_checkpoint.attempt_count == 1
+    assert failed_checkpoint.checkpoint_data["status"] == ValidationExecutionStatus.FAILED.value
+    assert failed_checkpoint.checkpoint_data["source_manifest_sha256"] == job.manifest_sha256
+    assert failed_checkpoint.checkpoint_data["diagnostics"] == ["syntax error"]
+    await reconstruction_session.commit()
+
+    with pytest.raises(ReconstructionStageTransitionError, match="originally pinned"):
+        await run_reconstruction_validation(
+            reconstruction_session,
+            job_id=job_id,
+            profile=ValidationProfile.TYPESCRIPT_SYNTAX,
+        )
+    assert calls == 1
+
+    result = await run_reconstruction_validation(
+        reconstruction_session,
+        job_id=job_id,
+        profile=ValidationProfile.JAVASCRIPT_SYNTAX,
+    )
+    assert result.status == ValidationExecutionStatus.SUCCEEDED
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 2
+    assert job.reconstruction_plan_id == initial_plan_id
+    assert job.analysis_report_id == enriched_report_id
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_recovered_validation_attempt_fences_stale_worker(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _ = await make_validation_ready_job(reconstruction_session)
+    job_id = job.id
+    source_manifest_sha256 = job.manifest_sha256
+    entered_runtime = asyncio.Event()
+    release_runtime = asyncio.Event()
+    calls = 0
+
+    async def delayed_validation(session, *, job_id, profile):
+        nonlocal calls
+        calls += 1
+        if calls == 1:
+            entered_runtime.set()
+            await release_runtime.wait()
+        return ValidationExecutionResult(
+            execution_id=uuid4(),
+            profile=profile,
+            status=ValidationExecutionStatus.SUCCEEDED,
+            exit_code=0,
+            input_sha256="d" * 64,
+            source_manifest_sha256=source_manifest_sha256,
+            profile_version="fixed-static-profile-v1",
+            runtime_version="docker-runtime-test-v1",
+            diagnostics=(),
+            cleanup_succeeded=True,
+        )
+
+    monkeypatch.setattr(
+        reconstruction_validation,
+        "execute_reconstruction_validation",
+        delayed_validation,
+    )
+    stale_worker = asyncio.create_task(
+        run_reconstruction_validation(
+            reconstruction_session,
+            job_id=job_id,
+            profile=ValidationProfile.TYPESCRIPT_SYNTAX,
+        )
+    )
+    await asyncio.wait_for(entered_runtime.wait(), timeout=10)
+    factory = async_sessionmaker(
+        bind=reconstruction_session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    async with factory() as recovery_session:
+        recovered = await recover_reconstruction_job(recovery_session, job_id)
+        assert recovered.attempt_count == 2
+
+    release_runtime.set()
+    with pytest.raises(ReconstructionStageTransitionError, match="stale"):
+        await stale_worker
+    result = await run_reconstruction_validation(
+        reconstruction_session,
+        job_id=job_id,
+        profile=ValidationProfile.TYPESCRIPT_SYNTAX,
+    )
+    assert result.status == ValidationExecutionStatus.SUCCEEDED
+    assert calls == 2
+    checkpoint = await reconstruction_session.scalar(
+        select(ReconstructionStageCheckpoint).where(
+            ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+            ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
+        )
+    )
+    assert checkpoint is not None
+    assert checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+    assert checkpoint.attempt_count == 2
+
+
+@pytest.mark.asyncio
+async def test_validation_runner_does_not_change_analysis_only_restrictions(
+    reconstruction_session: AsyncSession,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _, _ = await make_job(
+        reconstruction_session,
+        mode=ReconstructionMode.ANALYSIS_ONLY,
+    )
+    job_id = job.id
+
+    async def unexpected_validation(*args, **kwargs):
+        raise AssertionError("Analysis-only jobs must not invoke the validation broker.")
+
+    monkeypatch.setattr(
+        reconstruction_validation,
+        "execute_reconstruction_validation",
+        unexpected_validation,
+    )
+    with pytest.raises(ReconstructionStageTransitionError):
+        await run_reconstruction_validation(
+            reconstruction_session,
+            job_id=job_id,
+            profile=ValidationProfile.JAVASCRIPT_SYNTAX,
+        )
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionStageCheckpoint.id).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
             )
         )
         is None

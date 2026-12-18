@@ -15,6 +15,11 @@ x-application-environment: &application-environment
   STORAGE_BACKEND: local
   STORAGE_LOCAL_PATH: /var/lib/forgestruct/storage
   STAGING_LOCAL_PATH: /var/lib/forgestruct/staging
+  VALIDATION_BROKER_TOKEN: ""
+  VALIDATION_BROKER_TOKEN_FILE: ""
+  VALIDATION_TOKEN_SECRET_FILE: ""
+  VALIDATION_EXECUTOR_IMAGE: ""
+  DOCKER_SOCKET_GID: ""
 
 services:
   postgres:
@@ -193,11 +198,24 @@ services:
     read_only: true
     env_file:
       - ${FORGESTRUCT_ENV_FILE:-../../.env}
-    environment: *application-environment
+    environment:
+      <<: *application-environment
+      VALIDATION_BROKER_URL: http://validation-broker:8081
+      VALIDATION_BROKER_TOKEN_FILE: /run/secrets/validation_broker_token
+      VALIDATION_BROKER_MAX_REQUEST_BYTES: ${VALIDATION_MAX_REQUEST_BYTES:-17500000}
+      VALIDATION_MAX_FILES: ${VALIDATION_MAX_FILES:-256}
+      VALIDATION_MAX_FILE_BYTES: ${VALIDATION_MAX_FILE_BYTES:-4194304}
+      VALIDATION_MAX_SOURCE_BYTES: ${VALIDATION_MAX_SOURCE_BYTES:-16777216}
+      VALIDATION_MAX_MANIFEST_BYTES: ${VALIDATION_MAX_MANIFEST_BYTES:-262144}
+      VALIDATION_MAX_RESPONSE_BYTES: ${VALIDATION_MAX_OUTPUT_BYTES:-65536}
     command: ["python", "-m", "backend.app.workers.processing"]
     volumes:
       - storage_data:/var/lib/forgestruct/storage
       - staging_data:/var/lib/forgestruct/staging
+      - type: bind
+        source: ${VALIDATION_TOKEN_SECRET_DIRECTORY:?Set VALIDATION_TOKEN_SECRET_DIRECTORY}
+        target: /run/secrets
+        read_only: true
       - filesystem_gates_data:/var/lib/forgestruct/.forgestruct-gates
     depends_on:
       postgres:
@@ -213,11 +231,89 @@ services:
     networks:
       - forgestruct-data
       - forgestruct-edge
+      - forgestruct-validation-control
     security_opt:
       - no-new-privileges:true
     tmpfs:
       - /tmp:rw,noexec,nosuid,size=512m
     stop_grace_period: 150s
+
+  validation-broker:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.api
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+          pids: 64
+    init: true
+    read_only: true
+    user: "10001:10001"
+    group_add:
+      - "${DOCKER_SOCKET_GID:?Set DOCKER_SOCKET_GID for the Docker socket group}"
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    environment:
+      VALIDATION_BROKER_TOKEN_FILE: /run/secrets/validation_broker_token
+      VALIDATION_EXECUTOR_IMAGE: ${VALIDATION_EXECUTOR_IMAGE:-}
+      VALIDATION_DOCKER_HOST: unix:///var/run/docker.sock
+      VALIDATION_STAGING_DIRECTORY: /tmp/validation-broker
+      VALIDATION_MAX_REQUEST_BYTES: ${VALIDATION_MAX_REQUEST_BYTES:-17500000}
+      VALIDATION_MAX_UPLOAD_SECONDS: ${VALIDATION_MAX_UPLOAD_SECONDS:-30}
+      VALIDATION_MAX_FILES: ${VALIDATION_MAX_FILES:-256}
+      VALIDATION_MAX_FILE_BYTES: ${VALIDATION_MAX_FILE_BYTES:-4194304}
+      VALIDATION_MAX_SOURCE_BYTES: ${VALIDATION_MAX_SOURCE_BYTES:-16777216}
+      VALIDATION_MAX_MANIFEST_BYTES: ${VALIDATION_MAX_MANIFEST_BYTES:-262144}
+      VALIDATION_MAX_OUTPUT_BYTES: ${VALIDATION_MAX_OUTPUT_BYTES:-65536}
+      VALIDATION_MAX_EXECUTION_SECONDS: ${VALIDATION_MAX_EXECUTION_SECONDS:-60}
+      VALIDATION_CLEANUP_GRACE_SECONDS: ${VALIDATION_CLEANUP_GRACE_SECONDS:-5}
+      VALIDATION_MAX_CONCURRENT_EXECUTIONS: ${VALIDATION_MAX_CONCURRENT_EXECUTIONS:-2}
+      VALIDATION_MEMORY_LIMIT_BYTES: ${VALIDATION_MEMORY_LIMIT_BYTES:-268435456}
+      VALIDATION_CPU_LIMIT: ${VALIDATION_CPU_LIMIT:-0.5}
+      VALIDATION_PIDS_LIMIT: ${VALIDATION_PIDS_LIMIT:-64}
+      VALIDATION_SCRATCH_LIMIT_BYTES: ${VALIDATION_SCRATCH_LIMIT_BYTES:-16777216}
+    command:
+      - uvicorn
+      - backend.app.validation.broker_server:app
+      - --host
+      - 0.0.0.0
+      - --port
+      - "8081"
+      - --no-access-log
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - type: bind
+        source: ${VALIDATION_TOKEN_SECRET_DIRECTORY:?Set VALIDATION_TOKEN_SECRET_DIRECTORY}
+        target: /run/secrets
+        read_only: true
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8081/internal/v1/health', timeout=3)"
+      interval: 15s
+      timeout: 5s
+      retries: 3
+      start_period: 20s
+    networks:
+      - forgestruct-validation-control
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m,uid=10001,gid=10001,mode=0700
+    stop_grace_period: 20s
+
+  validation-executor-image:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.validation-executor
+    image: forgestruct-validation-executor:local
+    profiles: ["validation-build"]
 
   web:
     build:
@@ -265,3 +361,6 @@ networks:
     driver: bridge
   forgestruct-loopback:
     driver: bridge
+  forgestruct-validation-control:
+    driver: bridge
+    internal: true

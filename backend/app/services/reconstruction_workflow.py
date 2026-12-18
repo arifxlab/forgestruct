@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
 import re
@@ -38,6 +39,16 @@ from backend.app.services.reconstruction_artifact_hashing import (
     canonical_artifact_sha256,
 )
 from backend.app.services.reconstruction_planning import build_reconstruction_plan
+from backend.app.validation.contracts import (
+    ValidationExecutionResult,
+    ValidationExecutionStatus,
+    ValidationProfile,
+)
+from backend.app.validation.policy import (
+    ValidationLimits,
+    sanitize_diagnostic,
+    sanitize_diagnostics,
+)
 
 _ROLE_PATTERN = re.compile(r"[a-z][a-z0-9_-]{0,63}\Z")
 _DRIVE_PREFIX_PATTERN = re.compile(r"[A-Za-z]:")
@@ -88,6 +99,10 @@ class ReconstructionStageTransitionError(ReconstructionWorkflowError):
 
 class ReconstructionAnalysisArtifactError(ReconstructionWorkflowError):
     """Analysis-only completion is missing consistent report/plan evidence."""
+
+
+class ReconstructionValidationExecutionError(ReconstructionWorkflowError):
+    """An isolated validation attempt returned a sanitized non-success outcome."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -328,6 +343,7 @@ async def begin_reconstruction_stage(
     job_id: UUID,
     stage: ReconstructionStage,
     max_attempts: int = 3,
+    validation_profile: ValidationProfile | None = None,
 ) -> ReconstructionStageCheckpoint:
     _ensure_inactive_transaction(session, "Reconstruction stage start")
     if max_attempts <= 0:
@@ -417,6 +433,20 @@ async def begin_reconstruction_stage(
                 "source_manifest_sha256": job.manifest_sha256,
                 "strategy": job.strategy.value,
             }
+        elif stage == ReconstructionStage.VALIDATION:
+            if not isinstance(validation_profile, ValidationProfile):
+                raise ReconstructionStageTransitionError(
+                    "Validation requires a fixed server-defined profile."
+                )
+            stage_input_data = {
+                "source_kind": "registered_uploads",
+                "profile": validation_profile.value,
+                "source_manifest_sha256": job.manifest_sha256,
+            }
+        elif validation_profile is not None:
+            raise ReconstructionStageTransitionError(
+                "A validation profile can be selected only for the validation stage."
+            )
         checkpoint = await _checkpoint(session, job_id, stage)
         now = datetime.now(UTC)
         if checkpoint is None:
@@ -453,10 +483,18 @@ async def begin_reconstruction_stage(
                 raise ReconstructionStageTransitionError(
                     "Only the failed current stage can be retried."
                 )
-            if stage_input_data is not None and checkpoint.checkpoint_data != stage_input_data:
-                raise ReconstructionStageTransitionError(
-                    "A retry must use the stage's originally pinned input artifacts."
-                )
+            if stage_input_data is not None:
+                checkpoint_data = checkpoint.checkpoint_data or {}
+                if stage == ReconstructionStage.VALIDATION:
+                    inputs_match = all(
+                        checkpoint_data.get(key) == value for key, value in stage_input_data.items()
+                    )
+                else:
+                    inputs_match = checkpoint_data == stage_input_data
+                if not inputs_match:
+                    raise ReconstructionStageTransitionError(
+                        "A retry must use the stage's originally pinned input artifacts."
+                    )
             checkpoint.status = ReconstructionCheckpointStatus.RUNNING
             checkpoint.attempt_count += 1
             checkpoint.started_at = now
@@ -488,6 +526,33 @@ async def begin_reconstruction_stage(
             ):
                 raise ReconstructionStageTransitionError(
                     "A completed planning stage cannot be replayed with different inputs."
+                )
+            return checkpoint
+        elif (
+            stage == ReconstructionStage.VALIDATION
+            and checkpoint.status == ReconstructionCheckpointStatus.RUNNING
+            and job.current_stage == stage
+            and isinstance(checkpoint.checkpoint_data, dict)
+            and stage_input_data is not None
+            and all(
+                checkpoint.checkpoint_data.get(key) == value
+                for key, value in stage_input_data.items()
+            )
+        ):
+            return checkpoint
+        elif (
+            stage == ReconstructionStage.VALIDATION
+            and checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
+        ):
+            checkpoint_data = checkpoint.checkpoint_data or {}
+            if (
+                job.current_stage is not None
+                or checkpoint.max_attempts != max_attempts
+                or stage_input_data is None
+                or any(checkpoint_data.get(key) != value for key, value in stage_input_data.items())
+            ):
+                raise ReconstructionStageTransitionError(
+                    "A completed validation stage cannot be replayed with different inputs."
                 )
             return checkpoint
         else:
@@ -542,6 +607,7 @@ async def fail_reconstruction_stage(
     attempt_number: int,
     error_code: str,
     error: str,
+    checkpoint_data: dict[str, object] | None = None,
 ) -> ReconstructionStageCheckpoint:
     _ensure_inactive_transaction(session, "Reconstruction stage failure recording")
     async with session.begin():
@@ -568,6 +634,8 @@ async def fail_reconstruction_stage(
             )
         )
         checkpoint.status = ReconstructionCheckpointStatus.FAILED
+        if checkpoint_data is not None:
+            checkpoint.checkpoint_data = checkpoint_data
         checkpoint.finished_at = now
         checkpoint.last_error_code = error_code[:100]
         checkpoint.last_error = error[:2000]
@@ -1044,6 +1112,170 @@ async def run_reconstruction_planning(
             attempt_number=attempt_number,
             error_code="planning_attempt_failed",
             error=f"Planning attempt failed ({type(error).__name__}).",
+        )
+        raise
+
+
+def _validation_checkpoint_data(
+    pinned_inputs: Mapping[str, object],
+    result: ValidationExecutionResult,
+) -> dict[str, object]:
+    checkpoint_data = dict(pinned_inputs)
+    diagnostics = list(
+        sanitize_diagnostics(
+            result.diagnostics,
+            ValidationLimits(max_output_bytes=8192),
+        )[:20]
+    )
+    checkpoint_data.update(
+        {
+            "execution_id": str(result.execution_id),
+            "status": result.status.value,
+            "exit_code": result.exit_code,
+            "input_sha256": result.input_sha256,
+            "source_manifest_sha256": result.source_manifest_sha256,
+            "profile_version": sanitize_diagnostic(result.profile_version, max_chars=64),
+            "runtime_version": sanitize_diagnostic(result.runtime_version, max_chars=128),
+            "cleanup_succeeded": result.cleanup_succeeded,
+            "diagnostics": diagnostics,
+        }
+    )
+    encoded = json.dumps(checkpoint_data, ensure_ascii=True, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 16_384:
+        checkpoint_data["diagnostics"] = []
+        encoded = json.dumps(checkpoint_data, ensure_ascii=True, separators=(",", ":"))
+    if len(encoded.encode("utf-8")) > 16_384:
+        raise ReconstructionStageTransitionError(
+            "Validation result metadata exceeds its persistence bound."
+        )
+    return checkpoint_data
+
+
+def _validation_result_from_checkpoint(
+    checkpoint_data: Mapping[str, object],
+) -> ValidationExecutionResult:
+    try:
+        result = ValidationExecutionResult.model_validate_json(
+            json.dumps(
+                {
+                    "execution_id": checkpoint_data["execution_id"],
+                    "profile": checkpoint_data["profile"],
+                    "status": checkpoint_data["status"],
+                    "exit_code": checkpoint_data["exit_code"],
+                    "input_sha256": checkpoint_data["input_sha256"],
+                    "source_manifest_sha256": checkpoint_data["source_manifest_sha256"],
+                    "profile_version": checkpoint_data["profile_version"],
+                    "runtime_version": checkpoint_data["runtime_version"],
+                    "diagnostics": checkpoint_data.get("diagnostics", []),
+                    "cleanup_succeeded": checkpoint_data["cleanup_succeeded"],
+                }
+            )
+        )
+    except (KeyError, TypeError, ValueError) as error:
+        raise ReconstructionStageTransitionError(
+            "The completed validation checkpoint result is malformed."
+        ) from error
+    if result.status != ValidationExecutionStatus.SUCCEEDED or not result.cleanup_succeeded:
+        raise ReconstructionStageTransitionError(
+            "A completed validation checkpoint does not contain a successful result."
+        )
+    return result
+
+
+async def run_reconstruction_validation(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    profile: ValidationProfile,
+    max_attempts: int = 3,
+) -> ValidationExecutionResult:
+    """Run the fixed validation stage and persist only bounded, fenced metadata."""
+
+    _ensure_inactive_transaction(session, "Reconstruction validation")
+    checkpoint = await begin_reconstruction_stage(
+        session,
+        job_id=job_id,
+        stage=ReconstructionStage.VALIDATION,
+        max_attempts=max_attempts,
+        validation_profile=profile,
+    )
+    checkpoint_data = checkpoint.checkpoint_data
+    if not isinstance(checkpoint_data, dict):
+        raise ReconstructionStageTransitionError(
+            "The validation checkpoint has no pinned input lineage."
+        )
+    if checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED:
+        return _validation_result_from_checkpoint(checkpoint_data)
+
+    attempt_number = checkpoint.attempt_count
+    try:
+        from backend.app.services.reconstruction_validation import (
+            execute_reconstruction_validation,
+        )
+
+        result = await execute_reconstruction_validation(
+            session,
+            job_id=job_id,
+            profile=profile,
+        )
+        if result.profile != profile or result.source_manifest_sha256 != checkpoint_data.get(
+            "source_manifest_sha256"
+        ):
+            raise ReconstructionStageTransitionError(
+                "Validation result lineage does not match the pinned job source."
+            )
+
+        result_data = _validation_checkpoint_data(checkpoint_data, result)
+        if (
+            result.status != ValidationExecutionStatus.SUCCEEDED
+            or result.exit_code != 0
+            or not result.cleanup_succeeded
+        ):
+            await fail_reconstruction_stage(
+                session,
+                job_id=job_id,
+                stage=ReconstructionStage.VALIDATION,
+                attempt_number=attempt_number,
+                error_code="validation_execution_failed",
+                error="Isolated validation did not complete successfully.",
+                checkpoint_data=result_data,
+            )
+            raise ReconstructionValidationExecutionError(
+                "Isolated validation did not complete successfully."
+            )
+
+        await complete_reconstruction_stage(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.VALIDATION,
+            attempt_number=attempt_number,
+            checkpoint_data=result_data,
+        )
+        return result
+    except ReconstructionValidationExecutionError:
+        raise
+    except asyncio.CancelledError:
+        if session.in_transaction():
+            await session.rollback()
+        await fail_reconstruction_stage(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.VALIDATION,
+            attempt_number=attempt_number,
+            error_code="validation_attempt_canceled",
+            error="Validation attempt was canceled before successful completion.",
+        )
+        raise
+    except Exception as error:
+        if session.in_transaction():
+            await session.rollback()
+        await fail_reconstruction_stage(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.VALIDATION,
+            attempt_number=attempt_number,
+            error_code="validation_attempt_failed",
+            error=f"Validation attempt failed ({type(error).__name__}).",
         )
         raise
 

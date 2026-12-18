@@ -100,7 +100,7 @@ The PLANNING stage calls the pure planner using its exact verified enriched repo
 
 ### ✓ Step 3: Record the milestone and complete verification
 The worktree-local plan and approved M12.4 documents describe the delivered planning contract and verification without altering earlier milestones.
-- Update `.junie/plans/m12-reconstruction-architecture-contract.md` to mark Steps 1–2 and Step 3 status accurately, record planner behavior and verification, and leave M12.5+ pending.
+- Update `.junie/plans/m12-reconstruction-architecture-contract.md` to mark Steps 1–2 and Step 3 status accurately, record planner behavior and verification, and leave later milestones pending. M12.5 isolated validation status is tracked separately in `.junie/plans/m12-5-isolated-validation-boundary.md`; M12.6+ remain pending.
 - Update `docs/M12.4_BEHAVIOR_UI_ANALYSIS_AND_PLANNING.md` and `docs/M12_RECONSTRUCTION_ARCHITECTURE.md` only where needed to document the implemented payload/hash contract and stage integration.
 - Run focused planner unit and PostgreSQL reconstruction integration tests plus relevant source-analysis, inventory, and project-inventory regressions.
 - Run Ruff check/format on changed files, backend Mypy, Alembic single-head and applicable migration checks, and `git diff --check`; confirm no migration is needed and the original checkout remains untouched.
