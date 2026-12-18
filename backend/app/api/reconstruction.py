@@ -1,16 +1,18 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Response, status
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app.core.auth import get_current_user
 from backend.app.core.authorization import require_project_reader, require_project_writer
-from backend.app.db.session import get_db_session
+from backend.app.db.session import AsyncSessionFactory, get_db_session
 from backend.app.models.reconstruction import (
     AnalysisReport,
+    GeneratedProjectRevision,
+    OutputPackage,
     ReconstructionJob,
     ReconstructionPlan,
     ReconstructionProject,
@@ -18,6 +20,8 @@ from backend.app.models.reconstruction import (
 from backend.app.models.user import User
 from backend.app.schemas.reconstruction import (
     AnalysisReportResponse,
+    GeneratedProjectRevisionResponse,
+    OutputPackageResponse,
     ReconstructionAnalysisArtifactsResponse,
     ReconstructionJobCreate,
     ReconstructionJobResponse,
@@ -26,6 +30,8 @@ from backend.app.schemas.reconstruction import (
     ReconstructionProjectResponse,
 )
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
+from backend.app.services.reconstruction_generation_service import load_generated_project_archive
+from backend.app.services.reconstruction_packaging_service import load_output_package_archive
 from backend.app.services.reconstruction_workflow import (
     ReconstructionAnalysisArtifactError,
     ReconstructionProjectNotAvailableError,
@@ -209,6 +215,201 @@ def _job_query(project_id: UUID, session_id: UUID, job_id: UUID) -> Select[Recon
             ReconstructionProject.id == session_id,
             ReconstructionJob.id == job_id,
         )
+    )
+
+
+def _generated_revision_query(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+) -> Select[GeneratedProjectRevision]:
+    return (
+        select(GeneratedProjectRevision)
+        .join(
+            ReconstructionJob,
+            ReconstructionJob.id == GeneratedProjectRevision.reconstruction_job_id,
+        )
+        .join(
+            ReconstructionProject,
+            ReconstructionProject.id == ReconstructionJob.reconstruction_project_id,
+        )
+        .where(
+            ReconstructionProject.project_id == project_id,
+            ReconstructionProject.id == reconstruction_project_id,
+            ReconstructionJob.id == job_id,
+            GeneratedProjectRevision.parent_project_id == project_id,
+        )
+    )
+
+
+def _output_package_query(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+) -> Select[OutputPackage]:
+    return (
+        select(OutputPackage)
+        .join(ReconstructionJob, ReconstructionJob.id == OutputPackage.reconstruction_job_id)
+        .join(
+            ReconstructionProject,
+            ReconstructionProject.id == ReconstructionJob.reconstruction_project_id,
+        )
+        .where(
+            ReconstructionProject.project_id == project_id,
+            ReconstructionProject.id == reconstruction_project_id,
+            ReconstructionJob.id == job_id,
+            OutputPackage.parent_project_id == project_id,
+        )
+    )
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/generated-revisions",
+    response_model=list[GeneratedProjectRevisionResponse],
+    dependencies=[Depends(require_project_reader)],
+)
+async def list_generated_project_revisions_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[GeneratedProjectRevisionResponse]:
+    revisions = (
+        await session.scalars(
+            _generated_revision_query(project_id, reconstruction_project_id, job_id).order_by(
+                GeneratedProjectRevision.revision_number
+            )
+        )
+    ).all()
+    return [GeneratedProjectRevisionResponse.model_validate(item) for item in revisions]
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/generated-revisions/{revision_id}",
+    response_model=GeneratedProjectRevisionResponse,
+    dependencies=[Depends(require_project_reader)],
+)
+async def get_generated_project_revision_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    revision_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> GeneratedProjectRevisionResponse:
+    revision = await session.scalar(
+        _generated_revision_query(project_id, reconstruction_project_id, job_id).where(
+            GeneratedProjectRevision.id == revision_id
+        )
+    )
+    if revision is None:
+        raise HTTPException(status_code=404, detail="Generated project revision not found.")
+    return GeneratedProjectRevisionResponse.model_validate(revision)
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/generated-revisions/{revision_id}/archive",
+    response_class=Response,
+    dependencies=[Depends(require_project_reader)],
+)
+async def download_generated_project_revision_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    revision_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    revision_exists = await session.scalar(
+        _generated_revision_query(project_id, reconstruction_project_id, job_id)
+        .where(GeneratedProjectRevision.id == revision_id)
+        .with_only_columns(GeneratedProjectRevision.id)
+    )
+    if revision_exists is None:
+        raise HTTPException(status_code=404, detail="Generated project revision not found.")
+    revision, archive_bytes = await load_generated_project_archive(
+        AsyncSessionFactory,
+        revision_id,
+    )
+    return Response(
+        content=archive_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": (
+                f'attachment; filename="generated-project-revision-{revision.revision_number}.zip"'
+            )
+        },
+    )
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/output-packages",
+    response_model=list[OutputPackageResponse],
+    dependencies=[Depends(require_project_reader)],
+)
+async def list_output_packages_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[OutputPackageResponse]:
+    packages = (
+        await session.scalars(
+            _output_package_query(project_id, reconstruction_project_id, job_id).order_by(
+                OutputPackage.created_at,
+                OutputPackage.id,
+            )
+        )
+    ).all()
+    return [OutputPackageResponse.model_validate(package) for package in packages]
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/output-packages/{package_id}",
+    response_model=OutputPackageResponse,
+    dependencies=[Depends(require_project_reader)],
+)
+async def get_output_package_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    package_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> OutputPackageResponse:
+    package = await session.scalar(
+        _output_package_query(project_id, reconstruction_project_id, job_id).where(
+            OutputPackage.id == package_id
+        )
+    )
+    if package is None:
+        raise HTTPException(status_code=404, detail="Output package not found.")
+    return OutputPackageResponse.model_validate(package)
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/output-packages/{package_id}/archive",
+    response_class=Response,
+    dependencies=[Depends(require_project_reader)],
+)
+async def download_output_package_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    package_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> Response:
+    package_exists = await session.scalar(
+        _output_package_query(project_id, reconstruction_project_id, job_id)
+        .where(OutputPackage.id == package_id)
+        .with_only_columns(OutputPackage.id)
+    )
+    if package_exists is None:
+        raise HTTPException(status_code=404, detail="Output package not found.")
+    package, archive_bytes = await load_output_package_archive(AsyncSessionFactory, package_id)
+    return Response(
+        content=archive_bytes,
+        media_type="application/zip",
+        headers={
+            "Content-Disposition": f'attachment; filename="reconstruction-output-{package.id}.zip"'
+        },
     )
 
 

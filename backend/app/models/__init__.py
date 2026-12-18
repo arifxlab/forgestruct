@@ -18,10 +18,14 @@ from backend.app.models.project import Project
 from backend.app.models.project_inventory import ProjectInventory
 from backend.app.models.reconstruction import (
     AnalysisReport,
+    GeneratedProjectRevision,
+    GeneratedProjectValidationResult,
+    OutputPackage,
     ReconstructionJob,
     ReconstructionJobSource,
     ReconstructionPlan,
     ReconstructionProject,
+    ReconstructionRepairAttempt,
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
@@ -52,6 +56,10 @@ __all__ = [
     "Project",
     "ProjectInventory",
     "AnalysisReport",
+    "GeneratedProjectRevision",
+    "GeneratedProjectValidationResult",
+    "OutputPackage",
+    "ReconstructionRepairAttempt",
     "ReconstructionJob",
     "ReconstructionJobSource",
     "ReconstructionPlan",

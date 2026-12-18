@@ -130,6 +130,8 @@ async def inventory_file_asset(
     capture_text_suffixes: frozenset[str] = frozenset(),
     max_text_file_bytes: int = 0,
     max_total_text_bytes: int = 0,
+    capture_all_contents: bool = False,
+    max_total_content_bytes: int = 0,
 ) -> ProjectInventoryResult:
     """Inspect an immutable temporary copy of a registered file asset."""
 
@@ -184,6 +186,8 @@ async def inventory_file_asset(
                 capture_text_suffixes=capture_text_suffixes,
                 max_text_file_bytes=max_text_file_bytes,
                 max_total_text_bytes=max_total_text_bytes,
+                capture_all_contents=capture_all_contents,
+                max_total_content_bytes=max_total_content_bytes,
             )
         )
         try:

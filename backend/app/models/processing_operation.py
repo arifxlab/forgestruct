@@ -25,6 +25,8 @@ from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
+    from backend.app.models.project import Project
+    from backend.app.models.reconstruction import ReconstructionJob
 
 
 class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
@@ -76,6 +78,31 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "operation_key",
             name="uq_processing_operations_file_asset_type_key",
         ),
+        UniqueConstraint(
+            "project_id",
+            "operation_type",
+            "operation_key",
+            name="uq_processing_operations_project_type_key",
+        ),
+        UniqueConstraint(
+            "reconstruction_job_id",
+            "operation_type",
+            "operation_key",
+            name="uq_processing_operations_reconstruction_job_type_key",
+        ),
+        CheckConstraint(
+            "(operation_type = 'project_purge' AND file_asset_id IS NULL "
+            "AND project_id IS NOT NULL AND reconstruction_job_id IS NULL) OR "
+            "(operation_type IN ('reconstruction_generation', 'reconstruction_validation', "
+            "'reconstruction_packaging') "
+            "AND file_asset_id IS NULL "
+            "AND project_id IS NOT NULL AND reconstruction_job_id IS NOT NULL) OR "
+            "(operation_type NOT IN ('project_purge', 'reconstruction_generation', "
+            "'reconstruction_validation', 'reconstruction_packaging') "
+            "AND file_asset_id IS NOT NULL AND project_id IS NULL "
+            "AND reconstruction_job_id IS NULL)",
+            name="owner_consistent",
+        ),
         Index(
             "ix_processing_operations_status_next_attempt",
             "status",
@@ -89,9 +116,21 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         Index("ix_processing_operations_created_at", "created_at"),
     )
 
-    file_asset_id: Mapped[UUID] = mapped_column(
+    file_asset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("file_assets.id", ondelete="CASCADE"),
-        nullable=False,
+        nullable=True,
+        index=True,
+    )
+
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+
+    reconstruction_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"),
+        nullable=True,
         index=True,
     )
 
@@ -178,8 +217,14 @@ class ProcessingOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=True,
     )
 
-    file_asset: Mapped[FileAsset] = relationship(
+    file_asset: Mapped[FileAsset | None] = relationship(
         "FileAsset",
         back_populates="processing_operations",
         foreign_keys=[file_asset_id],
+    )
+
+    project: Mapped[Project | None] = relationship("Project", foreign_keys=[project_id])
+    reconstruction_job: Mapped[ReconstructionJob | None] = relationship(
+        "ReconstructionJob",
+        foreign_keys=[reconstruction_job_id],
     )

@@ -10,9 +10,11 @@ class ProcessingClaim:
     """Snapshot of a processing operation and its worker lease."""
 
     operation_id: UUID
-    file_asset_id: UUID
+    file_asset_id: UUID | None
     operation_type: str
     attempt_count: int
     lease_generation: int
     lease_owner: str
     lease_expires_at: datetime
+    project_id: UUID | None = None
+    reconstruction_job_id: UUID | None = None

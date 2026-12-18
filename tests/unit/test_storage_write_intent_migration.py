@@ -231,6 +231,8 @@ def _intent_table_metadata() -> tuple[sa.MetaData, sa.Table]:
         "file_assets",
         "file_registration_operations",
         "xlsx_csv_transformations",
+        "projects",
+        "reconstruction_jobs",
     ):
         sa.Table(table_name, metadata, sa.Column("id", sa.Uuid(), primary_key=True))
     intent_table = StorageWriteIntent.__table__.to_metadata(metadata)

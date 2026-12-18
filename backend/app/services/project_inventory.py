@@ -167,6 +167,12 @@ class ProjectInventoryTextFile:
 
 
 @dataclass(frozen=True, slots=True)
+class ProjectInventoryContentFile:
+    path: str
+    content: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class ProjectInventoryResult:
     source_sha256: str
     source_format: str
@@ -175,6 +181,7 @@ class ProjectInventoryResult:
     total_bytes: int
     entries: tuple[ProjectInventoryEntry, ...]
     text_files: tuple[ProjectInventoryTextFile, ...] = ()
+    contents: tuple[ProjectInventoryContentFile, ...] = ()
 
     def as_payload(self) -> dict[str, object]:
         return {
@@ -350,14 +357,19 @@ def _hash_single_file(
     deadline_monotonic: float | None = None,
     capture_text: bool = False,
     max_text_bytes: int = 0,
-) -> tuple[ProjectInventoryEntry, bytes | None]:
+    capture_all_contents: bool = False,
+    max_total_content_bytes: int = 0,
+) -> tuple[ProjectInventoryEntry, bytes | None, bytes | None]:
     _check_inventory_deadline(deadline_monotonic)
     if size_bytes > max_file_bytes:
         raise ProjectInventoryLimitError("file")
+    if capture_all_contents and size_bytes > max_total_content_bytes:
+        raise ProjectInventoryLimitError("captured_content")
     digest = hashlib.sha256()
     actual_size = 0
     prefix = bytearray()
-    content = bytearray() if capture_text and size_bytes <= max_text_bytes else None
+    capture_content = capture_all_contents or (capture_text and size_bytes <= max_text_bytes)
+    content = bytearray() if capture_content else None
     try:
         with path.open("rb") as source:
             while chunk := source.read(_CHUNK_SIZE):
@@ -378,6 +390,7 @@ def _hash_single_file(
         raise ProjectInventoryIntegrityError("Stored source cannot be read.") from exc
     if actual_size != size_bytes:
         raise ProjectInventoryIntegrityError("Stored source size changed during inventory.")
+    content_bytes = bytes(content) if content is not None else None
     return (
         ProjectInventoryEntry(
             path=filename,
@@ -385,7 +398,8 @@ def _hash_single_file(
             sha256=digest.hexdigest(),
             file_type=_detect_file_type(filename, bytes(prefix)),
         ),
-        bytes(content) if content is not None else None,
+        content_bytes if capture_text else None,
+        content_bytes if capture_all_contents else None,
     )
 
 
@@ -416,7 +430,7 @@ def _read_zip_member(
     max_member_bytes: int,
     remaining_archive_bytes: int,
     deadline_monotonic: float | None = None,
-    capture_text: bool = False,
+    capture_content: bool = False,
 ) -> tuple[ProjectInventoryEntry, int, bytes | None]:
     _check_inventory_deadline(deadline_monotonic)
     if info.file_size > max_member_bytes:
@@ -424,7 +438,7 @@ def _read_zip_member(
     digest = hashlib.sha256()
     actual_size = 0
     prefix = bytearray()
-    content = bytearray() if capture_text else None
+    content = bytearray() if capture_content else None
     try:
         with archive.open(info) as source:
             while chunk := source.read(_CHUNK_SIZE):
@@ -478,7 +492,14 @@ def _inventory_zip(
     capture_text_suffixes: frozenset[str] = frozenset(),
     max_text_file_bytes: int = 0,
     max_total_text_bytes: int = 0,
-) -> tuple[tuple[ProjectInventoryEntry, ...], int, tuple[ProjectInventoryTextFile, ...]]:
+    capture_all_contents: bool = False,
+    max_total_content_bytes: int = 0,
+) -> tuple[
+    tuple[ProjectInventoryEntry, ...],
+    int,
+    tuple[ProjectInventoryTextFile, ...],
+    tuple[ProjectInventoryContentFile, ...],
+]:
     _check_inventory_deadline(deadline_monotonic)
     try:
         preflight = preflight_zip_archive(
@@ -565,8 +586,10 @@ def _inventory_zip(
 
             entries: list[ProjectInventoryEntry] = []
             text_files: list[ProjectInventoryTextFile] = []
+            contents: list[ProjectInventoryContentFile] = []
             expanded_bytes = 0
             captured_text_bytes = 0
+            captured_content_bytes = 0
             for info in files:
                 _check_inventory_deadline(deadline_monotonic)
                 normalized_path = unicodedata.normalize("NFC", info.filename)
@@ -580,6 +603,10 @@ def _inventory_zip(
                         limitation = "parser_total_bytes"
                     else:
                         capture_text = True
+                if capture_all_contents and (
+                    info.file_size + captured_content_bytes > max_total_content_bytes
+                ):
+                    raise ProjectInventoryLimitError("captured_content")
                 entry, actual_size, content = _read_zip_member(
                     archive,
                     info,
@@ -588,16 +615,25 @@ def _inventory_zip(
                         settings.project_inventory_max_archive_uncompressed_bytes - expanded_bytes
                     ),
                     deadline_monotonic=deadline_monotonic,
-                    capture_text=capture_text,
+                    capture_content=capture_text or capture_all_contents,
                 )
                 expanded_bytes += actual_size
                 if capture_text:
                     captured_text_bytes += actual_size
+                if capture_all_contents:
+                    captured_content_bytes += actual_size
+                    if content is None:
+                        raise ProjectInventoryIntegrityError(
+                            "A bounded source-content capture is incomplete."
+                        )
+                    contents.append(
+                        ProjectInventoryContentFile(path=normalized_path, content=content)
+                    )
                 if is_text_candidate:
                     text_files.append(
                         ProjectInventoryTextFile(
                             path=normalized_path,
-                            content=content,
+                            content=content if capture_text else None,
                             limitation=limitation,
                         )
                     )
@@ -629,6 +665,7 @@ def _inventory_zip(
         tuple(sorted(entries, key=lambda entry: entry.path)),
         expanded_bytes,
         tuple(sorted(text_files, key=lambda text_file: text_file.path)),
+        tuple(sorted(contents, key=lambda content: content.path)),
     )
 
 
@@ -645,6 +682,8 @@ def build_project_inventory(
     capture_text_suffixes: frozenset[str] = frozenset(),
     max_text_file_bytes: int = 0,
     max_total_text_bytes: int = 0,
+    capture_all_contents: bool = False,
+    max_total_content_bytes: int = 0,
 ) -> ProjectInventoryResult:
     """Inspect an upload and return a deterministic inventory without extracting it."""
 
@@ -676,13 +715,15 @@ def build_project_inventory(
         if input_size > settings.project_inventory_max_archive_compressed_bytes:
             raise ProjectInventoryLimitError("compressed")
         source_format = "zip"
-        entries, total_bytes, text_files = _inventory_zip(
+        entries, total_bytes, text_files, contents = _inventory_zip(
             path,
             settings=settings,
             deadline_monotonic=deadline_monotonic,
             capture_text_suffixes=capture_text_suffixes,
             max_text_file_bytes=max_text_file_bytes,
             max_total_text_bytes=max_total_text_bytes,
+            capture_all_contents=capture_all_contents,
+            max_total_content_bytes=max_total_content_bytes,
         )
     else:
         if input_size > settings.project_inventory_max_single_file_bytes:
@@ -702,7 +743,7 @@ def build_project_inventory(
                 text_limitation = "parser_total_bytes"
             else:
                 capture_text = True
-        entry, content = _hash_single_file(
+        entry, content, source_content = _hash_single_file(
             path,
             filename=filename,
             size_bytes=input_size,
@@ -710,6 +751,8 @@ def build_project_inventory(
             deadline_monotonic=deadline_monotonic,
             capture_text=capture_text,
             max_text_bytes=max_text_file_bytes,
+            capture_all_contents=capture_all_contents,
+            max_total_content_bytes=max_total_content_bytes,
         )
         if entry.sha256 != source_sha256:
             raise ProjectInventoryIntegrityError("Stored source changed during inventory.")
@@ -725,6 +768,11 @@ def build_project_inventory(
                 ),
             )
             if text_candidate
+            else ()
+        )
+        contents = (
+            (ProjectInventoryContentFile(path=filename, content=source_content),)
+            if source_content is not None
             else ()
         )
 
@@ -757,4 +805,5 @@ def build_project_inventory(
         total_bytes=total_bytes,
         entries=entries,
         text_files=text_files,
+        contents=contents,
     )

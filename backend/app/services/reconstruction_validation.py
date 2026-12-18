@@ -2,14 +2,23 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import io
 import tempfile
 from contextlib import suppress
 from pathlib import Path
 from uuid import UUID, uuid4
+from zipfile import BadZipFile, ZipFile
 
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.models.reconstruction import (
+    GeneratedProjectRevision,
+    ReconstructionJob,
+    ReconstructionProject,
+)
+from backend.app.services.reconstruction_generation_service import load_generated_project_archive
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryError,
     coordinate_reconstruction_inventory,
@@ -24,6 +33,13 @@ from backend.app.validation.policy import ValidationLimits
 
 _JAVASCRIPT_SUFFIXES = frozenset({".js", ".jsx", ".mjs"})
 _TYPESCRIPT_SUFFIXES = frozenset({".ts", ".tsx"})
+_GENERATED_PROJECT_PROFILES = frozenset(
+    {
+        ValidationProfile.GENERATED_PROJECT_SECURITY,
+        ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+        ValidationProfile.GENERATED_PROJECT_BUILD,
+    }
+)
 
 
 class ReconstructionValidationInputError(Exception):
@@ -48,6 +64,10 @@ async def execute_reconstruction_validation(
     if not isinstance(profile, ValidationProfile):
         raise ReconstructionValidationInputError("Validation profile is not allowlisted.")
     broker_client = client or _create_client(effective_settings)
+    if profile in _GENERATED_PROJECT_PROFILES:
+        raise ReconstructionValidationInputError(
+            "Generated-project profiles require a published generated revision."
+        )
 
     try:
         inventory = await coordinate_reconstruction_inventory(
@@ -112,6 +132,104 @@ async def execute_reconstruction_validation(
     except ValidationArchiveError as error:
         raise ReconstructionValidationInputError(
             "Authorized reconstruction source exceeds validation transfer limits."
+        ) from error
+
+
+async def execute_generated_project_validation(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    revision_id: UUID,
+    profile: ValidationProfile,
+    settings: Settings | None = None,
+    client: ValidationBrokerClient | None = None,
+) -> ValidationExecutionResult:
+    """Transfer only a verified immutable generated revision to fixed broker profiles."""
+
+    effective_settings = settings or get_settings()
+    if profile not in _GENERATED_PROJECT_PROFILES:
+        raise ReconstructionValidationInputError(
+            "Generated-project validation profile is not allowlisted."
+        )
+    broker_client = client or _create_client(effective_settings)
+    revision = await session.get(GeneratedProjectRevision, revision_id)
+    job = await session.get(ReconstructionJob, job_id)
+    if revision is None or job is None or revision.reconstruction_job_id != job_id:
+        raise ReconstructionValidationInputError("Generated revision does not belong to this job.")
+    parent_project_id = await session.scalar(
+        select(ReconstructionProject.project_id).where(
+            ReconstructionProject.id == job.reconstruction_project_id
+        )
+    )
+    if (
+        parent_project_id is None
+        or revision.parent_project_id != parent_project_id
+        or revision.source_manifest_sha256 != job.manifest_sha256
+        or revision.analysis_report_id != job.analysis_report_id
+        or revision.reconstruction_plan_id != job.reconstruction_plan_id
+    ):
+        raise ReconstructionValidationInputError(
+            "Generated revision lineage no longer matches the pinned job."
+        )
+    await session.commit()
+    session_factory = async_sessionmaker(
+        bind=session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    verified_revision, archive_bytes = await load_generated_project_archive(
+        session_factory,
+        revision_id,
+        settings=effective_settings,
+    )
+    if (
+        verified_revision.archive_sha256 != revision.archive_sha256
+        or verified_revision.file_manifest_sha256 != revision.file_manifest_sha256
+    ):
+        raise ReconstructionValidationInputError(
+            "Generated revision changed during validation staging."
+        )
+    manifest_files = revision.file_manifest.get("files")
+    if not isinstance(manifest_files, dict):
+        raise ReconstructionValidationInputError("Generated revision file manifest is malformed.")
+    selected_files: list[tuple[str, bytes]] = []
+    try:
+        with ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+            for path in sorted(manifest_files):
+                if not isinstance(path, str):
+                    raise ReconstructionValidationInputError(
+                        "Generated revision file manifest contains an invalid path."
+                    )
+                selected_files.append((path, archive.read(path)))
+    except (BadZipFile, OSError, RuntimeError, KeyError) as error:
+        raise ReconstructionValidationInputError(
+            "Generated project archive could not be safely staged."
+        ) from error
+
+    execution_id = uuid4()
+    limits = _validation_limits(effective_settings)
+    try:
+        with tempfile.TemporaryDirectory(prefix="forgestruct-generated-validation-") as directory:
+            archive_path = Path(directory) / "generated-project.tar"
+            request = build_validation_archive(
+                archive_path,
+                execution_id=execution_id,
+                profile=profile,
+                source_manifest_sha256=revision.source_manifest_sha256,
+                files=selected_files,
+                limits=limits,
+            )
+            try:
+                return await broker_client.execute(request, archive_path)
+            except asyncio.CancelledError:
+                with suppress(ValidationBrokerClientError, TimeoutError):
+                    await asyncio.wait_for(
+                        asyncio.shield(broker_client.cancel(execution_id)), timeout=10.0
+                    )
+                raise
+    except ValidationArchiveError as error:
+        raise ReconstructionValidationInputError(
+            "Generated project exceeds isolated validation transfer limits."
         ) from error
 
 

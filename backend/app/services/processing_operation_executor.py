@@ -51,8 +51,10 @@ from backend.app.services.docx_extraction import (
 )
 from backend.app.services.file_purge import (
     FilePurgeLeaseLostError,
+    ProjectPurgePendingError,
     UnsupportedFilePurgeObjectError,
     purge_file_asset,
+    purge_project,
 )
 from backend.app.services.json_csv_transformer import (
     JSON_TO_CSV_TRANSFORMATION_ID,
@@ -82,6 +84,9 @@ from backend.app.services.processing_operation_completion import (
     ProcessingCompletionAssetNotFoundError,
     ProcessingCompletionLeaseLostError,
     complete_processing_operation,
+    complete_reconstruction_generation_operation,
+    complete_reconstruction_packaging_operation,
+    complete_reconstruction_validation_operation,
 )
 from backend.app.services.processing_operation_failure import (
     ProcessingFailureDisposition,
@@ -105,6 +110,23 @@ from backend.app.services.project_inventory_admission import (
 from backend.app.services.project_inventory_completion import (
     ProjectInventoryCompletionAlreadyExistsError,
     complete_project_inventory,
+)
+from backend.app.services.reconstruction_generation import ReconstructionGenerationError
+from backend.app.services.reconstruction_generation_service import generate_reconstruction_project
+from backend.app.services.reconstruction_inventory import ReconstructionInventoryError
+from backend.app.services.reconstruction_packaging import ReconstructionPackagingError
+from backend.app.services.reconstruction_packaging_service import (
+    create_reconstruction_output_package,
+)
+from backend.app.services.reconstruction_validation import (
+    ReconstructionValidationInputError,
+    ReconstructionValidationUnavailableError,
+)
+from backend.app.services.reconstruction_workflow import (
+    ReconstructionGenerationArtifactError,
+    ReconstructionStageTransitionError,
+    ReconstructionValidationExecutionError,
+    run_generated_project_validation_gates,
 )
 from backend.app.services.registered_transformation import (
     RegisteredTransformationIntegrityError,
@@ -152,6 +174,7 @@ from backend.app.services.xlsx_extraction import (
     XlsxParserOverloadedError,
     XlsxResourceLimitError,
 )
+from backend.app.validation.client import ValidationBrokerClientError
 
 
 class ProcessingExecutionOutcome(StrEnum):
@@ -277,6 +300,105 @@ def _classify_failure(
             ProcessingFailureDisposition.RETRYABLE,
             "FILE_PURGE_FAILED",
             "File purge processing failed and will be retried.",
+        )
+    if operation_type == ProcessingOperationType.PROJECT_PURGE:
+        if isinstance(error, ProjectPurgePendingError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "PROJECT_PURGE_CHILDREN_PENDING",
+                "Parent-project cleanup is waiting for child file purges to finish.",
+            )
+        if isinstance(error, UnsupportedFilePurgeObjectError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "PROJECT_PURGE_UNSUPPORTED_OBJECT",
+                "The parent-project purge found an unsupported storage object.",
+            )
+        if isinstance(error, IntegrityError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "PROJECT_PURGE_INTEGRITY_ERROR",
+                "The parent-project purge could not safely finalize retained data.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "PROJECT_PURGE_FAILED",
+            "Parent-project purge processing failed and will be retried.",
+        )
+    if operation_type == ProcessingOperationType.RECONSTRUCTION_GENERATION:
+        if isinstance(error, (ReconstructionGenerationError, ReconstructionInventoryError)):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "RECONSTRUCTION_GENERATION_INPUT_INVALID",
+                "Pinned reconstruction input could not be safely generated.",
+            )
+        if isinstance(error, ReconstructionGenerationArtifactError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "RECONSTRUCTION_GENERATION_INTEGRITY_ERROR",
+                "Generated revision integrity or lineage could not be verified.",
+            )
+        if isinstance(error, ReconstructionStageTransitionError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "RECONSTRUCTION_GENERATION_STAGE_REJECTED",
+                "The generation stage could not continue under its current checkpoint.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "RECONSTRUCTION_GENERATION_FAILED",
+            "Faithful reconstruction generation failed and will be retried.",
+        )
+    if operation_type == ProcessingOperationType.RECONSTRUCTION_VALIDATION:
+        if isinstance(error, ReconstructionValidationInputError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "GENERATED_VALIDATION_INPUT_INVALID",
+                "The generated project cannot safely satisfy the mandatory validation profiles.",
+            )
+        if isinstance(error, ReconstructionValidationExecutionError):
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                "MANDATORY_GENERATED_VALIDATION_FAILED",
+                "A mandatory generated-project validation gate failed.",
+            )
+        if isinstance(error, ReconstructionStageTransitionError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "GENERATED_VALIDATION_STAGE_REJECTED",
+                "Generated validation could not use the pinned workflow checkpoint.",
+            )
+        if isinstance(
+            error,
+            (ValidationBrokerClientError, ReconstructionValidationUnavailableError),
+        ):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "GENERATED_VALIDATION_BROKER_UNAVAILABLE",
+                "The isolated validation broker could not complete the request.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "GENERATED_VALIDATION_FAILED",
+            "Generated-project validation failed and will be retried.",
+        )
+    if operation_type == ProcessingOperationType.RECONSTRUCTION_PACKAGING:
+        if isinstance(error, ReconstructionPackagingError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "OUTPUT_PACKAGE_INTEGRITY_ERROR",
+                "The output package failed its integrity or eligibility checks.",
+            )
+        if isinstance(error, ReconstructionStageTransitionError):
+            return (
+                ProcessingFailureDisposition.INTEGRITY,
+                "OUTPUT_PACKAGE_STAGE_REJECTED",
+                "Packaging could not use the pinned workflow checkpoint.",
+            )
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "OUTPUT_PACKAGE_FAILED",
+            "Output packaging failed and will be retried.",
         )
     if operation_type == ProcessingOperationType.CSV_EXTRACTION:
         if isinstance(error, CsvResourceLimitError):
@@ -641,6 +763,18 @@ class ProcessingOperationExecutor:
         if claim.operation_type == ProcessingOperationType.FILE_PURGE.value:
             return await self._process_file_purge_claim(claim)
 
+        if claim.operation_type == ProcessingOperationType.PROJECT_PURGE.value:
+            return await self._process_project_purge_claim(claim)
+
+        if claim.operation_type == ProcessingOperationType.RECONSTRUCTION_GENERATION.value:
+            return await self._process_reconstruction_generation_claim(claim)
+
+        if claim.operation_type == ProcessingOperationType.RECONSTRUCTION_VALIDATION.value:
+            return await self._process_reconstruction_validation_claim(claim)
+
+        if claim.operation_type == ProcessingOperationType.RECONSTRUCTION_PACKAGING.value:
+            return await self._process_reconstruction_packaging_claim(claim)
+
         if claim.operation_type not in {
             ProcessingOperationType.PDF_EXTRACTION.value,
             ProcessingOperationType.DOCX_EXTRACTION.value,
@@ -770,6 +904,225 @@ class ProcessingOperationExecutor:
             with suppress(asyncio.CancelledError):
                 await renewal_task
 
+    async def _process_project_purge_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        lease_lost = asyncio.Event()
+        purge_task = asyncio.create_task(
+            purge_project(claim, self._session_factory, self._settings)
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (purge_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                purge_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await purge_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                await purge_task
+            except FilePurgeLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (purge_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await purge_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _process_reconstruction_generation_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        if claim.reconstruction_job_id is None:
+            raise ValueError("A reconstruction generation claim must include its job identity.")
+        lease_lost = asyncio.Event()
+        generation_task = asyncio.create_task(
+            generate_reconstruction_project(
+                self._session_factory,
+                claim.reconstruction_job_id,
+                settings=self._settings,
+                processing_claim=claim,
+            )
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (generation_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                generation_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await generation_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                await generation_task
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            try:
+                async with self._session_factory() as session:
+                    await complete_reconstruction_generation_operation(session, claim)
+            except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (generation_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await generation_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _process_reconstruction_validation_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        if claim.reconstruction_job_id is None:
+            raise ValueError("A reconstruction validation claim must include its job identity.")
+        lease_lost = asyncio.Event()
+        validation_task = asyncio.create_task(
+            run_generated_project_validation_gates(
+                self._session_factory,
+                job_id=claim.reconstruction_job_id,
+                operation_id=claim.operation_id,
+                lease_generation=claim.lease_generation,
+                lease_owner=claim.lease_owner,
+                settings=self._settings,
+            )
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (validation_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                validation_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await validation_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                validated = await validation_task
+                if not validated:
+                    raise ReconstructionValidationExecutionError(
+                        "Mandatory generated-project validation did not pass."
+                    )
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            try:
+                async with self._session_factory() as session:
+                    await complete_reconstruction_validation_operation(session, claim)
+            except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (validation_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await validation_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
+    async def _process_reconstruction_packaging_claim(
+        self,
+        claim: ProcessingClaim,
+    ) -> ProcessingExecutionResult:
+        if claim.reconstruction_job_id is None:
+            raise ValueError("A reconstruction packaging claim must include its job identity.")
+        lease_lost = asyncio.Event()
+        packaging_task = asyncio.create_task(
+            create_reconstruction_output_package(
+                self._session_factory,
+                claim,
+                settings=self._settings,
+            )
+        )
+        renewal_task = asyncio.create_task(self._renew_lease_until_stopped(claim, lease_lost))
+
+        try:
+            done, _ = await asyncio.wait(
+                (packaging_task, renewal_task),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            if renewal_task in done:
+                lease_lost.set()
+                packaging_task.cancel()
+                with suppress(asyncio.CancelledError, Exception):
+                    await packaging_task
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+
+            try:
+                await packaging_task
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+
+            if lease_lost.is_set():
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            try:
+                async with self._session_factory() as session:
+                    await complete_reconstruction_packaging_operation(session, claim)
+            except ProcessingCompletionLeaseLostError:
+                return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+            except Exception as error:
+                if lease_lost.is_set():
+                    return self._result(claim, ProcessingExecutionOutcome.LEASE_LOST)
+                return await self._transition_failure(claim, error, lease_lost)
+            return self._result(claim, ProcessingExecutionOutcome.COMPLETED)
+        finally:
+            for task in (packaging_task, renewal_task):
+                if not task.done():
+                    task.cancel()
+            with suppress(asyncio.CancelledError, Exception):
+                await packaging_task
+            with suppress(asyncio.CancelledError):
+                await renewal_task
+
     async def _extract(
         self,
         claim: ProcessingClaim,
@@ -793,41 +1146,44 @@ class ProcessingOperationExecutor:
                 self._settings,
                 provider_semaphore=self._ai_semaphore,
             )
+        file_asset_id = claim.file_asset_id
+        if file_asset_id is None:
+            raise ValueError("File processing requires a file-asset operation claim.")
         async with self._session_factory() as session:
             if claim.operation_type == ProcessingOperationType.PDF_EXTRACTION.value:
                 return await extract_file_asset_pdf(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.DOCX_EXTRACTION.value:
                 return await extract_file_asset_docx(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.XLSX_EXTRACTION.value:
                 return await extract_file_asset_xlsx(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.CSV_EXTRACTION.value:
                 return await extract_file_asset_csv(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.TXT_EXTRACTION.value:
                 return await extract_file_asset_txt(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.PROJECT_INVENTORY.value:
                 return await inventory_file_asset(
                     session,
-                    claim.file_asset_id,
+                    file_asset_id,
                     self._settings,
                 )
             if claim.operation_type == ProcessingOperationType.XLSX_CSV_TRANSFORMATION.value:
@@ -835,7 +1191,7 @@ class ProcessingOperationExecutor:
                     transformation_identifier = await session.scalar(
                         select(XlsxCsvTransformation.transformation_identifier).where(
                             XlsxCsvTransformation.processing_operation_id == claim.operation_id,
-                            XlsxCsvTransformation.source_file_asset_id == claim.file_asset_id,
+                            XlsxCsvTransformation.source_file_asset_id == file_asset_id,
                         )
                     )
                 if transformation_identifier == CSV_TO_JSON_TRANSFORMATION_ID:

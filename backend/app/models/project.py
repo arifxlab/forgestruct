@@ -32,8 +32,16 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         ),
         CheckConstraint(
             "(status = 'active' AND archived_at IS NULL) OR "
-            "(status = 'archived' AND archived_at IS NOT NULL)",
+            "(status = 'archived' AND archived_at IS NOT NULL) OR "
+            "status IN ('deleting', 'deleted')",
             name="archive_timestamp_consistent",
+        ),
+        CheckConstraint(
+            "(status IN ('active', 'archived') AND deletion_started_at IS NULL "
+            "AND deleted_at IS NULL) OR "
+            "(status = 'deleting' AND deletion_started_at IS NOT NULL AND deleted_at IS NULL) OR "
+            "(status = 'deleted' AND deletion_started_at IS NOT NULL AND deleted_at IS NOT NULL)",
+            name="deletion_timestamps_consistent",
         ),
     )
 
@@ -61,6 +69,16 @@ class Project(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
     archived_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    deletion_started_at: Mapped[datetime | None] = mapped_column(
+        DateTime(timezone=True),
+        nullable=True,
+    )
+
+    deleted_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),
         nullable=True,
     )

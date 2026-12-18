@@ -3,6 +3,7 @@ from __future__ import annotations
 import hashlib
 from pathlib import Path
 from typing import cast
+from unittest.mock import AsyncMock, Mock
 from uuid import UUID, uuid4
 
 import backend.app.services.reconstruction_validation as reconstruction_validation
@@ -12,6 +13,10 @@ from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryEntry,
     ReconstructionInventoryResult,
     ReconstructionInventoryTextFile,
+)
+from backend.app.services.reconstruction_workflow import (
+    ReconstructionStageTransitionError,
+    run_reconstruction_validation,
 )
 from backend.app.validation.client import ValidationBrokerClient
 from backend.app.validation.contracts import (
@@ -211,3 +216,18 @@ async def test_validation_staging_fails_closed_when_profile_has_no_bounded_input
             settings=make_settings(),
             client=cast(ValidationBrokerClient, CaptureClient()),
         )
+
+
+@pytest.mark.asyncio
+async def test_single_profile_runner_cannot_complete_generated_mandatory_validation() -> None:
+    session = AsyncMock()
+    session.in_transaction = Mock(return_value=False)
+
+    with pytest.raises(ReconstructionStageTransitionError, match="complete mandatory"):
+        await run_reconstruction_validation(
+            cast(AsyncSession, session),
+            job_id=uuid4(),
+            profile=ValidationProfile.GENERATED_PROJECT_SECURITY,
+        )
+
+    session.begin.assert_not_called()

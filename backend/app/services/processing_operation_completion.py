@@ -11,10 +11,25 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    ProjectStatus,
+    ReconstructionCheckpointStatus,
+    ReconstructionJobStatus,
+    ReconstructionOutcome,
+    ReconstructionRepairStatus,
+    ReconstructionStage,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.reconstruction import (
+    GeneratedProjectRevision,
+    GeneratedProjectValidationResult,
+    OutputPackage,
+    ReconstructionJob,
+    ReconstructionRepairAttempt,
+    ReconstructionStageCheckpoint,
+)
 from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.xlsx_extraction import (
     XlsxExtraction,
@@ -103,12 +118,15 @@ async def complete_processing_operation(
         ProcessingOperationType.TXT_EXTRACTION,
     }:
         raise ValueError("The processing completion service does not support this operation type.")
+    file_asset_id = claim.file_asset_id
+    if file_asset_id is None:
+        raise ValueError("File extraction completion requires a file-asset processing claim.")
 
     async with session.begin():
         asset = await session.scalar(
-            select(FileAsset).where(FileAsset.id == claim.file_asset_id).with_for_update()
+            select(FileAsset).where(FileAsset.id == file_asset_id).with_for_update()
         )
-        asset = _validate_asset(asset, claim.file_asset_id)
+        asset = _validate_asset(asset, file_asset_id)
         if asset.sha256 is None:
             raise ProcessingCompletionAssetNotAvailableError(
                 "The available file asset has no source checksum."
@@ -124,7 +142,7 @@ async def complete_processing_operation(
             update(ProcessingOperation)
             .where(
                 ProcessingOperation.id == claim.operation_id,
-                ProcessingOperation.file_asset_id == claim.file_asset_id,
+                ProcessingOperation.file_asset_id == file_asset_id,
                 ProcessingOperation.operation_type == operation_type,
                 ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
                 ProcessingOperation.lease_generation == claim.lease_generation,
@@ -151,23 +169,23 @@ async def complete_processing_operation(
 
         if operation_type == ProcessingOperationType.PDF_EXTRACTION:
             existing_extraction_id = await session.scalar(
-                select(PdfExtraction.id).where(PdfExtraction.file_asset_id == claim.file_asset_id)
+                select(PdfExtraction.id).where(PdfExtraction.file_asset_id == file_asset_id)
             )
         elif operation_type == ProcessingOperationType.DOCX_EXTRACTION:
             existing_extraction_id = await session.scalar(
-                select(DocxExtraction.id).where(DocxExtraction.file_asset_id == claim.file_asset_id)
+                select(DocxExtraction.id).where(DocxExtraction.file_asset_id == file_asset_id)
             )
         elif operation_type == ProcessingOperationType.XLSX_EXTRACTION:
             existing_extraction_id = await session.scalar(
-                select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == claim.file_asset_id)
+                select(XlsxExtraction.id).where(XlsxExtraction.file_asset_id == file_asset_id)
             )
         elif operation_type == ProcessingOperationType.CSV_EXTRACTION:
             existing_extraction_id = await session.scalar(
-                select(CsvExtraction.id).where(CsvExtraction.file_asset_id == claim.file_asset_id)
+                select(CsvExtraction.id).where(CsvExtraction.file_asset_id == file_asset_id)
             )
         else:
             existing_extraction_id = await session.scalar(
-                select(TxtExtraction.id).where(TxtExtraction.file_asset_id == claim.file_asset_id)
+                select(TxtExtraction.id).where(TxtExtraction.file_asset_id == file_asset_id)
             )
         if existing_extraction_id is not None:
             raise ProcessingCompletionAlreadyExistsError(
@@ -368,3 +386,320 @@ async def complete_processing_operation(
                 await session.execute(insert(TxtExtractionLine), line_batch)
 
     return extraction
+
+
+async def complete_reconstruction_generation_operation(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> ProcessingOperation:
+    """Complete a job-owned processing claim after its generation checkpoint succeeds."""
+
+    if session.in_transaction():
+        raise ProcessingCompletionTransactionError(
+            "Processing completion service requires ownership of the session transaction."
+        )
+    if (
+        claim.operation_type != ProcessingOperationType.RECONSTRUCTION_GENERATION.value
+        or claim.file_asset_id is not None
+        or claim.project_id is None
+        or claim.reconstruction_job_id is None
+    ):
+        raise ValueError("Reconstruction generation completion requires a job-owned claim.")
+
+    async with session.begin():
+        job = await session.scalar(
+            select(ReconstructionJob)
+            .where(
+                ReconstructionJob.id == claim.reconstruction_job_id,
+                ReconstructionJob.status == ReconstructionJobStatus.RUNNING,
+            )
+            .with_for_update()
+        )
+        checkpoint = await session.scalar(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == claim.reconstruction_job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.GENERATION,
+                ReconstructionStageCheckpoint.status == ReconstructionCheckpointStatus.SUCCEEDED,
+            )
+        )
+        if job is None or checkpoint is None:
+            raise ProcessingCompletionLeaseLostError(
+                "Generation workflow was canceled or did not complete successfully."
+            )
+        checkpoint_data = checkpoint.checkpoint_data or {}
+        revision_id = checkpoint_data.get("revision_id")
+        revision = await session.scalar(
+            select(GeneratedProjectRevision).where(
+                GeneratedProjectRevision.id == revision_id,
+                GeneratedProjectRevision.reconstruction_job_id == claim.reconstruction_job_id,
+                GeneratedProjectRevision.parent_project_id == claim.project_id,
+            )
+        )
+        if revision is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The generation checkpoint has no matching published revision."
+            )
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction generation processing lease is no longer current."
+            )
+        operation.status = ProcessingOperationStatus.COMPLETED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = None
+        operation.last_error = None
+        operation.last_attempt_finished_at = func.clock_timestamp()
+        session.add(
+            ProcessingOperation(
+                project_id=claim.project_id,
+                reconstruction_job_id=claim.reconstruction_job_id,
+                file_asset_id=None,
+                operation_type=ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                operation_key=f"reconstruction-validation-v1:{claim.reconstruction_job_id}",
+                status=ProcessingOperationStatus.PENDING,
+            )
+        )
+        return operation
+
+
+async def complete_reconstruction_validation_operation(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> ProcessingOperation:
+    """Complete validation only after all mandatory profiles and repair decision persist."""
+
+    if session.in_transaction():
+        raise ProcessingCompletionTransactionError(
+            "Processing completion service requires ownership of the session transaction."
+        )
+    if (
+        claim.operation_type != ProcessingOperationType.RECONSTRUCTION_VALIDATION.value
+        or claim.file_asset_id is not None
+        or claim.project_id is None
+        or claim.reconstruction_job_id is None
+    ):
+        raise ValueError("Reconstruction validation completion requires a job-owned claim.")
+    required_profiles = {
+        "generated_project_security",
+        "generated_project_typecheck",
+        "generated_project_build",
+    }
+
+    async with session.begin():
+        job = await session.scalar(
+            select(ReconstructionJob)
+            .where(
+                ReconstructionJob.id == claim.reconstruction_job_id,
+                ReconstructionJob.status == ReconstructionJobStatus.RUNNING,
+                ReconstructionJob.current_stage.is_(None),
+            )
+            .with_for_update()
+        )
+        validation_checkpoint = await session.scalar(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == claim.reconstruction_job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.VALIDATION,
+                ReconstructionStageCheckpoint.status == ReconstructionCheckpointStatus.SUCCEEDED,
+            )
+        )
+        repair_checkpoint = await session.scalar(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == claim.reconstruction_job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.REPAIR,
+                ReconstructionStageCheckpoint.status == ReconstructionCheckpointStatus.SKIPPED,
+            )
+        )
+        if job is None or validation_checkpoint is None or repair_checkpoint is None:
+            raise ProcessingCompletionLeaseLostError(
+                "Mandatory validation or its explicit repair decision is incomplete."
+            )
+        checkpoint_data = validation_checkpoint.checkpoint_data or {}
+        try:
+            revision_id = UUID(str(checkpoint_data["generated_revision_id"]))
+        except (KeyError, TypeError, ValueError) as error:
+            raise ProcessingCompletionLeaseLostError(
+                "The validation checkpoint has no generated revision lineage."
+            ) from error
+        validation_results = list(
+            (
+                await session.scalars(
+                    select(GeneratedProjectValidationResult).where(
+                        GeneratedProjectValidationResult.reconstruction_job_id
+                        == claim.reconstruction_job_id,
+                        GeneratedProjectValidationResult.generated_project_revision_id
+                        == revision_id,
+                        GeneratedProjectValidationResult.validation_attempt_number
+                        == validation_checkpoint.attempt_count,
+                    )
+                )
+            ).all()
+        )
+        result_by_profile = {result.profile: result for result in validation_results}
+        repair = await session.scalar(
+            select(ReconstructionRepairAttempt).where(
+                ReconstructionRepairAttempt.reconstruction_job_id == claim.reconstruction_job_id,
+                ReconstructionRepairAttempt.attempt_number == 1,
+                ReconstructionRepairAttempt.source_revision_id == revision_id,
+                ReconstructionRepairAttempt.status == ReconstructionRepairStatus.SKIPPED,
+            )
+        )
+        if (
+            set(result_by_profile) != required_profiles
+            or any(
+                result.status != "succeeded"
+                or not result.cleanup_succeeded
+                or result.exit_code != 0
+                for result in validation_results
+            )
+            or repair is None
+        ):
+            raise ProcessingCompletionLeaseLostError(
+                "Validation results do not prove all mandatory gates passed."
+            )
+
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction validation processing lease is no longer current."
+            )
+        operation.status = ProcessingOperationStatus.COMPLETED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = None
+        operation.last_error = None
+        operation.last_attempt_finished_at = func.clock_timestamp()
+        session.add(
+            ProcessingOperation(
+                project_id=claim.project_id,
+                reconstruction_job_id=claim.reconstruction_job_id,
+                file_asset_id=None,
+                operation_type=ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                operation_key=f"reconstruction-packaging-v1:{claim.reconstruction_job_id}",
+                status=ProcessingOperationStatus.PENDING,
+            )
+        )
+        return operation
+
+
+async def complete_reconstruction_packaging_operation(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> ProcessingOperation:
+    """Complete packaging only after the terminal job and package row are committed."""
+
+    if session.in_transaction():
+        raise ProcessingCompletionTransactionError(
+            "Processing completion service requires ownership of the session transaction."
+        )
+    if (
+        claim.operation_type != ProcessingOperationType.RECONSTRUCTION_PACKAGING.value
+        or claim.file_asset_id is not None
+        or claim.project_id is None
+        or claim.reconstruction_job_id is None
+    ):
+        raise ValueError("Reconstruction packaging completion requires a job-owned claim.")
+    async with session.begin():
+        job = await session.scalar(
+            select(ReconstructionJob)
+            .where(
+                ReconstructionJob.id == claim.reconstruction_job_id,
+                ReconstructionJob.status == ReconstructionJobStatus.RUNNING,
+                ReconstructionJob.outcome.is_(None),
+                ReconstructionJob.current_stage.is_(None),
+            )
+            .with_for_update()
+        )
+        checkpoint = await session.scalar(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.reconstruction_job_id == claim.reconstruction_job_id,
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.PACKAGING,
+                ReconstructionStageCheckpoint.status == ReconstructionCheckpointStatus.SUCCEEDED,
+            )
+        )
+        if job is None or checkpoint is None:
+            raise ProcessingCompletionLeaseLostError(
+                "Packaging job or checkpoint did not complete successfully."
+            )
+        package_id = (checkpoint.checkpoint_data or {}).get("package_id")
+        package = (
+            await session.get(OutputPackage, UUID(str(package_id)))
+            if package_id is not None
+            else None
+        )
+        if (
+            package is None
+            or package.reconstruction_job_id != claim.reconstruction_job_id
+            or package.parent_project_id != claim.project_id
+            or package.outcome not in {ReconstructionOutcome.SUCCESS, ReconstructionOutcome.PARTIAL}
+        ):
+            raise ProcessingCompletionLeaseLostError(
+                "The packaging checkpoint has no matching published package."
+            )
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction packaging processing lease is no longer current."
+            )
+        project = await session.get(Project, claim.project_id)
+        if project is None or project.status not in {ProjectStatus.ACTIVE, ProjectStatus.ARCHIVED}:
+            raise ProcessingCompletionLeaseLostError(
+                "The parent project entered deletion before packaging completion."
+            )
+        job.status = ReconstructionJobStatus.SUCCEEDED
+        job.outcome = package.outcome
+        operation.status = ProcessingOperationStatus.COMPLETED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = None
+        operation.last_error = None
+        operation.last_attempt_finished_at = func.clock_timestamp()
+        return operation

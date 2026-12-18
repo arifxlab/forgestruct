@@ -5,7 +5,10 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import get_auth_db_session, get_current_user
-from backend.app.core.authorization import require_workspace_manager, require_workspace_reader
+from backend.app.core.authorization import (
+    require_workspace_manager,
+    require_workspace_reader,
+)
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import WorkspaceRole
 from backend.app.models.project import Project

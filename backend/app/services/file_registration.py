@@ -173,6 +173,21 @@ async def _update_unassociated_storage_intent(
     state: StorageWriteIntentState,
 ) -> None:
     async with session.begin():
+        project_id = await session.scalar(
+            select(StorageWriteIntent.project_id).where(
+                StorageWriteIntent.backend == storage_backend,
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                StorageWriteIntent.object_key == storage_key,
+            )
+        )
+        if project_id is not None:
+            project = await session.scalar(
+                select(Project).where(Project.id == project_id).with_for_update()
+            )
+            if project is None:
+                raise ProjectNotFoundError("The project for the storage intent no longer exists.")
+            if state != StorageWriteIntentState.PURGED and project.status != ProjectStatus.ACTIVE:
+                raise ProjectArchivedError("Files cannot be written to a project being deleted.")
         intent = await session.scalar(
             select(StorageWriteIntent)
             .where(
@@ -184,6 +199,8 @@ async def _update_unassociated_storage_intent(
         )
         if intent is None:
             raise RuntimeError("Registration storage intent disappeared.")
+        if intent.project_id != project_id:
+            raise RuntimeError("Registration storage intent ownership changed.")
         if intent.state in (
             StorageWriteIntentState.PURGE_PENDING,
             StorageWriteIntentState.PURGED,
@@ -262,6 +279,7 @@ async def register_staged_file(
                 backend=backend,
                 object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
                 object_key=storage_key,
+                project_id=project_id,
                 is_orphan_cleanup=True,
             )
         )
@@ -360,6 +378,7 @@ async def register_staged_file(
             session.add(asset)
             await session.flush()
             intent.file_asset_id = asset.id
+            intent.project_id = None
             intent.is_orphan_cleanup = False
 
         return asset

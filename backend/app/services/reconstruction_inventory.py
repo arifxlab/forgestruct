@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import time
 from dataclasses import dataclass
 from pathlib import PurePosixPath
@@ -107,6 +108,18 @@ class ReconstructionInventoryTextFile:
 
 
 @dataclass(frozen=True, slots=True)
+class ReconstructionInventoryContent:
+    file_asset_id: UUID
+    source_path: str
+    role: str
+    source_entry_path: str
+    logical_path: str
+    size_bytes: int
+    sha256: str
+    content: bytes
+
+
+@dataclass(frozen=True, slots=True)
 class ReconstructionInventoryResult:
     reconstruction_job_id: UUID
     manifest_sha256: str
@@ -117,6 +130,7 @@ class ReconstructionInventoryResult:
     total_expanded_bytes: int
     max_path_depth: int
     text_files: tuple[ReconstructionInventoryTextFile, ...] = ()
+    contents: tuple[ReconstructionInventoryContent, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -326,6 +340,7 @@ async def coordinate_reconstruction_inventory(
     settings: Settings | None = None,
     *,
     include_frontend_source_text: bool = False,
+    include_source_contents: bool = False,
 ) -> ReconstructionInventoryResult:
     """Inventory every pinned source and aggregate it into one bounded logical namespace."""
 
@@ -344,6 +359,7 @@ async def coordinate_reconstruction_inventory(
     inventory_sources: list[ReconstructionInventorySource] = []
     inventory_entries: list[ReconstructionInventoryEntry] = []
     inventory_text_files: list[ReconstructionInventoryTextFile] = []
+    inventory_contents: list[ReconstructionInventoryContent] = []
     capture_text_suffixes = _PARSER_TEXT_SUFFIXES
     if include_frontend_source_text:
         capture_text_suffixes = capture_text_suffixes | _FRONTEND_SOURCE_TEXT_SUFFIXES
@@ -351,6 +367,7 @@ async def coordinate_reconstruction_inventory(
     total_files = 0
     total_expanded_bytes = 0
     total_parser_bytes = 0
+    total_content_bytes = 0
     max_path_depth = 0
 
     for source in sources:
@@ -370,6 +387,11 @@ async def coordinate_reconstruction_inventory(
                 max_total_text_bytes=(
                     effective_settings.reconstruction_inventory_max_parser_total_bytes
                     - total_parser_bytes
+                ),
+                capture_all_contents=include_source_contents,
+                max_total_content_bytes=(
+                    effective_settings.reconstruction_inventory_max_generation_content_bytes
+                    - total_content_bytes
                 ),
             )
         except ProjectInventoryLimitError as exc:
@@ -428,6 +450,7 @@ async def coordinate_reconstruction_inventory(
             )
         )
         entries_by_path = {entry.path: entry for entry in inventory.entries}
+        contents_by_path = {content.path: content for content in inventory.contents}
         for text_file in inventory.text_files:
             source_entry = entries_by_path.get(text_file.path)
             if source_entry is None:
@@ -503,6 +526,39 @@ async def coordinate_reconstruction_inventory(
                     file_type=entry.file_type,
                 )
             )
+            if include_source_contents:
+                source_content = contents_by_path.get(entry.path)
+                if source_content is None:
+                    raise ReconstructionInventoryIntegrityError(
+                        "A source entry is missing its bounded byte capture."
+                    )
+                if (
+                    len(source_content.content) != entry.size_bytes
+                    or hashlib.sha256(source_content.content).hexdigest() != entry.sha256
+                ):
+                    raise ReconstructionInventoryIntegrityError(
+                        "Captured source bytes do not match the verified inventory entry."
+                    )
+                total_content_bytes += len(source_content.content)
+                if (
+                    total_content_bytes
+                    > effective_settings.reconstruction_inventory_max_generation_content_bytes
+                ):
+                    raise ReconstructionInventoryLimitError(
+                        "generation_content_bytes", source_path=source.source_path
+                    )
+                inventory_contents.append(
+                    ReconstructionInventoryContent(
+                        file_asset_id=source.file_asset_id,
+                        source_path=source.source_path,
+                        role=source.role,
+                        source_entry_path=entry.path,
+                        logical_path=logical_path,
+                        size_bytes=entry.size_bytes,
+                        sha256=entry.sha256,
+                        content=source_content.content,
+                    )
+                )
 
         total_files += inventory.file_count
         total_expanded_bytes += inventory.total_bytes
@@ -521,6 +577,13 @@ async def coordinate_reconstruction_inventory(
             str(text_file.file_asset_id),
         )
     )
+    inventory_contents.sort(
+        key=lambda content: (
+            content.logical_path.casefold(),
+            content.logical_path,
+            str(content.file_asset_id),
+        )
+    )
     return ReconstructionInventoryResult(
         reconstruction_job_id=reconstruction_job_id,
         manifest_sha256=manifest_sha256,
@@ -531,4 +594,5 @@ async def coordinate_reconstruction_inventory(
         total_expanded_bytes=total_expanded_bytes,
         max_path_depth=max_path_depth,
         text_files=tuple(inventory_text_files),
+        contents=tuple(inventory_contents),
     )

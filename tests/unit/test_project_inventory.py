@@ -122,6 +122,53 @@ def test_htm_support_is_reconstruction_only(tmp_path: Path) -> None:
     assert result.entries[0].path == "index.htm"
 
 
+def test_source_contents_are_captured_only_with_bounded_reconstruction_opt_in(
+    tmp_path: Path,
+) -> None:
+    html_content = b"<html><body>page</body></html>"
+    image_content = b"\x89PNG\r\n\x1a\nimage-bytes"
+    archive_content = build_zip(
+        [
+            ("index.html", html_content),
+            ("assets/logo.png", image_content),
+        ]
+    )
+    path = tmp_path / "project.zip"
+    path.write_bytes(archive_content)
+    arguments = {
+        "original_filename": "project.zip",
+        "expected_size_bytes": len(archive_content),
+        "expected_sha256": hashlib.sha256(archive_content).hexdigest(),
+        "settings": get_settings(),
+        "allow_static_assets": True,
+        "allow_htm": True,
+    }
+
+    default_result = build_project_inventory(path, **arguments)
+    assert default_result.contents == ()
+
+    result = build_project_inventory(
+        path,
+        **arguments,
+        capture_all_contents=True,
+        max_total_content_bytes=len(html_content) + len(image_content),
+    )
+
+    assert {item.path: item.content for item in result.contents} == {
+        "assets/logo.png": image_content,
+        "index.html": html_content,
+    }
+    assert result.text_files == ()
+
+    with pytest.raises(ProjectInventoryLimitError, match="captured_content"):
+        build_project_inventory(
+            path,
+            **arguments,
+            capture_all_contents=True,
+            max_total_content_bytes=len(html_content) + len(image_content) - 1,
+        )
+
+
 def test_inventory_stops_when_its_optional_deadline_is_expired(tmp_path: Path) -> None:
     content = b"<html></html>"
     path = tmp_path / "index.html"

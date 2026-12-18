@@ -25,6 +25,7 @@ from backend.app.validation.contracts import (
     ValidationInputFile,
     ValidationProfile,
 )
+from backend.app.validation.docker_runtime import _PROFILE_VERSIONS, _matches_profile
 from backend.app.validation.policy import (
     ValidationLimits,
     normalize_validation_path,
@@ -83,6 +84,48 @@ def make_result(request: ValidationExecutionRequest, **overrides: Any) -> Valida
     }
     values.update(overrides)
     return ValidationExecutionResult(**values)
+
+
+@pytest.mark.parametrize(
+    "profile",
+    [
+        ValidationProfile.GENERATED_PROJECT_SECURITY,
+        ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+        ValidationProfile.GENERATED_PROJECT_BUILD,
+    ],
+)
+def test_generated_project_profiles_are_fixed_and_cover_all_project_files(
+    tmp_path: Path,
+    profile: ValidationProfile,
+) -> None:
+    files = (
+        ("index.html", b'<div id="root"></div>'),
+        ("src/App.tsx", b"export default function App() { return <main />; }"),
+        ("public/source/index.html", b"<main>preserved source</main>"),
+    )
+    request, archive_path = make_request(tmp_path, profile=profile, files=files)
+    staged = tmp_path / f"staged-{uuid4()}"
+    staged.mkdir()
+
+    result = stage_validation_archive(
+        archive_path,
+        staged,
+        execution_id=request.execution_id,
+        profile=request.profile,
+        source_manifest_sha256=request.source_manifest_sha256,
+        input_sha256=request.input_sha256,
+        limits=ValidationLimits(),
+    )
+
+    assert tuple(item.path for item in result.files) == tuple(sorted(item[0] for item in files))
+    assert _matches_profile("src/App.tsx", profile)
+    assert _matches_profile("public/source/index.html", profile)
+    assert _PROFILE_VERSIONS[profile] == "generated-project-profile-v1"
+
+
+def test_composite_generated_validation_profile_cannot_be_executed_by_broker() -> None:
+    with pytest.raises(ValueError):
+        ValidationProfile("generated_project_mandatory")
 
 
 class FakeRuntime:

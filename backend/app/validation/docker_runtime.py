@@ -35,7 +35,14 @@ _MANAGED_LABEL = "org.forgestruct.validation.managed"
 _EXECUTION_LABEL = "org.forgestruct.validation.execution-id"
 _RESOURCE_LABEL = "org.forgestruct.validation.resource"
 _RUNTIME_VERSION = "docker-runtime-v1"
-_PROFILE_VERSION = "fixed-static-profile-v1"
+_PROFILE_VERSIONS = {
+    ValidationProfile.FRONTEND_MANIFEST: "fixed-static-profile-v1",
+    ValidationProfile.JAVASCRIPT_SYNTAX: "fixed-static-profile-v1",
+    ValidationProfile.TYPESCRIPT_SYNTAX: "fixed-static-profile-v1",
+    ValidationProfile.GENERATED_PROJECT_SECURITY: "generated-project-profile-v1",
+    ValidationProfile.GENERATED_PROJECT_TYPECHECK: "generated-project-profile-v1",
+    ValidationProfile.GENERATED_PROJECT_BUILD: "generated-project-profile-v1",
+}
 _MAX_DIAGNOSTICS = 80
 _ALLOWED_EXECUTOR_ENVIRONMENT = frozenset(
     {
@@ -125,6 +132,8 @@ class DockerRuntime:
         request: ValidationExecutionRequest,
         source_root: Path,
     ) -> ValidationExecutionResult:
+        if request.profile not in _PROFILE_VERSIONS:
+            return self._failed_result(request, "Validation profile is not executable.")
         if not self._concurrency.acquire(timeout=1.0):
             return self._failed_result(request, "Validation runtime capacity is unavailable.")
         try:
@@ -238,7 +247,7 @@ class DockerRuntime:
                     exit_code=None,
                     input_sha256=request.input_sha256,
                     source_manifest_sha256=request.source_manifest_sha256,
-                    profile_version=_PROFILE_VERSION,
+                    profile_version=_PROFILE_VERSIONS[request.profile],
                     runtime_version=self._runtime_version,
                     diagnostics=("Validation canceled before runtime provisioning.",),
                     cleanup_succeeded=True,
@@ -261,7 +270,7 @@ class DockerRuntime:
         timer: threading.Timer | None = None
         exit_code: int | None = None
         diagnostics: tuple[str, ...] = ()
-        profile_version = _PROFILE_VERSION
+        profile_version = _PROFILE_VERSIONS[request.profile]
         outcome = ValidationExecutionStatus.FAILED
         cleanup_succeeded = True
         phase = "workspace provisioning"
@@ -696,7 +705,10 @@ class DockerRuntime:
         expected_files = sum(
             1 for file in request.files if _matches_profile(file.path, request.profile)
         )
-        if output.profile_version != _PROFILE_VERSION or output.files_checked != expected_files:
+        if (
+            output.profile_version != _PROFILE_VERSIONS[request.profile]
+            or output.files_checked != expected_files
+        ):
             raise DockerRuntimeUnavailableError(
                 "Fixed validator output does not match its request."
             )
@@ -750,7 +762,7 @@ class DockerRuntime:
             exit_code=None,
             input_sha256=request.input_sha256,
             source_manifest_sha256=request.source_manifest_sha256,
-            profile_version=_PROFILE_VERSION,
+            profile_version=_PROFILE_VERSIONS.get(request.profile, "unsupported-profile-v1"),
             runtime_version=self._runtime_version,
             diagnostics=(diagnostic,),
             cleanup_succeeded=True,
@@ -758,6 +770,14 @@ class DockerRuntime:
 
 
 def _matches_profile(path: str, profile: ValidationProfile) -> bool:
+    if profile in {
+        ValidationProfile.GENERATED_PROJECT_SECURITY,
+        ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+        ValidationProfile.GENERATED_PROJECT_BUILD,
+    }:
+        return True
+    if profile not in _PROFILE_SUFFIXES:
+        return False
     filename = Path(path).name.casefold()
     if profile == ValidationProfile.FRONTEND_MANIFEST:
         return filename in _PROFILE_SUFFIXES[profile]

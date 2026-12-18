@@ -13,6 +13,9 @@ class ValidationProfile(StrEnum):
     FRONTEND_MANIFEST = "frontend_manifest"
     JAVASCRIPT_SYNTAX = "javascript_syntax"
     TYPESCRIPT_SYNTAX = "typescript_syntax"
+    GENERATED_PROJECT_SECURITY = "generated_project_security"
+    GENERATED_PROJECT_TYPECHECK = "generated_project_typecheck"
+    GENERATED_PROJECT_BUILD = "generated_project_build"
 
 
 class ValidationExecutionStatus(StrEnum):

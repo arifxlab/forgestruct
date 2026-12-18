@@ -2,12 +2,12 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import Depends, HTTPException, status
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.auth import get_auth_db_session, get_current_user
 from backend.app.core.request_context import set_log_context
-from backend.app.models.enums import FileAssetStatus, WorkspaceRole
+from backend.app.models.enums import FileAssetStatus, ProjectStatus, WorkspaceRole
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
@@ -48,7 +48,53 @@ async def _project_role(
     project_id: UUID,
     user: User,
     session: AsyncSession,
-) -> tuple[UUID, WorkspaceRole]:
+) -> tuple[UUID, WorkspaceRole, ProjectStatus]:
+    row = (
+        await session.execute(
+            select(Project.workspace_id, WorkspaceMembership.role, Project.status)
+            .join(
+                WorkspaceMembership,
+                WorkspaceMembership.workspace_id == Project.workspace_id,
+            )
+            .where(Project.id == project_id, WorkspaceMembership.user_id == user.id)
+        )
+    ).one_or_none()
+    if row is None:
+        raise _not_found()
+    workspace_id, role, project_status = row
+    set_log_context(workspace_id=str(workspace_id), project_id=str(project_id))
+    return workspace_id, role, project_status
+
+
+async def require_project_reader(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, role, project_status = await _project_role(project_id, user, session)
+    _check_read(role)
+    if project_status in {ProjectStatus.DELETING, ProjectStatus.DELETED}:
+        raise _not_found()
+    return role
+
+
+async def require_project_writer(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
+    _, role, project_status = await _project_role(project_id, user, session)
+    _check_write(role)
+    if project_status in {ProjectStatus.DELETING, ProjectStatus.DELETED}:
+        raise _not_found()
+    return role
+
+
+async def require_project_manager(
+    project_id: UUID,
+    user: Annotated[User, Depends(get_current_user)],
+    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
+) -> WorkspaceRole:
     row = (
         await session.execute(
             select(Project.workspace_id, WorkspaceMembership.role)
@@ -63,26 +109,8 @@ async def _project_role(
         raise _not_found()
     workspace_id, role = row
     set_log_context(workspace_id=str(workspace_id), project_id=str(project_id))
-    return workspace_id, role
-
-
-async def require_project_reader(
-    project_id: UUID,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
-) -> WorkspaceRole:
-    _, role = await _project_role(project_id, user, session)
-    _check_read(role)
-    return role
-
-
-async def require_project_writer(
-    project_id: UUID,
-    user: Annotated[User, Depends(get_current_user)],
-    session: Annotated[AsyncSession, Depends(get_auth_db_session)],
-) -> WorkspaceRole:
-    _, role = await _project_role(project_id, user, session)
-    _check_write(role)
+    if role not in {WorkspaceRole.OWNER, WorkspaceRole.ADMIN}:
+        raise _forbidden()
     return role
 
 
@@ -108,7 +136,7 @@ async def _asset_role(
     file_asset_id: UUID,
     user: User,
     session: AsyncSession,
-) -> tuple[UUID, UUID, WorkspaceRole, FileAssetStatus]:
+) -> tuple[UUID, UUID, WorkspaceRole, FileAssetStatus, ProjectStatus]:
     row = (
         await session.execute(
             select(
@@ -116,6 +144,7 @@ async def _asset_role(
                 Project.workspace_id,
                 WorkspaceMembership.role,
                 FileAsset.status,
+                Project.status,
             )
             .join(Project, Project.id == FileAsset.project_id)
             .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Project.workspace_id)
@@ -124,13 +153,13 @@ async def _asset_role(
     ).one_or_none()
     if row is None:
         raise _not_found()
-    project_id, workspace_id, role, asset_status = row
+    project_id, workspace_id, role, asset_status, project_status = row
     set_log_context(
         workspace_id=str(workspace_id),
         project_id=str(project_id),
         file_asset_id=str(file_asset_id),
     )
-    return project_id, workspace_id, role, asset_status
+    return project_id, workspace_id, role, asset_status, project_status
 
 
 async def require_file_asset_reader(
@@ -138,9 +167,12 @@ async def require_file_asset_reader(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
 ) -> WorkspaceRole:
-    _, _, role, asset_status = await _asset_role(file_asset_id, user, session)
+    _, _, role, asset_status, project_status = await _asset_role(file_asset_id, user, session)
     _check_read(role)
-    if asset_status == FileAssetStatus.DELETED:
+    if asset_status == FileAssetStatus.DELETED or project_status in {
+        ProjectStatus.DELETING,
+        ProjectStatus.DELETED,
+    }:
         raise _not_found()
     return role
 
@@ -152,7 +184,7 @@ async def require_file_asset_activity_reader(
 ) -> WorkspaceRole:
     """Authorize file activity without exposing tombstoned content."""
 
-    _, _, role, _asset_status = await _asset_role(file_asset_id, user, session)
+    _, _, role, _asset_status, _project_status = await _asset_role(file_asset_id, user, session)
     _check_read(role)
     return role
 
@@ -162,8 +194,10 @@ async def require_file_asset_writer(
     user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_auth_db_session)],
 ) -> WorkspaceRole:
-    _, _, role, _asset_status = await _asset_role(file_asset_id, user, session)
+    _, _, role, _asset_status, project_status = await _asset_role(file_asset_id, user, session)
     _check_write(role)
+    if project_status in {ProjectStatus.DELETING, ProjectStatus.DELETED}:
+        raise _not_found()
     return role
 
 
@@ -176,12 +210,19 @@ async def require_processing_operation_reader(
         await session.execute(
             select(
                 ProcessingOperation.file_asset_id,
-                FileAsset.project_id,
+                func.coalesce(ProcessingOperation.project_id, FileAsset.project_id),
                 Project.workspace_id,
                 WorkspaceMembership.role,
             )
-            .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
-            .join(Project, Project.id == FileAsset.project_id)
+            .outerjoin(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+            .join(
+                Project,
+                Project.id
+                == func.coalesce(
+                    ProcessingOperation.project_id,
+                    FileAsset.project_id,
+                ),
+            )
             .join(WorkspaceMembership, WorkspaceMembership.workspace_id == Project.workspace_id)
             .where(
                 ProcessingOperation.id == operation_id,

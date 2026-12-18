@@ -6,6 +6,8 @@ from sqlalchemy import Enum as SQLAlchemyEnum
 class ProjectStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
+    DELETING = "deleting"
+    DELETED = "deleted"
 
 
 class WorkspaceRole(StrEnum):
@@ -54,6 +56,10 @@ class ProcessingOperationType(StrEnum):
     PROJECT_INVENTORY = "project_inventory"
     AI_ANALYSIS = "ai_analysis"
     FILE_PURGE = "file_purge"
+    PROJECT_PURGE = "project_purge"
+    RECONSTRUCTION_GENERATION = "reconstruction_generation"
+    RECONSTRUCTION_VALIDATION = "reconstruction_validation"
+    RECONSTRUCTION_PACKAGING = "reconstruction_packaging"
 
 
 class ProcessingOperationStatus(StrEnum):
@@ -102,6 +108,12 @@ class ReconstructionOutcome(StrEnum):
     PARTIAL = "partial"
     FAILURE = "failure"
     CANCELED = "canceled"
+
+
+class ReconstructionRepairStatus(StrEnum):
+    APPLIED = "applied"
+    SKIPPED = "skipped"
+    FAILED = "failed"
 
 
 class ReconstructionStage(StrEnum):

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import copy
+import json
 import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
@@ -10,6 +11,12 @@ from uuid import uuid4
 import docker
 import httpx
 import pytest
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
+from backend.app.services.reconstruction_generation import (
+    MANIFEST_PATH,
+    GenerationLineage,
+    build_generated_project,
+)
 from backend.app.validation.archive import build_validation_archive, stage_validation_archive
 from backend.app.validation.broker_api import create_validation_broker_app
 from backend.app.validation.client import ValidationBrokerClient
@@ -128,6 +135,61 @@ def _assert_resources_removed(client: docker.DockerClient, execution_id) -> None
     assert client.volumes.list(filters=filters) == []
 
 
+def _generated_project_files() -> tuple[tuple[str, bytes], ...]:
+    job_id = uuid4()
+    parent_project_id = uuid4()
+    report_id = uuid4()
+    plan_id = uuid4()
+    source_manifest_sha256 = "a" * 64
+    report_payload: dict[str, object] = {
+        "source_manifest_sha256": source_manifest_sha256,
+        "findings": [],
+        "limitations": [],
+    }
+    report_sha256 = canonical_artifact_sha256(report_payload)
+    plan_payload: dict[str, object] = {
+        "plan_id": "runtime-fixture-plan",
+        "lineage": {
+            "job_id": str(job_id),
+            "source_manifest_sha256": source_manifest_sha256,
+            "analysis_report_id": str(report_id),
+            "analysis_report_revision": 2,
+            "analysis_report_sha256": report_sha256,
+            "strategy": "faithful",
+        },
+        "pages": [{"source_path": "index.html", "route_candidate": "/"}],
+        "limitations": [],
+        "unknowns": [],
+    }
+    lineage = GenerationLineage(
+        job_id=job_id,
+        parent_project_id=parent_project_id,
+        source_manifest_sha256=source_manifest_sha256,
+        report_id=report_id,
+        report_revision=2,
+        report_sha256=report_sha256,
+        report_payload_schema_version=1,
+        report_canonicalization_version=1,
+        plan_id=plan_id,
+        plan_revision=1,
+        plan_sha256=canonical_artifact_sha256(plan_payload),
+        plan_payload_schema_version=1,
+        plan_canonicalization_version=1,
+        strategy="faithful",
+    )
+    generated = build_generated_project(
+        {"index.html": b"<main><h1>Runtime profile fixture</h1></main>"},
+        lineage,
+        report_payload,
+        plan_payload,
+    )
+    return tuple(
+        sorted(
+            (path, content) for path, content in generated.files.items() if path != MANIFEST_PATH
+        )
+    )
+
+
 def test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles(
     tmp_path: Path,
 ) -> None:
@@ -217,6 +279,64 @@ def test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles(
         assert failed_result.status == ValidationExecutionStatus.FAILED
         assert failed_result.exit_code == 1
         assert failed_result.diagnostics
+    finally:
+        runtime.close()
+
+
+def test_real_docker_runtime_validates_generated_react_project_profiles(tmp_path: Path) -> None:
+    runtime, client = _configured_runtime(tmp_path)
+    try:
+        runtime.preflight()
+        files = _generated_project_files()
+        for profile in (
+            ValidationProfile.GENERATED_PROJECT_SECURITY,
+            ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+            ValidationProfile.GENERATED_PROJECT_BUILD,
+        ):
+            request, source_root = _prepare_request(
+                tmp_path / profile.value,
+                runtime.settings,
+                profile=profile,
+                files=files,
+            )
+            result = runtime.execute(request, source_root)
+            assert result.status == ValidationExecutionStatus.SUCCEEDED, result.diagnostics
+            assert result.exit_code == 0
+            assert result.cleanup_succeeded
+            assert result.profile_version == "generated-project-profile-v1"
+            _assert_resources_removed(client, request.execution_id)
+
+        untrusted_files = dict(files)
+        source_manifest = json.loads(untrusted_files["package.json"])
+        source_manifest["scripts"] = {
+            "prebuild": "node -e 'process.exit(73)'",
+            "build": "node -e 'process.exit(74)'",
+            "postinstall": "node -e 'process.exit(75)'",
+        }
+        untrusted_files["package.json"] = json.dumps(source_manifest).encode()
+        malicious_files = tuple(sorted(untrusted_files.items()))
+        security_request, security_root = _prepare_request(
+            tmp_path / "malicious-security",
+            runtime.settings,
+            profile=ValidationProfile.GENERATED_PROJECT_SECURITY,
+            files=malicious_files,
+        )
+        security_result = runtime.execute(security_request, security_root)
+        assert security_result.status == ValidationExecutionStatus.FAILED
+        assert security_result.cleanup_succeeded
+        _assert_resources_removed(client, security_request.execution_id)
+
+        build_request, build_root = _prepare_request(
+            tmp_path / "malicious-build",
+            runtime.settings,
+            profile=ValidationProfile.GENERATED_PROJECT_BUILD,
+            files=malicious_files,
+        )
+        build_result = runtime.execute(build_request, build_root)
+        assert build_result.status == ValidationExecutionStatus.SUCCEEDED, build_result.diagnostics
+        assert build_result.exit_code == 0
+        assert build_result.cleanup_succeeded
+        _assert_resources_removed(client, build_request.execution_id)
     finally:
         runtime.close()
 

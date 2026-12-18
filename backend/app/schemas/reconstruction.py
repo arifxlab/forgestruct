@@ -163,3 +163,55 @@ class ReconstructionAnalysisArtifactsResponse(BaseModel):
     report: AnalysisReportResponse | None
     plan: ReconstructionPlanResponse | None
     plan_report: AnalysisReportResponse | None
+
+
+class GeneratedProjectRevisionResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    parent_project_id: UUID
+    reconstruction_job_id: UUID
+    revision_number: int
+    generation_attempt_number: int
+    repair_attempt_number: int | None
+    supersedes_revision_id: UUID | None
+    source_manifest_sha256: str
+    analysis_report_id: UUID
+    analysis_report_revision: int
+    analysis_report_sha256: str
+    reconstruction_plan_id: UUID
+    reconstruction_plan_revision: int
+    reconstruction_plan_sha256: str
+    generator_version: str
+    toolchain_metadata: dict[str, object]
+    file_manifest_sha256: str
+    archive_sha256: str
+    archive_size_bytes: int
+    outcome: ReconstructionOutcome
+    limitation_codes: list[str]
+    created_at: datetime
+
+
+class OutputPackageResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    parent_project_id: UUID
+    reconstruction_job_id: UUID
+    generated_project_revision_id: UUID
+    source_manifest_sha256: str
+    analysis_report_id: UUID
+    analysis_report_revision: int
+    analysis_report_sha256: str
+    reconstruction_plan_id: UUID
+    reconstruction_plan_revision: int
+    reconstruction_plan_sha256: str
+    package_version: str
+    package_manifest_sha256: str
+    package_sha256: str
+    package_size_bytes: int
+    validation_result_ids: list[str]
+    mandatory_profile_versions: dict[str, str]
+    outcome: ReconstructionOutcome
+    limitation_codes: list[str]
+    created_at: datetime

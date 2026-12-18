@@ -1,3 +1,4 @@
+import os
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -12,11 +13,15 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    ReconstructionMode,
+    ReconstructionStrategy,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.reconstruction import ReconstructionJob, ReconstructionProject
+from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
@@ -43,13 +48,24 @@ async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
 
 
 def build_settings(*, max_attempts: int = 8) -> Settings:
+    test_database_url = os.environ.get("TEST_DATABASE_URL")
+    test_redis_url = os.environ.get("TEST_REDIS_URL")
+    test_celery_broker_url = os.environ.get("TEST_CELERY_BROKER_URL")
+    test_celery_result_backend = os.environ.get("TEST_CELERY_RESULT_BACKEND")
+    if not all(
+        (test_database_url, test_redis_url, test_celery_broker_url, test_celery_result_backend)
+    ):
+        raise RuntimeError(
+            "Explicit isolated TEST_DATABASE_URL and TEST_*_URL values are required."
+        )
+
     return Settings(
         _env_file=None,
-        postgres_password="test-postgres-password",
-        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
-        redis_url="redis://localhost:6379/0",
-        celery_broker_url="redis://localhost:6379/1",
-        celery_result_backend="redis://localhost:6379/2",
+        postgres_password="isolated-test-only-password",
+        database_url=test_database_url,
+        redis_url=test_redis_url,
+        celery_broker_url=test_celery_broker_url,
+        celery_result_backend=test_celery_result_backend,
         secret_key="test-secret-key",
         processing_worker_max_attempts=max_attempts,
         processing_retry_initial_delay_seconds=5,
@@ -81,11 +97,47 @@ async def create_processing_operation(
         storage_key=f"processing-failure/{uuid4()}.pdf",
         status=FileAssetStatus.AVAILABLE,
     )
+    session.add_all([workspace, project, asset])
+    await session.flush()
+
+    project_id = None
+    reconstruction_job_id = None
+    if operation_type == ProcessingOperationType.PROJECT_PURGE:
+        project_id = project.id
+    elif operation_type in {
+        ProcessingOperationType.RECONSTRUCTION_GENERATION,
+        ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+        ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+    }:
+        user = User(email=f"processing-failure-{uuid4()}@example.test", password_hash="test-hash")
+        session.add(user)
+        await session.flush()
+        reconstruction_project = ReconstructionProject(
+            project_id=project.id,
+            created_by_user_id=user.id,
+            display_name=f"Processing failure reconstruction {uuid4()}",
+        )
+        session.add(reconstruction_project)
+        await session.flush()
+        reconstruction_job = ReconstructionJob(
+            reconstruction_project_id=reconstruction_project.id,
+            strategy=ReconstructionStrategy.FAITHFUL,
+            reconstruction_mode=ReconstructionMode.RECONSTRUCTION,
+            source_count=1,
+            manifest_sha256="c" * 64,
+        )
+        session.add(reconstruction_job)
+        await session.flush()
+        project_id = project.id
+        reconstruction_job_id = reconstruction_job.id
+
     if status == ProcessingOperationStatus.PROCESSING and lease_expires_at is None:
         lease_expires_at = datetime.now(UTC) + timedelta(minutes=2)
 
     operation = ProcessingOperation(
-        file_asset=asset,
+        file_asset=asset if project_id is None else None,
+        project_id=project_id,
+        reconstruction_job_id=reconstruction_job_id,
         operation_type=operation_type,
         status=status,
         attempt_count=attempt_count,
@@ -176,6 +228,8 @@ def make_claim(
     return ProcessingClaim(
         operation_id=operation.id if operation_id is None else operation_id,
         file_asset_id=operation.file_asset_id,
+        project_id=operation.project_id,
+        reconstruction_job_id=operation.reconstruction_job_id,
         operation_type=operation.operation_type.value,
         attempt_count=operation.attempt_count,
         lease_generation=(

@@ -11,9 +11,13 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    ProjectStatus,
+    ReconstructionJobStatus,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
+from backend.app.models.reconstruction import ReconstructionJob
 from backend.app.services.processing_claim import ProcessingClaim
 
 logger = get_logger(__name__)
@@ -96,22 +100,55 @@ async def claim_next_processing_operation(
                 FileAsset.status == FileAssetStatus.DELETED,
             ),
             and_(
-                ProcessingOperation.operation_type != ProcessingOperationType.FILE_PURGE,
+                ProcessingOperation.operation_type == ProcessingOperationType.PROJECT_PURGE,
+                Project.status == ProjectStatus.DELETING,
+            ),
+            and_(
+                ProcessingOperation.operation_type.in_(
+                    {
+                        ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                        ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                        ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                    }
+                ),
+                Project.status.in_({ProjectStatus.ACTIVE, ProjectStatus.ARCHIVED}),
+                ReconstructionJob.status == ReconstructionJobStatus.RUNNING,
+            ),
+            and_(
+                ProcessingOperation.operation_type.notin_(
+                    {
+                        ProcessingOperationType.FILE_PURGE,
+                        ProcessingOperationType.PROJECT_PURGE,
+                        ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                        ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+                        ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                    }
+                ),
                 FileAsset.status != FileAssetStatus.DELETED,
+                Project.status.notin_({ProjectStatus.DELETING, ProjectStatus.DELETED}),
             ),
         )
 
         while True:
             statement = (
                 select(ProcessingOperation)
-                .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+                .outerjoin(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+                .outerjoin(
+                    ReconstructionJob,
+                    ReconstructionJob.id == ProcessingOperation.reconstruction_job_id,
+                )
+                .join(
+                    Project,
+                    Project.id
+                    == func.coalesce(ProcessingOperation.project_id, FileAsset.project_id),
+                )
                 .where(eligibility, asset_status_eligibility)
                 .order_by(
                     ProcessingOperation.created_at,
                     ProcessingOperation.id,
                 )
                 .limit(1)
-                .with_for_update(skip_locked=True)
+                .with_for_update(of=ProcessingOperation, skip_locked=True)
             )
             operation = await session.scalar(statement)
             if operation is None:
@@ -187,4 +224,6 @@ async def claim_next_processing_operation(
                 lease_generation=operation.lease_generation,
                 lease_owner=normalized_worker_id,
                 lease_expires_at=lease_expires_at,
+                project_id=operation.project_id,
+                reconstruction_job_id=operation.reconstruction_job_id,
             )

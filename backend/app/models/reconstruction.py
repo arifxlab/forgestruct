@@ -27,6 +27,7 @@ from backend.app.models.enums import (
     ReconstructionJobStatus,
     ReconstructionMode,
     ReconstructionOutcome,
+    ReconstructionRepairStatus,
     ReconstructionStage,
     ReconstructionStrategy,
     database_enum,
@@ -343,6 +344,13 @@ class ReconstructionPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint("canonicalization_version > 0", name="canonicalization_version_positive"),
         UniqueConstraint("reconstruction_job_id", "revision", name="plan_job_revision_unique"),
         UniqueConstraint("reconstruction_job_id", "id", name="plan_job_id_unique"),
+        UniqueConstraint(
+            "reconstruction_job_id",
+            "id",
+            "revision",
+            "content_sha256",
+            name="plan_lineage_target_unique",
+        ),
         ForeignKeyConstraint(
             [
                 "reconstruction_job_id",
@@ -378,6 +386,286 @@ class ReconstructionPlan(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     )
 
 
+class GeneratedProjectRevision(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Immutable archive and manifest published from one pinned workflow attempt."""
+
+    __tablename__ = "generated_project_revisions"
+
+    __table_args__ = (
+        CheckConstraint("revision_number > 0", name="revision_number_positive"),
+        CheckConstraint("generation_attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint(
+            "repair_attempt_number IS NULL OR repair_attempt_number > 0",
+            name="repair_attempt_number_positive",
+        ),
+        CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint("length(analysis_report_sha256) = 64", name="report_sha256_length_valid"),
+        CheckConstraint("length(reconstruction_plan_sha256) = 64", name="plan_sha256_length_valid"),
+        CheckConstraint("length(archive_sha256) = 64", name="archive_sha256_length_valid"),
+        CheckConstraint(
+            "length(file_manifest_sha256) = 64", name="file_manifest_sha256_length_valid"
+        ),
+        CheckConstraint("archive_size_bytes > 0", name="archive_size_positive"),
+        CheckConstraint("manifest_size_bytes > 0", name="manifest_size_positive"),
+        CheckConstraint("outcome IN ('success', 'partial')", name="outcome_eligible"),
+        CheckConstraint("length(trim(generator_version)) > 0", name="generator_version_not_blank"),
+        CheckConstraint(
+            "revision_number = 1 OR supersedes_revision_id IS NOT NULL",
+            name="revision_supersedes_required",
+        ),
+        UniqueConstraint("reconstruction_job_id", "revision_number", name="job_revision_unique"),
+        CheckConstraint(
+            "archive_write_intent_id <> manifest_write_intent_id",
+            name="storage_intents_distinct",
+        ),
+        UniqueConstraint("reconstruction_job_id", "id", name="job_id_unique"),
+        Index("ix_generated_project_revisions_parent_project_id", "parent_project_id"),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "analysis_report_id",
+                "analysis_report_revision",
+                "analysis_report_sha256",
+            ],
+            [
+                "analysis_reports.reconstruction_job_id",
+                "analysis_reports.id",
+                "analysis_reports.revision",
+                "analysis_reports.content_sha256",
+            ],
+            name="fk_generated_revision_exact_report",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            [
+                "reconstruction_job_id",
+                "reconstruction_plan_id",
+                "reconstruction_plan_revision",
+                "reconstruction_plan_sha256",
+            ],
+            [
+                "reconstruction_plans.reconstruction_job_id",
+                "reconstruction_plans.id",
+                "reconstruction_plans.revision",
+                "reconstruction_plans.content_sha256",
+            ],
+            name="fk_generated_revision_exact_plan",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "supersedes_revision_id"],
+            ["generated_project_revisions.reconstruction_job_id", "generated_project_revisions.id"],
+            name="fk_generated_revision_supersedes_same_job",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    parent_project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconstruction_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"), nullable=False
+    )
+    revision_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    generation_attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    repair_attempt_number: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    supersedes_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    analysis_report_id: Mapped[UUID] = mapped_column(nullable=False)
+    analysis_report_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    reconstruction_plan_id: Mapped[UUID] = mapped_column(nullable=False)
+    reconstruction_plan_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    reconstruction_plan_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    generator_version: Mapped[str] = mapped_column(String(100), nullable=False)
+    toolchain_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    file_manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    file_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    archive_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    archive_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    manifest_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    archive_write_intent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("storage_write_intents.id", ondelete="RESTRICT"), nullable=False, unique=True
+    )
+    manifest_write_intent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("storage_write_intents.id", ondelete="RESTRICT"), nullable=False, unique=True
+    )
+    outcome: Mapped[ReconstructionOutcome] = mapped_column(
+        database_enum(ReconstructionOutcome, "generated_project_outcome"), nullable=False
+    )
+    limitation_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
+
+class GeneratedProjectValidationResult(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Immutable evidence for one mandatory isolated validation profile."""
+
+    __tablename__ = "generated_project_validation_results"
+
+    __table_args__ = (
+        CheckConstraint("validation_attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint("length(archive_sha256) = 64", name="archive_sha256_length_valid"),
+        CheckConstraint("length(input_sha256) = 64", name="input_sha256_length_valid"),
+        CheckConstraint("status IN ('succeeded', 'failed', 'canceled')", name="status_valid"),
+        CheckConstraint("length(trim(profile_version)) > 0", name="profile_version_not_blank"),
+        CheckConstraint("length(trim(runtime_version)) > 0", name="runtime_version_not_blank"),
+        CheckConstraint(
+            "profile IN ('generated_project_security', 'generated_project_typecheck', "
+            "'generated_project_build')",
+            name="profile_valid",
+        ),
+        UniqueConstraint(
+            "generated_project_revision_id",
+            "profile",
+            "validation_attempt_number",
+            name="revision_profile_attempt_unique",
+        ),
+        UniqueConstraint("execution_id", name="execution_id_unique"),
+        Index("ix_generated_project_validation_results_parent_project_id", "parent_project_id"),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "generated_project_revision_id"],
+            [
+                "generated_project_revisions.reconstruction_job_id",
+                "generated_project_revisions.id",
+            ],
+            name="fk_generated_validation_revision_same_job",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    parent_project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconstruction_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"), nullable=False
+    )
+    generated_project_revision_id: Mapped[UUID] = mapped_column(nullable=False)
+    validation_attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    execution_id: Mapped[UUID] = mapped_column(nullable=False)
+    profile: Mapped[str] = mapped_column(String(64), nullable=False)
+    profile_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    runtime_version: Mapped[str] = mapped_column(String(128), nullable=False)
+    source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    archive_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    input_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False)
+    exit_code: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    cleanup_succeeded: Mapped[bool] = mapped_column(nullable=False)
+    diagnostics: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
+
+class ReconstructionRepairAttempt(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Immutable record of an approved repair or an explicit no-repair decision."""
+
+    __tablename__ = "reconstruction_repair_attempts"
+
+    __table_args__ = (
+        CheckConstraint("attempt_number > 0", name="attempt_number_positive"),
+        CheckConstraint("status IN ('applied', 'skipped', 'failed')", name="status_valid"),
+        CheckConstraint(
+            "status <> 'applied' OR resulting_revision_id IS NOT NULL",
+            name="applied_revision_required",
+        ),
+        CheckConstraint("length(trim(reason_code)) > 0", name="reason_code_not_blank"),
+        UniqueConstraint("reconstruction_job_id", "attempt_number", name="job_attempt_unique"),
+        Index("ix_reconstruction_repair_attempts_parent_project_id", "parent_project_id"),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "source_revision_id"],
+            [
+                "generated_project_revisions.reconstruction_job_id",
+                "generated_project_revisions.id",
+            ],
+            name="fk_repair_source_revision_same_job",
+            ondelete="RESTRICT",
+        ),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "resulting_revision_id"],
+            [
+                "generated_project_revisions.reconstruction_job_id",
+                "generated_project_revisions.id",
+            ],
+            name="fk_repair_result_revision_same_job",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    parent_project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconstruction_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"), nullable=False
+    )
+    attempt_number: Mapped[int] = mapped_column(Integer, nullable=False)
+    source_revision_id: Mapped[UUID] = mapped_column(nullable=False)
+    resulting_revision_id: Mapped[UUID | None] = mapped_column(nullable=True)
+    status: Mapped[ReconstructionRepairStatus] = mapped_column(
+        database_enum(ReconstructionRepairStatus, "reconstruction_repair_status"),
+        nullable=False,
+    )
+    reason_code: Mapped[str] = mapped_column(String(100), nullable=False)
+    triggering_findings: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
+
+class OutputPackage(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+    """Immutable project-scoped package containing one eligible generated revision."""
+
+    __tablename__ = "output_packages"
+
+    __table_args__ = (
+        CheckConstraint("length(source_manifest_sha256) = 64", name="manifest_sha256_length_valid"),
+        CheckConstraint("length(analysis_report_sha256) = 64", name="report_sha256_length_valid"),
+        CheckConstraint("length(reconstruction_plan_sha256) = 64", name="plan_sha256_length_valid"),
+        CheckConstraint(
+            "length(package_manifest_sha256) = 64", name="package_manifest_sha256_length_valid"
+        ),
+        CheckConstraint("length(package_sha256) = 64", name="package_sha256_length_valid"),
+        CheckConstraint("package_size_bytes > 0", name="package_size_positive"),
+        CheckConstraint("package_manifest_size_bytes > 0", name="package_manifest_size_positive"),
+        CheckConstraint("outcome IN ('success', 'partial')", name="outcome_eligible"),
+        CheckConstraint("length(trim(package_version)) > 0", name="package_version_not_blank"),
+        UniqueConstraint("generated_project_revision_id", name="revision_package_unique"),
+        UniqueConstraint("package_write_intent_id", name="package_write_intent_unique"),
+        Index("ix_output_packages_parent_project_id", "parent_project_id"),
+        ForeignKeyConstraint(
+            ["reconstruction_job_id", "generated_project_revision_id"],
+            ["generated_project_revisions.reconstruction_job_id", "generated_project_revisions.id"],
+            name="fk_output_package_revision_same_job",
+            ondelete="RESTRICT",
+        ),
+    )
+
+    parent_project_id: Mapped[UUID] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"), nullable=False
+    )
+    reconstruction_job_id: Mapped[UUID] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"), nullable=False
+    )
+    generated_project_revision_id: Mapped[UUID] = mapped_column(nullable=False)
+    source_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    analysis_report_id: Mapped[UUID] = mapped_column(nullable=False)
+    analysis_report_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    analysis_report_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    reconstruction_plan_id: Mapped[UUID] = mapped_column(nullable=False)
+    reconstruction_plan_revision: Mapped[int] = mapped_column(Integer, nullable=False)
+    reconstruction_plan_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    package_version: Mapped[str] = mapped_column(String(64), nullable=False)
+    toolchain_metadata: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    package_manifest: Mapped[dict[str, Any]] = mapped_column(JSON, nullable=False)
+    package_manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    package_manifest_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    package_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
+    package_size_bytes: Mapped[int] = mapped_column(BigInteger, nullable=False)
+    package_write_intent_id: Mapped[UUID] = mapped_column(
+        ForeignKey("storage_write_intents.id", ondelete="RESTRICT"), nullable=False
+    )
+    validation_result_ids: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+    mandatory_profile_versions: Mapped[dict[str, str]] = mapped_column(JSON, nullable=False)
+    outcome: Mapped[ReconstructionOutcome] = mapped_column(
+        database_enum(ReconstructionOutcome, "output_package_outcome"), nullable=False
+    )
+    limitation_codes: Mapped[list[str]] = mapped_column(JSON, nullable=False)
+
+
 def _prevent_evidence_mutation(_mapper: Mapper[Any], _connection: Connection, _target: Any) -> None:
     raise ValueError("Reconstruction source and analysis evidence records are immutable.")
 
@@ -398,6 +686,10 @@ for _evidence_model in (
     AnalysisReport,
     ReconstructionPlan,
     ReconstructionStageAttempt,
+    GeneratedProjectRevision,
+    GeneratedProjectValidationResult,
+    ReconstructionRepairAttempt,
+    OutputPackage,
 ):
     event.listen(_evidence_model, "before_update", _prevent_evidence_mutation)
     event.listen(_evidence_model, "before_delete", _prevent_evidence_mutation)

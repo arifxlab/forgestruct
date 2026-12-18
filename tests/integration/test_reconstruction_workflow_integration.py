@@ -17,6 +17,8 @@ import backend.app.services.reconstruction_validation as reconstruction_validati
 import backend.app.services.reconstruction_workflow as reconstruction_workflow
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config
 from alembic.migration import MigrationContext
 from alembic.operations import Operations
 from backend.app.core.auth import get_auth_db_session, get_current_user
@@ -126,17 +128,36 @@ def load_reconstruction_evidence_migration() -> ModuleType:
     return module
 
 
+def load_artifact_lifecycle_migration() -> ModuleType:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "f4a2d8e617bc_add_reconstruction_artifact_lifecycle.py"
+    )
+    spec = importlib.util.spec_from_file_location("artifact_lifecycle_migration_integration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 async def run_reconstruction_evidence_migration(session: AsyncSession, direction: str) -> None:
     engine = session.bind
     assert engine is not None
     migration = load_reconstruction_evidence_migration()
+    artifact_migration = load_artifact_lifecycle_migration()
     async with engine.begin() as connection:
 
         def run(sync_connection: Connection) -> None:
             with Operations.context(
                 MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
             ):
+                if direction == "downgrade":
+                    artifact_migration.downgrade()
                 getattr(migration, direction)()
+                if direction == "upgrade":
+                    artifact_migration.upgrade()
 
         await connection.run_sync(run)
 
@@ -154,27 +175,11 @@ async def reconstruction_session() -> AsyncGenerator[AsyncSession, None]:
     try:
         async with engine.begin() as connection:
             await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
-            names = (
-                "workspaces",
-                "projects",
-                "users",
-                "workspace_memberships",
-                "ingestion_batches",
-                "file_registration_operations",
-                "processing_operations",
-                "file_assets",
-            )
-            tables = [Base.metadata.tables[name] for name in names]
 
             def create_schema(sync_connection: Connection) -> None:
-                Base.metadata.create_all(sync_connection, tables=tables)
-                with Operations.context(
-                    MigrationContext.configure(
-                        sync_connection, opts={"target_metadata": Base.metadata}
-                    )
-                ):
-                    load_reconstruction_migration().upgrade()
-                    load_reconstruction_evidence_migration().upgrade()
+                config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+                config.attributes["connection"] = sync_connection
+                command.upgrade(config, "f4a2d8e617bc")
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
@@ -1508,6 +1513,7 @@ async def test_migration_downgrade_removes_reconstruction_schema(
     reconstruction_session: AsyncSession,
 ) -> None:
     assert reconstruction_session.bind is not None
+    await run_reconstruction_evidence_migration(reconstruction_session, "downgrade")
 
     def downgrade(connection: Connection) -> None:
         with Operations.context(MigrationContext.configure(connection)):

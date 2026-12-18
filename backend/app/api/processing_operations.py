@@ -20,7 +20,9 @@ class ProcessingOperationResponse(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID
-    file_asset_id: UUID
+    file_asset_id: UUID | None = None
+    project_id: UUID | None = None
+    reconstruction_job_id: UUID | None = None
     operation_type: ProcessingOperationType
     status: ProcessingOperationStatus
     attempt_count: int

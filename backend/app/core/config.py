@@ -175,6 +175,11 @@ class Settings(BaseSettings):
     reconstruction_inventory_max_files: int = Field(default=20000, gt=0)
     reconstruction_inventory_max_total_input_bytes: int = Field(default=1073741824, gt=0)
     reconstruction_inventory_max_total_expanded_bytes: int = Field(default=1073741824, gt=0)
+    reconstruction_inventory_max_generation_content_bytes: int = Field(
+        default=268435456,
+        gt=0,
+        le=1073741824,
+    )
     reconstruction_inventory_max_path_depth: int = Field(default=64, gt=0, le=256)
     reconstruction_inventory_max_parser_file_bytes: int = Field(default=262144, gt=0)
     reconstruction_inventory_max_parser_total_bytes: int = Field(default=1048576, gt=0)
