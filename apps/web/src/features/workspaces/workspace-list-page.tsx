@@ -13,8 +13,8 @@ export function WorkspaceListPage() {
   return (
     <section className="space-y-5">
       <div>
-        <h1 className="text-2xl font-semibold tracking-tight">Workspaces</h1>
-        <p className="mt-1 text-sm text-slate-600">Choose a workspace to view its projects.</p>
+        <h1 className="text-xl font-semibold tracking-tight">Workspaces</h1>
+        <p className="mt-1 text-sm text-muted-foreground">Choose a workspace to view its projects.</p>
       </div>
       {workspaces.isPending && <LoadingState label="Loading workspaces…" />}
       {workspaces.isError && <ErrorState error={workspaces.error} onRetry={workspaces.refetch} />}
@@ -24,14 +24,14 @@ export function WorkspaceListPage() {
       {workspaces.data && workspaces.data.items.length > 0 && (
         <ul className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3">
           {workspaces.data.items.map((workspace) => (
-            <li className="rounded-lg border border-slate-200 bg-white p-5 shadow-sm" key={workspace.id}>
+            <li className="rounded-lg border border-border bg-card p-5 shadow-panel" key={workspace.id}>
               <Link
-                className="text-base font-semibold text-slate-900 underline-offset-4 hover:underline"
+                className="text-base font-semibold text-foreground underline-offset-4 hover:underline"
                 to={`/workspaces/${workspace.id}/projects`}
               >
                 {workspace.name}
               </Link>
-              <p className="mt-2 text-sm capitalize text-slate-600">Your role: {workspace.role}</p>
+              <p className="mt-2 text-sm capitalize text-muted-foreground">Your role: {workspace.role}</p>
             </li>
           ))}
         </ul>

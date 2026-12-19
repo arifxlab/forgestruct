@@ -18,6 +18,7 @@ import { ProcessingStatusPage } from "@/features/processing/processing-status-pa
 import { WorkspaceProjectsPage } from "@/features/projects/workspace-projects-page";
 import { WorkspaceListPage } from "@/features/workspaces/workspace-list-page";
 import { OperationsDashboardPage } from "@/features/operations/operations-dashboard-page";
+import { OverviewDashboardPage } from "@/features/overview/overview-dashboard-page";
 
 export function AppRoutes() {
   return (
@@ -30,7 +31,8 @@ export function AppRoutes() {
           </ProtectedRoute>
         }
       >
-        <Route path="/" element={<WorkspaceListPage />} />
+        <Route path="/" element={<OverviewDashboardPage />} />
+        <Route path="/projects" element={<WorkspaceListPage />} />
         <Route path="/operations" element={<OperationsDashboardPage />} />
         <Route path="/workspaces/:workspaceId/projects" element={<WorkspaceProjectsPage />} />
         <Route path="/workspaces/:workspaceId/projects/:projectId/files" element={<ProjectFilesPage />} />
@@ -78,6 +80,9 @@ export function AppRoutes() {
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/json-csv-transformations/:transformationId"
           element={<JsonCsvTransformationStatusPage />}
         />
+      </Route>
+      <Route element={import.meta.env.DEV ? <AppShell /> : <Navigate to="/login" replace />}>
+        <Route path="/__design-preview" element={<OverviewDashboardPage presentationMode />} />
       </Route>
       <Route path="*" element={<Navigate to="/" replace />} />
     </Routes>
