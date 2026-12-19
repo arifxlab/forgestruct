@@ -23,5 +23,9 @@ export function useProjectAccess(workspaceId: string, projectId: string) {
     isArchived: project?.status === "archived",
     isLoading: workspaces.isPending || projects.isPending,
     hasError: workspaces.isError || projects.isError,
+    error: workspaces.error ?? projects.error,
+    retry: () => {
+      void Promise.all([workspaces.refetch(), projects.refetch()]);
+    },
   };
 }

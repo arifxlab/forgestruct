@@ -46,7 +46,7 @@ export function CsvExtractionResults({
     <section className="space-y-5">
       <div className="space-y-3">
         <Link
-          className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
           to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/activity`}
         >
           ← File activity
@@ -57,7 +57,7 @@ export function CsvExtractionResults({
       {extraction.isError && (
         <>
           <ErrorState error={extraction.error} onRetry={extraction.refetch} />
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-muted-foreground">
             Check file activity for processing status and safe failure details.
           </p>
         </>
@@ -70,21 +70,21 @@ export function CsvExtractionResults({
             projectId={projectId}
             workspaceId={workspaceId}
           />
-          <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
+          <dl className="grid gap-3 rounded-lg border border-border bg-card p-5 text-sm sm:grid-cols-2">
             <div>
-              <dt className="text-slate-500">Records</dt>
+              <dt className="text-muted-foreground">Records</dt>
               <dd className="font-medium">{extraction.data.row_count.toLocaleString()}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">Maximum columns</dt>
+              <dt className="text-muted-foreground">Maximum columns</dt>
               <dd className="font-medium">{extraction.data.column_count.toLocaleString()}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">Encoding</dt>
+              <dt className="text-muted-foreground">Encoding</dt>
               <dd className="font-medium">{extraction.data.encoding}</dd>
             </div>
             <div>
-              <dt className="text-slate-500">Delimiter</dt>
+              <dt className="text-muted-foreground">Delimiter</dt>
               <dd className="font-medium">Comma (,)</dd>
             </div>
           </dl>
@@ -95,7 +95,7 @@ export function CsvExtractionResults({
           ) : (
             <div
               aria-label="Scrollable extracted CSV rows"
-              className="max-h-[70vh] overflow-auto rounded-lg border border-slate-200 bg-white"
+              className="max-h-[70vh] overflow-auto rounded-lg border border-border bg-card"
               role="region"
               tabIndex={0}
             >
@@ -103,20 +103,20 @@ export function CsvExtractionResults({
                 <caption className="sr-only">
                   Extracted CSV rows; cell values are displayed as plain text.
                 </caption>
-                <thead className="sticky top-0 bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
+                <thead className="sticky top-0 bg-muted text-xs uppercase tracking-wide text-muted-foreground">
                   <tr>
-                    <th className="border-b border-slate-200 px-3 py-2" scope="col">Record</th>
+                    <th className="border-b border-border px-3 py-2" scope="col">Record</th>
                     {Array.from({ length: extraction.data.column_count }, (_, index) => (
-                      <th className="border-b border-slate-200 px-3 py-2" key={index} scope="col">
+                      <th className="border-b border-border px-3 py-2" key={index} scope="col">
                         Column {index + 1}
                       </th>
                     ))}
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border">
                   {extraction.data.items.map((row) => (
                     <tr key={row.sequence_number}>
-                      <th className="px-3 py-2 font-medium text-slate-700" scope="row">
+                      <th className="px-3 py-2 font-medium text-foreground" scope="row">
                         {row.sequence_number}
                       </th>
                       {row.cells.map((cell, index) => (
@@ -140,7 +140,7 @@ export function CsvExtractionResults({
               >
                 Previous
               </Button>
-              <p aria-live="polite" className="text-sm text-slate-600">
+              <p aria-live="polite" className="text-sm text-muted-foreground">
                 Page {cursorStack.length}
               </p>
               <Button
@@ -156,9 +156,12 @@ export function CsvExtractionResults({
         </>
       )}
       {access.hasError && (
-        <p className="text-sm text-red-700" role="alert">
-          Project access could not be confirmed, so transformations are unavailable.
-        </p>
+        <div className="space-y-2">
+          <p className="text-sm text-destructive" role="alert">
+            Project access could not be confirmed, so transformations are unavailable.
+          </p>
+          <ErrorState error={access.error} onRetry={access.retry} />
+        </div>
       )}
       {access.project && (
         <TransformationCapabilityDiscovery

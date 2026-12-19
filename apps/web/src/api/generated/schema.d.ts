@@ -592,6 +592,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/modernization-runs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Modernization Runs Endpoint */
+        get: operations["list_modernization_runs_endpoint_projects__project_id__modernization_runs_get"];
+        put?: never;
+        /** Create Modernization Run Endpoint */
+        post: operations["create_modernization_run_endpoint_projects__project_id__modernization_runs_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/modernization-runs/{run_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Modernization Run Endpoint */
+        get: operations["get_modernization_run_endpoint_projects__project_id__modernization_runs__run_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/modernization-runs/{run_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Modernization Run Endpoint */
+        post: operations["cancel_modernization_run_endpoint_projects__project_id__modernization_runs__run_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/modernization-runs/{run_id}/plan": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Modernization Plan Endpoint */
+        get: operations["get_modernization_plan_endpoint_projects__project_id__modernization_runs__run_id__plan_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/files/{file_asset_id}/activity": {
         parameters: {
             query?: never;
@@ -1896,6 +1965,147 @@ export interface components {
             /** Password */
             password: string;
         };
+        /**
+         * ModernizationOutcome
+         * @enum {string}
+         */
+        ModernizationOutcome: "analysis_only" | "failure" | "canceled";
+        /** ModernizationPlanResponse */
+        ModernizationPlanResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Modernization Run Id
+             * Format: uuid
+             */
+            modernization_run_id: string;
+            /** Revision */
+            revision: number;
+            /** Payload */
+            payload: {
+                [key: string]: unknown;
+            };
+            /** Content Sha256 */
+            content_sha256: string;
+            /** Payload Schema Version */
+            payload_schema_version: number;
+            /** Canonicalization Version */
+            canonicalization_version: number;
+            /** Analyzer Version */
+            analyzer_version: string;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** ModernizationRunCreate */
+        ModernizationRunCreate: {
+            /**
+             * Reconstruction Job Id
+             * Format: uuid
+             */
+            reconstruction_job_id: string;
+            /**
+             * Input Revision Id
+             * Format: uuid
+             */
+            input_revision_id: string;
+            /**
+             * Acknowledge Partial Baseline
+             * @default false
+             */
+            acknowledge_partial_baseline: boolean;
+            /** Acknowledged Limitation Codes */
+            acknowledged_limitation_codes?: string[];
+        };
+        /** ModernizationRunResponse */
+        ModernizationRunResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Parent Project Id
+             * Format: uuid
+             */
+            parent_project_id: string;
+            /**
+             * Reconstruction Project Id
+             * Format: uuid
+             */
+            reconstruction_project_id: string;
+            /**
+             * Reconstruction Job Id
+             * Format: uuid
+             */
+            reconstruction_job_id: string;
+            /**
+             * Created By User Id
+             * Format: uuid
+             */
+            created_by_user_id: string;
+            /**
+             * Input Revision Id
+             * Format: uuid
+             */
+            input_revision_id: string;
+            /** Input Archive Sha256 */
+            input_archive_sha256: string;
+            /** Input File Manifest Sha256 */
+            input_file_manifest_sha256: string;
+            /** Source Manifest Sha256 */
+            source_manifest_sha256: string;
+            /**
+             * Analysis Report Id
+             * Format: uuid
+             */
+            analysis_report_id: string;
+            /** Analysis Report Revision */
+            analysis_report_revision: number;
+            /** Analysis Report Sha256 */
+            analysis_report_sha256: string;
+            /**
+             * Reconstruction Plan Id
+             * Format: uuid
+             */
+            reconstruction_plan_id: string;
+            /** Reconstruction Plan Revision */
+            reconstruction_plan_revision: number;
+            /** Reconstruction Plan Sha256 */
+            reconstruction_plan_sha256: string;
+            /** Input Outcome */
+            input_outcome: string;
+            /** Partial Baseline Acknowledged */
+            partial_baseline_acknowledged: boolean;
+            /** Acknowledged Limitation Codes */
+            acknowledged_limitation_codes: string[];
+            status: components["schemas"]["ModernizationRunStatus"];
+            outcome: components["schemas"]["ModernizationOutcome"] | null;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Last Error Code */
+            last_error_code: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /**
+             * Updated At
+             * Format: date-time
+             */
+            updated_at: string;
+        };
+        /**
+         * ModernizationRunStatus
+         * @enum {string}
+         */
+        ModernizationRunStatus: "queued" | "running" | "succeeded" | "failed" | "canceled";
         /** OperationActionResponse */
         OperationActionResponse: {
             /**
@@ -1918,11 +2128,8 @@ export interface components {
              * Format: uuid
              */
             id: string;
-            /**
-             * File Asset Id
-             * Format: uuid
-             */
-            file_asset_id: string;
+            /** File Asset Id */
+            file_asset_id: string | null;
             /**
              * Project Id
              * Format: uuid
@@ -2158,7 +2365,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "ai_analysis" | "file_purge" | "project_purge" | "reconstruction_generation" | "reconstruction_validation" | "reconstruction_packaging";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "ai_analysis" | "file_purge" | "project_purge" | "reconstruction_generation" | "reconstruction_validation" | "reconstruction_packaging" | "modernization_analysis";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */
@@ -4315,6 +4522,168 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReconstructionAnalysisArtifactsResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_modernization_runs_endpoint_projects__project_id__modernization_runs_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModernizationRunResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_modernization_run_endpoint_projects__project_id__modernization_runs_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ModernizationRunCreate"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModernizationRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_modernization_run_endpoint_projects__project_id__modernization_runs__run_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModernizationRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_modernization_run_endpoint_projects__project_id__modernization_runs__run_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModernizationRunResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_modernization_plan_endpoint_projects__project_id__modernization_runs__run_id__plan_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                run_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ModernizationPlanResponse"];
                 };
             };
             /** @description Validation Error */

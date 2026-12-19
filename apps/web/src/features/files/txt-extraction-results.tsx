@@ -43,7 +43,7 @@ export function TxtExtractionResults({
     <section className="space-y-5">
       <div className="space-y-3">
         <Link
-          className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+          className="text-sm font-medium text-primary underline-offset-4 hover:underline"
           to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/activity`}
         >
           ← File activity
@@ -54,17 +54,17 @@ export function TxtExtractionResults({
       {extraction.isError && (
         <>
           <ErrorState error={extraction.error} onRetry={extraction.refetch} />
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-muted-foreground">
             Check file activity for processing status and safe failure details.
           </p>
         </>
       )}
       {extraction.data && (
         <>
-          <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-3">
-            <div><dt className="text-slate-500">Encoding</dt><dd className="font-medium">{extraction.data.encoding}</dd></div>
-            <div><dt className="text-slate-500">Lines</dt><dd className="font-medium">{extraction.data.line_count.toLocaleString()}</dd></div>
-            <div><dt className="text-slate-500">Characters</dt><dd className="font-medium">{extraction.data.character_count.toLocaleString()}</dd></div>
+          <dl className="grid gap-3 rounded-lg border border-border bg-card p-5 text-sm sm:grid-cols-3">
+            <div><dt className="text-muted-foreground">Encoding</dt><dd className="font-medium">{extraction.data.encoding}</dd></div>
+            <div><dt className="text-muted-foreground">Lines</dt><dd className="font-medium">{extraction.data.line_count.toLocaleString()}</dd></div>
+            <div><dt className="text-muted-foreground">Characters</dt><dd className="font-medium">{extraction.data.character_count.toLocaleString()}</dd></div>
           </dl>
           <ExtractionProvenanceSummary
             extraction={extraction.data}
@@ -77,10 +77,10 @@ export function TxtExtractionResults({
           ) : extraction.data.items.length === 0 ? (
             <EmptyState>No text lines are available on this page.</EmptyState>
           ) : (
-            <ol aria-label="Extracted text lines" className="max-h-[70vh] space-y-0 overflow-auto rounded-lg border border-slate-200 bg-white font-mono text-sm">
+            <ol aria-label="Extracted text lines" className="max-h-[70vh] space-y-0 overflow-auto rounded-lg border border-border bg-card font-mono text-sm">
               {extraction.data.items.map((line) => (
-                <li className="grid grid-cols-[4rem_minmax(0,1fr)] border-b border-slate-100 last:border-b-0" key={line.sequence_number}>
-                  <span className="select-none border-r border-slate-100 px-3 py-2 text-right text-xs text-slate-500">
+                <li className="grid grid-cols-[4rem_minmax(0,1fr)] border-b border-border last:border-b-0" key={line.sequence_number}>
+                  <span className="select-none border-r border-border px-3 py-2 text-right text-xs text-muted-foreground">
                     {line.sequence_number}
                   </span>
                   <pre className="overflow-x-auto whitespace-pre-wrap break-words px-3 py-2">{line.text || "\u00a0"}</pre>
@@ -98,7 +98,7 @@ export function TxtExtractionResults({
               >
                 Previous
               </Button>
-              <p aria-live="polite" className="text-sm text-slate-600">Page {cursorStack.length}</p>
+              <p aria-live="polite" className="text-sm text-muted-foreground">Page {cursorStack.length}</p>
               <Button
                 disabled={extraction.data.next_after_sequence === null || extraction.isFetching}
                 onClick={showNextPage}

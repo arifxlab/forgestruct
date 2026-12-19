@@ -110,6 +110,7 @@ async def processing_operations_dashboard(session: AsyncSession) -> dict[str, An
         select(
             ProcessingOperation.id,
             ProcessingOperation.file_asset_id,
+            ProcessingOperation.project_id,
             ProcessingOperation.operation_type,
             ProcessingOperation.status,
             ProcessingOperation.attempt_count,
@@ -146,6 +147,7 @@ async def processing_operations_dashboard(session: AsyncSession) -> dict[str, An
             {
                 "id": operation_id,
                 "file_asset_id": file_asset_id,
+                "project_id": project_id,
                 "operation_type": operation_type.value,
                 "status": operation_status.value,
                 "attempt_count": attempt_count,
@@ -156,6 +158,7 @@ async def processing_operations_dashboard(session: AsyncSession) -> dict[str, An
             for (
                 operation_id,
                 file_asset_id,
+                project_id,
                 operation_type,
                 operation_status,
                 attempt_count,
@@ -179,10 +182,15 @@ async def list_processing_operations(
 ) -> tuple[list[dict[str, Any]], int]:
     """List operations using bounded filters and stable offset pagination."""
 
+    resolved_project_id = func.coalesce(ProcessingOperation.project_id, FileAsset.project_id)
     statement = (
-        select(ProcessingOperation, FileAsset.project_id, Project.workspace_id)
-        .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
-        .join(Project, Project.id == FileAsset.project_id)
+        select(
+            ProcessingOperation,
+            resolved_project_id,
+            Project.workspace_id,
+        )
+        .outerjoin(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+        .join(Project, Project.id == resolved_project_id)
     )
     predicates = []
     if status is not None:
@@ -192,7 +200,7 @@ async def list_processing_operations(
     if workspace_id is not None:
         predicates.append(Project.workspace_id == workspace_id)
     if project_id is not None:
-        predicates.append(FileAsset.project_id == project_id)
+        predicates.append(resolved_project_id == project_id)
     if predicates:
         statement = statement.where(*predicates)
     total = int(await session.scalar(select(func.count()).select_from(statement.subquery())) or 0)
@@ -240,9 +248,16 @@ async def get_processing_operation_details(
     operation_id: UUID,
 ) -> dict[str, Any]:
     result = await session.execute(
-        select(ProcessingOperation, FileAsset.project_id, Project.workspace_id)
-        .join(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
-        .join(Project, Project.id == FileAsset.project_id)
+        select(
+            ProcessingOperation,
+            func.coalesce(ProcessingOperation.project_id, FileAsset.project_id),
+            Project.workspace_id,
+        )
+        .outerjoin(FileAsset, FileAsset.id == ProcessingOperation.file_asset_id)
+        .join(
+            Project,
+            Project.id == func.coalesce(ProcessingOperation.project_id, FileAsset.project_id),
+        )
         .where(ProcessingOperation.id == operation_id)
     )
     row = result.one_or_none()

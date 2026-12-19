@@ -1,7 +1,9 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { useState } from "react";
+import { Link } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
+import type { components } from "@/api/generated/schema";
 import {
   workerOperationsApi,
   type WorkerOperation,
@@ -12,6 +14,7 @@ import { useAuth } from "@/auth/auth-context";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { getProcessingFailureGuidance } from "@/features/processing/failure-guidance";
 
 const statuses: WorkerOperationStatus[] = [
   "pending",
@@ -23,15 +26,22 @@ const statuses: WorkerOperationStatus[] = [
   "cancelled",
 ];
 
-const operationTypes: WorkerOperationType[] = [
+const operationTypes = [
   "pdf_extraction",
   "docx_extraction",
   "xlsx_extraction",
   "xlsx_csv_transformation",
   "csv_extraction",
   "txt_extraction",
+  "project_inventory",
+  "ai_analysis",
   "file_purge",
-];
+  "project_purge",
+  "reconstruction_generation",
+  "reconstruction_validation",
+  "reconstruction_packaging",
+  "modernization_analysis",
+] satisfies readonly components["schemas"]["ProcessingOperationType"][];
 
 function label(value: string): string {
   return value.replaceAll("_", " ");
@@ -51,9 +61,9 @@ function isExpired(operation: WorkerOperation): boolean {
 
 function PermissionDenied() {
   return (
-    <section className="rounded-lg border border-amber-200 bg-amber-50 p-6" role="alert">
-      <h1 className="text-xl font-semibold text-amber-950">Permission denied</h1>
-      <p className="mt-2 text-sm text-amber-900">
+    <section className="rounded-lg border border-border bg-muted p-6" role="alert">
+      <h1 className="text-xl font-semibold">Permission denied</h1>
+      <p className="mt-2 text-sm text-muted-foreground">
         Worker operations are available only to platform operators.
       </p>
     </section>
@@ -90,6 +100,11 @@ export function OperationsDashboardPage() {
     enabled: enabled && Boolean(selectedId),
     refetchInterval: 15_000,
   });
+  const operationTypeOptions = [...new Set([
+    ...operationTypes,
+    ...(operations.data?.items ?? []).map((operation) => operation.operation_type),
+    ...(dashboard.data?.recent_failures ?? []).map((failure) => failure.operation_type),
+  ])].sort();
   const action = useMutation({
     mutationFn: ({ operation, kind }: { operation: WorkerOperation; kind: "retry" | "recover" }) => {
       const description = kind === "recover"
@@ -132,7 +147,7 @@ export function OperationsDashboardPage() {
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-semibold tracking-tight">Worker operations</h1>
-          <p className="mt-1 text-sm text-slate-600">PostgreSQL-backed queue health and safe recovery controls.</p>
+          <p className="mt-1 text-sm text-muted-foreground">Backend-reported queue health and operator recovery controls.</p>
         </div>
         <Button disabled={dashboard.isFetching || operations.isFetching} onClick={() => void refresh()} type="button" variant="outline">
           {dashboard.isFetching || operations.isFetching ? "Refreshing…" : "Refresh"}
@@ -154,7 +169,7 @@ export function OperationsDashboardPage() {
           <Card>
             <CardHeader>
               <CardTitle>Worker processes</CardTitle>
-              <p className="text-sm text-slate-600">
+              <p className="text-sm text-muted-foreground">
                 {dashboard.data.workers.by_type.processing.active_worker_count} processing ready · {dashboard.data.workers.by_type.registration.active_worker_count} registration ready · {dashboard.data.workers.stale_worker_count} stale
               </p>
             </CardHeader>
@@ -162,16 +177,16 @@ export function OperationsDashboardPage() {
               {dashboard.data.workers.workers.length === 0
                 ? <EmptyState>No worker processes have registered.</EmptyState>
                 : (
-                  <ul className="divide-y divide-slate-200">
+                  <ul className="divide-y divide-border">
                     {dashboard.data.workers.workers.map((worker) => (
                       <li key={worker.worker_id} className="flex flex-wrap items-center justify-between gap-2 py-3 text-sm">
                         <div>
-                          <p className="font-mono text-xs text-slate-800">{worker.worker_id}</p>
-                          <p className="mt-1 text-slate-600">
+                          <p className="font-mono text-xs text-foreground">{worker.worker_id}</p>
+                          <p className="mt-1 text-muted-foreground">
                             {label(worker.worker_type)} worker · {worker.is_stale ? "stale · " : ""}{label(worker.state)} · {worker.active_operation_count} active operations
                           </p>
                         </div>
-                        <span className="text-xs text-slate-600">Heartbeat {formatAge(worker.heartbeat_age_seconds)} ago</span>
+                        <span className="text-xs text-muted-foreground">Heartbeat {formatAge(worker.heartbeat_age_seconds)} ago</span>
                       </li>
                     ))}
                   </ul>
@@ -183,8 +198,8 @@ export function OperationsDashboardPage() {
             <CardContent>
               <dl className="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4 lg:grid-cols-7">
                 {statuses.map((item) => (
-                  <div key={item} className="rounded-md bg-slate-50 p-3">
-                    <dt className="capitalize text-slate-600">{label(item)}</dt>
+                  <div key={item} className="rounded-md bg-muted p-3">
+                    <dt className="capitalize text-muted-foreground">{label(item)}</dt>
                     <dd className="mt-1 text-lg font-semibold">{dashboard.data.counts[item]}</dd>
                   </div>
                 ))}
@@ -197,13 +212,24 @@ export function OperationsDashboardPage() {
               {dashboard.data.recent_failures.length === 0
                 ? <EmptyState>No failed or attention-required operations.</EmptyState>
                 : (
-                  <ul className="divide-y divide-slate-200">
+                  <ul className="divide-y divide-border">
                     {dashboard.data.recent_failures.map((failure) => (
                       <li key={failure.id} className="flex flex-wrap justify-between gap-2 py-3 text-sm">
-                        <button className="text-left font-medium text-slate-900 underline-offset-4 hover:underline" onClick={() => setSelectedId(failure.id)} type="button">
-                          {label(failure.operation_type)} · {failure.id}
-                        </button>
-                        <span className="text-red-800">{failure.last_error_code ?? label(failure.status)}</span>
+                        {failure.file_asset_id || failure.project_id ? (
+                          <button
+                            aria-label={`View operation ${failure.id}`}
+                            className="text-left font-medium text-foreground underline-offset-4 hover:underline"
+                            onClick={() => setSelectedId(failure.id)}
+                            type="button"
+                          >
+                            {label(failure.operation_type)} · {failure.id}
+                          </button>
+                        ) : (
+                          <span className="font-medium text-muted-foreground">
+                            {label(failure.operation_type)} · {failure.id} · Details unavailable
+                          </span>
+                        )}
+                        <span className="text-destructive">{failure.last_error_code ?? label(failure.status)}</span>
                       </li>
                     ))}
                   </ul>
@@ -219,16 +245,16 @@ export function OperationsDashboardPage() {
           <div className="flex flex-wrap gap-3">
             <label className="space-y-1 text-sm">
               <span className="block font-medium">Status</span>
-              <select aria-label="Filter by status" className="min-h-10 rounded-md border border-slate-300 bg-white px-3" onChange={(event) => { setStatus(event.target.value as WorkerOperationStatus | ""); setOffset(0); }} value={status}>
+              <select aria-label="Filter by status" className="min-h-10 rounded-md border border-input bg-background px-3 text-foreground focus-visible:ring-2 focus-visible:ring-ring" onChange={(event) => { setStatus(event.target.value as WorkerOperationStatus | ""); setOffset(0); }} value={status}>
                 <option value="">All statuses</option>
                 {statuses.map((item) => <option key={item} value={item}>{label(item)}</option>)}
               </select>
             </label>
             <label className="space-y-1 text-sm">
               <span className="block font-medium">Type</span>
-              <select aria-label="Filter by type" className="min-h-10 rounded-md border border-slate-300 bg-white px-3" onChange={(event) => { setOperationType(event.target.value as WorkerOperationType | ""); setOffset(0); }} value={operationType}>
+              <select aria-label="Filter by type" className="min-h-10 rounded-md border border-input bg-background px-3 text-foreground focus-visible:ring-2 focus-visible:ring-ring" onChange={(event) => { setOperationType(event.target.value as WorkerOperationType | ""); setOffset(0); }} value={operationType}>
                 <option value="">All types</option>
-                {operationTypes.map((item) => <option key={item} value={item}>{label(item)}</option>)}
+                {operationTypeOptions.map((item) => <option key={item} value={item}>{label(item)}</option>)}
               </select>
             </label>
           </div>
@@ -238,10 +264,10 @@ export function OperationsDashboardPage() {
           {operations.data && operations.data.items.length > 0 && (
             <div className="overflow-x-auto">
               <table className="w-full min-w-[700px] text-left text-sm">
-                <thead className="border-b border-slate-200 text-slate-600">
+                <thead className="border-b border-border text-muted-foreground">
                   <tr><th className="p-2">Operation</th><th className="p-2">Type</th><th className="p-2">Status</th><th className="p-2">Attempts</th><th className="p-2">Updated</th><th className="p-2">Details</th></tr>
                 </thead>
-                <tbody className="divide-y divide-slate-100">
+                <tbody className="divide-y divide-border">
                   {operations.data.items.map((operation) => (
                     <tr key={operation.id}>
                       <td className="p-2 font-mono text-xs">{operation.id}</td>
@@ -254,10 +280,10 @@ export function OperationsDashboardPage() {
                   ))}
                 </tbody>
               </table>
-              <p className="mt-3 text-xs text-slate-600">Showing {operations.data.items.length} of {operations.data.total} operations.</p>
+              <p className="mt-3 text-xs text-muted-foreground">Showing {operations.data.items.length} of {operations.data.total} operations.</p>
               <nav aria-label="Operation pages" className="mt-3 flex items-center justify-between">
                 <Button disabled={offset === 0 || operations.isFetching} onClick={() => setOffset((current) => Math.max(0, current - 50))} type="button" variant="outline">Previous</Button>
-                <span className="text-xs text-slate-600">Page {Math.floor(offset / 50) + 1}</span>
+                <span className="text-xs text-muted-foreground">Page {Math.floor(offset / 50) + 1}</span>
                 <Button disabled={offset + operations.data.items.length >= operations.data.total || operations.isFetching} onClick={() => setOffset((current) => current + 50)} type="button" variant="outline">Next</Button>
               </nav>
             </div>
@@ -271,7 +297,7 @@ export function OperationsDashboardPage() {
           <CardContent className="space-y-4">
             <dl className="grid gap-3 text-sm sm:grid-cols-2">
               <Detail labelText="Operation ID" value={details.data.id} />
-              <Detail labelText="File asset ID" value={details.data.file_asset_id} />
+              <Detail labelText="File asset ID" value={details.data.file_asset_id ?? "Project-owned operation"} />
               <Detail labelText="Tenant / project" value={`${details.data.workspace_id} / ${details.data.project_id}`} />
               <Detail labelText="Status" value={label(details.data.status)} />
               <Detail labelText="Attempt count" value={details.data.attempt_count} />
@@ -280,25 +306,44 @@ export function OperationsDashboardPage() {
               <Detail labelText="Recovery count" value={details.data.recovery_count} />
               <Detail labelText="Last recovered" value={details.data.last_recovered_at ? new Date(details.data.last_recovered_at).toLocaleString() : "—"} />
             </dl>
-            {details.data.last_error_code && <p className="text-sm font-medium text-red-900">Failure code: {details.data.last_error_code}</p>}
-            {details.data.last_error && <p className="whitespace-pre-wrap rounded-md bg-red-50 p-3 text-sm text-red-900">{details.data.last_error}</p>}
-            {details.data.status === "needs_attention" && (
-              <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-950" role="status">
-                Manual intervention is required. Review the failure details and reconcile the underlying issue before taking further action; retry is intentionally unavailable for this state.
+            <nav aria-label="Operation resources" className="flex flex-wrap gap-4 text-sm">
+              <Link className="font-medium text-primary underline-offset-4 hover:underline" to={`/workspaces/${details.data.workspace_id}/projects/${details.data.project_id}`}>
+                Open project
+              </Link>
+              {details.data.file_asset_id && (
+                <Link className="font-medium text-primary underline-offset-4 hover:underline" to={`/workspaces/${details.data.workspace_id}/projects/${details.data.project_id}/files/${details.data.file_asset_id}/activity`}>
+                  View file activity
+                </Link>
+              )}
+            </nav>
+            {!details.data.file_asset_id && (
+              <p className="text-sm text-muted-foreground">
+                This operation is owned by the project, not a file. File activity and file retry/recovery controls are not available for it.
               </p>
             )}
-            {details.data.status === "failed" && (
+            {details.data.last_error_code && (
+              <div className="space-y-1 rounded-md border border-destructive/40 bg-destructive/5 p-3" role="alert">
+                <p className="text-sm font-medium text-destructive">Failure code: {details.data.last_error_code}</p>
+                <p className="text-sm text-destructive">{getProcessingFailureGuidance(details.data.last_error_code)}</p>
+              </div>
+            )}
+            {details.data.status === "needs_attention" && (
+              <p className="rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground" role="status">
+                Manual intervention is required. Retry is not available for this state.
+              </p>
+            )}
+            {details.data.status === "failed" && details.data.file_asset_id && (
               <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
                 {action.isPending ? "Scheduling…" : "Retry failed operation"}
               </Button>
             )}
-            {isExpired(details.data) && (
+            {details.data.file_asset_id && isExpired(details.data) && (
               <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "recover")} type="button">
                 {action.isPending ? "Recovering…" : "Recover expired operation"}
               </Button>
             )}
-            {actionError !== null && <ErrorState error={actionError} onRetry={() => setActionError(null)} />}
-            {action.data?.operation_id === details.data.id && <p className="text-sm text-green-900" role="status">{action.data.outcome === "retry_scheduled" ? "Retry scheduled with the configured backoff." : "Recovery moved the operation to needs attention."}</p>}
+            {actionError !== null && <ErrorState error={actionError} />}
+            {action.data?.operation_id === details.data.id && <p className="rounded-md bg-muted p-3 text-sm text-foreground" role="status">{action.data.outcome === "retry_scheduled" ? "The backend accepted the retry schedule." : "The backend moved the operation to needs attention."}</p>}
           </CardContent>
         </Card>
       )}
@@ -311,7 +356,7 @@ function MetricCard({ labelText, value }: { labelText: string; value: string | n
   return (
     <Card>
       <CardContent className="p-4">
-        <p className="text-sm text-slate-600">{labelText}</p>
+        <p className="text-sm text-muted-foreground">{labelText}</p>
         <p className="mt-1 text-2xl font-semibold">{value}</p>
       </CardContent>
     </Card>
@@ -319,5 +364,5 @@ function MetricCard({ labelText, value }: { labelText: string; value: string | n
 }
 
 function Detail({ labelText, value }: { labelText: string; value: string | number }) {
-  return <div><dt className="font-medium text-slate-700">{labelText}</dt><dd className="mt-1 break-all text-slate-600">{value}</dd></div>;
+  return <div><dt className="font-medium text-foreground">{labelText}</dt><dd className="mt-1 break-all text-muted-foreground">{value}</dd></div>;
 }

@@ -46,32 +46,32 @@ export function CsvJsonTransformationStatusPage() {
     <section className="mx-auto max-w-3xl space-y-5">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">CSV to JSON transformation</h1>
-        <p className="mt-1 break-all text-sm text-slate-600">Transformation: {transformationId}</p>
+        <p className="mt-1 break-all text-sm text-muted-foreground">Transformation: {transformationId}</p>
       </div>
       {transformation.isPending && <LoadingState label="Checking transformation status…" />}
       {transformation.isError && <ErrorState error={transformation.error} onRetry={transformation.refetch} />}
       {data && (
         <div className={isFailure
-          ? "space-y-3 rounded-lg border border-red-200 bg-red-50 p-5"
-          : "space-y-3 rounded-lg border border-slate-200 bg-white p-5"}
+          ? "space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-5"
+          : "space-y-3 rounded-lg border border-border bg-card p-5"}
         >
-          <p className="text-sm capitalize text-slate-700">Status: {status?.replaceAll("_", " ")}</p>
-          <p className="text-sm text-slate-600">Attempt {data.processing_operation_attempt_count}</p>
+          <p className="text-sm capitalize text-muted-foreground">Status: {status?.replaceAll("_", " ")}</p>
+          <p className="text-sm text-muted-foreground">Attempt {data.processing_operation_attempt_count}</p>
           {isFailure && data.processing_operation_last_error_code && (
-            <p className="text-sm text-red-900">
+            <p className="text-sm text-destructive">
               Failure code: {data.processing_operation_last_error_code}
             </p>
           )}
           {data.output_file_asset && (
-            <p className="break-all text-sm text-slate-600">
+            <p className="break-all text-sm text-muted-foreground">
               Output: {data.output_file_asset.original_filename} · {data.output_file_asset.size_bytes.toLocaleString()} bytes
             </p>
           )}
           {status && getOperationPollInterval(status) !== false && (
-            <p className="text-xs text-slate-600" role="status">Status refreshes automatically while active.</p>
+            <p className="text-xs text-muted-foreground" role="status">Status refreshes automatically while active.</p>
           )}
           {status === "completed" && !canDownload && (
-            <p className="text-sm text-amber-900" role="status">
+            <p className="text-sm text-muted-foreground" role="status">
               The JSON output is not available for preview or download yet.
             </p>
           )}
@@ -100,22 +100,22 @@ export function CsvJsonTransformationStatusPage() {
           )}
           {preview !== null && (
             <div className="space-y-2">
-              <h2 className="font-medium text-slate-900">JSON output preview</h2>
+              <h2 className="font-medium text-foreground">JSON output preview</h2>
               <pre
                 aria-label="JSON output preview"
-                className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-slate-950 p-4 text-xs text-slate-100"
+                className="max-h-96 overflow-auto whitespace-pre-wrap break-words rounded-md bg-muted p-4 text-xs text-foreground"
               >
                 {preview}
               </pre>
               {preview.length === JSON_PREVIEW_LIMIT && (
-                <p className="text-xs text-slate-600">Preview limited to the first 10,000 characters.</p>
+                <p className="text-xs text-muted-foreground">Preview limited to the first 10,000 characters.</p>
               )}
             </div>
           )}
         </div>
       )}
       <Link
-        className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         Back to project files

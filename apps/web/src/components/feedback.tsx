@@ -13,17 +13,17 @@ export function EmptyState({ children }: { children: string }) {
   );
 }
 
-export function ErrorState({ error, onRetry }: { error: unknown; onRetry: () => void }) {
+export function ErrorState({ error, onRetry }: { error: unknown; onRetry?: () => void }) {
   const message = error instanceof ApiError
     ? error.message
-    : "We could not load this information. Please try again.";
+    : "We could not load or complete this request. Please try again.";
   const requestId = error instanceof ApiError ? error.requestId : undefined;
 
   return (
     <div className="space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-4" role="alert">
       <p className="text-sm text-destructive">{message}</p>
       {requestId && <p className="text-xs text-destructive">For support, provide request ID: {requestId}</p>}
-      <Button onClick={() => void onRetry()} type="button" variant="outline">Retry</Button>
+      {onRetry && <Button onClick={() => void onRetry()} type="button" variant="outline">Retry</Button>}
     </div>
   );
 }

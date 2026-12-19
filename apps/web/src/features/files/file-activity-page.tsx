@@ -85,14 +85,14 @@ export function FileActivityPage() {
   return (
     <section className="mx-auto max-w-3xl space-y-5">
       <Link
-        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         Back to project files
       </Link>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">File activity</h1>
-        <p className="mt-1 break-all text-sm text-slate-600">
+        <p className="mt-1 break-all text-sm text-muted-foreground">
           Durable registration, processing, and transformation operations for this file.
         </p>
       </div>
@@ -108,38 +108,38 @@ export function FileActivityPage() {
               const title = getActivityTitle(item);
               return (
                 <li key={`${item.source_type}-${item.source_id}`}>
-                  <article className="space-y-3 rounded-lg border border-slate-200 bg-white p-5">
+                  <article className="space-y-3 rounded-lg border border-border bg-card p-5">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <h2 className="font-semibold capitalize text-slate-900">{title}</h2>
-                        <p className="mt-1 text-sm capitalize text-slate-700">
+                        <h2 className="font-semibold capitalize text-foreground">{title}</h2>
+                        <p className="mt-1 text-sm capitalize text-muted-foreground">
                           Status: {item.status.replaceAll("_", " ")}
                         </p>
                       </div>
                       <Link
-                        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+                        className="text-sm font-medium text-primary underline-offset-4 hover:underline"
                         to={getActivityHref(item, workspaceId, projectId, fileAssetId)}
                       >
                         View details
                       </Link>
                     </div>
-                    <dl className="grid gap-2 text-sm text-slate-600 sm:grid-cols-2">
+                    <dl className="grid gap-2 text-sm text-muted-foreground sm:grid-cols-2">
                       <div>
-                        <dt className="font-medium text-slate-700">Created</dt>
+                        <dt className="font-medium text-foreground">Created</dt>
                         <dd><time dateTime={item.created_at}>{formatTimestamp(item.created_at)}</time></dd>
                       </div>
                       <div>
-                        <dt className="font-medium text-slate-700">Updated</dt>
+                        <dt className="font-medium text-foreground">Updated</dt>
                         <dd><time dateTime={item.updated_at}>{formatTimestamp(item.updated_at)}</time></dd>
                       </div>
                       <div>
-                        <dt className="font-medium text-slate-700">Attempts</dt>
+                        <dt className="font-medium text-foreground">Attempts</dt>
                         <dd>{item.attempt_count}</dd>
                       </div>
                       {item.last_error_code && (
                         <div>
-                          <dt className="font-medium text-slate-700">Failure code</dt>
-                          <dd className="break-all text-red-900">{item.last_error_code}</dd>
+                          <dt className="font-medium text-foreground">Failure code</dt>
+                          <dd className="break-all text-destructive">{item.last_error_code}</dd>
                         </div>
                       )}
                     </dl>
@@ -157,7 +157,7 @@ export function FileActivityPage() {
             >
               Previous
             </Button>
-            <p aria-live="polite" className="text-sm text-slate-600">
+            <p aria-live="polite" className="text-sm text-muted-foreground">
               Page {cursorStack.length}
             </p>
             <Button

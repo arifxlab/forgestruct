@@ -13,6 +13,8 @@ export function WorkspaceProjectsPage() {
   const queryClient = useQueryClient();
   const [name, setName] = useState("");
   const [description, setDescription] = useState("");
+  const [search, setSearch] = useState("");
+  const [statusFilter, setStatusFilter] = useState<"all" | "active" | "archived">("all");
   const workspaces = useQuery({
     queryKey: ["workspaces"],
     queryFn: catalogApi.workspaces,
@@ -27,11 +29,20 @@ export function WorkspaceProjectsPage() {
     onSuccess: async () => {
       setName("");
       setDescription("");
-      await queryClient.invalidateQueries({ queryKey: ["workspace-projects", workspaceId] });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["workspace-projects", workspaceId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-scopes"] }),
+      ]);
     },
   });
   const workspaceRole = workspaces.data?.items.find((workspace) => workspace.id === workspaceId)?.role;
   const canManageProjects = workspaceRole === "owner" || workspaceRole === "admin";
+  const filteredProjects = (projects.data?.items ?? []).filter((project) => {
+    const matchesSearch = `${project.name} ${project.description ?? ""}`
+      .toLocaleLowerCase()
+      .includes(search.trim().toLocaleLowerCase());
+    return matchesSearch && (statusFilter === "all" || project.status === statusFilter);
+  });
 
   function submitProject(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -41,11 +52,6 @@ export function WorkspaceProjectsPage() {
     });
   }
 
-  function retryCreateProject() {
-    if (createProject.variables) {
-      createProject.mutate(createProject.variables);
-    }
-  }
 
   return (
     <section className="space-y-5">
@@ -94,13 +100,41 @@ export function WorkspaceProjectsPage() {
             <p className="text-sm text-accent-foreground" role="status">Project created.</p>
           )}
           {createProject.isError && (
-            <ErrorState error={createProject.error} onRetry={retryCreateProject} />
+            <ErrorState error={createProject.error} />
           )}
         </form>
       )}
       {workspaces.isError && <ErrorState error={workspaces.error} onRetry={workspaces.refetch} />}
       {projects.isPending && <LoadingState label="Loading projects…" />}
       {projects.isError && <ErrorState error={projects.error} onRetry={projects.refetch} />}
+      {projects.data && projects.data.items.length > 0 && (
+        <div className="grid gap-3 sm:grid-cols-[minmax(0,1fr)_12rem]">
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="project-search">Search projects</label>
+            <Input
+              autoComplete="off"
+              id="project-search"
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="Name or description"
+              type="search"
+              value={search}
+            />
+          </div>
+          <div className="space-y-2">
+            <label className="text-sm font-medium" htmlFor="project-status-filter">Status</label>
+            <select
+              className="min-h-10 w-full rounded-md border border-input bg-card px-3 text-foreground focus-visible:ring-2 focus-visible:ring-ring"
+              id="project-status-filter"
+              onChange={(event) => setStatusFilter(event.target.value as typeof statusFilter)}
+              value={statusFilter}
+            >
+              <option value="all">All projects</option>
+              <option value="active">Active</option>
+              <option value="archived">Archived</option>
+            </select>
+          </div>
+        </div>
+      )}
       {projects.data?.items.length === 0 && (
         <EmptyState>
           {canManageProjects
@@ -108,18 +142,25 @@ export function WorkspaceProjectsPage() {
             : "This workspace does not have any projects yet. Ask an owner or admin to create one."}
         </EmptyState>
       )}
-      {projects.data && projects.data.items.length > 0 && (
+      {projects.data && projects.data.items.length > 0 && filteredProjects.length === 0 && (
+        <EmptyState>No projects match these filters.</EmptyState>
+      )}
+      {filteredProjects.length > 0 && (
         <ul className="divide-y divide-border rounded-lg border border-border bg-card">
-          {projects.data.items.map((project) => (
+          {filteredProjects.map((project) => (
             <li className="flex flex-wrap items-center justify-between gap-3 p-4 sm:p-5" key={project.id}>
-              <div>
+              <div className="min-w-0">
                 <Link
                   className="font-medium text-foreground underline-offset-4 hover:underline"
-                  to={`/workspaces/${workspaceId}/projects/${project.id}/files`}
+                  to={`/workspaces/${workspaceId}/projects/${project.id}`}
                 >
                   {project.name}
                 </Link>
                 {project.description && <p className="mt-1 text-sm text-muted-foreground">{project.description}</p>}
+                <div className="mt-2 flex flex-wrap gap-3 text-sm">
+                  <Link className="text-primary underline-offset-4 hover:underline" to={`/workspaces/${workspaceId}/projects/${project.id}/files`}>Files</Link>
+                  <Link className="text-primary underline-offset-4 hover:underline" to={`/workspaces/${workspaceId}/projects/${project.id}/reconstruction`}>Reconstruction</Link>
+                </div>
               </div>
               <Badge variant={project.status === "archived" ? "outline" : "success"}>
                 {project.status === "archived" ? "Archived · read only" : "Active"}

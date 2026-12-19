@@ -1,10 +1,11 @@
 import type { components } from "@/api/generated/schema";
-import { apiGet, apiPost } from "@/api/client";
+import { apiGet, apiPost, apiRequest } from "@/api/client";
 
 export type WorkspaceListResponse = components["schemas"]["WorkspaceListResponse"];
 export type ProjectListResponse = components["schemas"]["ProjectListResponse"];
 export type ProjectSummary = components["schemas"]["ProjectSummary"];
 export type ProjectFilePageResponse = components["schemas"]["ProjectFilePageResponse"];
+export type ProcessingOperation = components["schemas"]["ProcessingOperationResponse"];
 
 export interface ProjectCreateRequest {
   name: string;
@@ -28,6 +29,9 @@ export const catalogApi = {
       `/workspaces/${encodeURIComponent(workspaceId)}/projects`,
       request,
     );
+  },
+  deleteProject(projectId: string): Promise<ProcessingOperation> {
+    return apiRequest(`/projects/${encodeURIComponent(projectId)}`, { method: "DELETE" });
   },
   projectFiles(
     projectId: string,

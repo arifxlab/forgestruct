@@ -30,36 +30,36 @@ export function RegistrationStatusPage() {
     <section className="mx-auto max-w-2xl space-y-5">
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">File registration</h1>
-        <p className="mt-1 text-sm text-slate-600">Registration operation: {operationId}</p>
+        <p className="mt-1 text-sm text-muted-foreground">Registration operation: {operationId}</p>
       </div>
       {registration.isPending && <LoadingState label="Checking registration status…" />}
       {registration.isError && <ErrorState error={registration.error} onRetry={registration.refetch} />}
       {registration.data && (
         <div className={isFailure
-          ? "space-y-3 rounded-lg border border-red-200 bg-red-50 p-5"
-          : "space-y-3 rounded-lg border border-slate-200 bg-white p-5"}
+          ? "space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-5"
+          : "space-y-3 rounded-lg border border-border bg-card p-5"}
         >
-          <p className="font-medium text-slate-900">{registration.data.original_filename}</p>
-          <p className="text-sm capitalize text-slate-700">Status: {status?.replaceAll("_", " ")}</p>
-          <p className="text-sm text-slate-600">Attempt {registration.data.attempt_count}</p>
+          <p className="font-medium text-foreground">{registration.data.original_filename}</p>
+          <p className="text-sm capitalize text-muted-foreground">Status: {status?.replaceAll("_", " ")}</p>
+          <p className="text-sm text-muted-foreground">Attempt {registration.data.attempt_count}</p>
           {isFailure && registration.data.last_error_code && (
-            <p className="text-sm text-red-900">Failure code: {registration.data.last_error_code}</p>
+            <p className="text-sm text-destructive">Failure code: {registration.data.last_error_code}</p>
           )}
           {status && getOperationPollInterval(status) !== false && (
-            <p className="text-xs text-slate-600" role="status">Status refreshes automatically while active.</p>
+            <p className="text-xs text-muted-foreground" role="status">Status refreshes automatically while active.</p>
           )}
           {registration.error instanceof ApiError && registration.error.requestId && (
-            <p className="text-xs text-slate-600">Request ID: {registration.error.requestId}</p>
+            <p className="text-xs text-muted-foreground">Request ID: {registration.error.requestId}</p>
           )}
         </div>
       )}
       {status === "completed" && (
-        <p className="text-sm text-green-800" role="status">
+        <p className="text-sm text-primary" role="status">
           Registration completed. The project file list has been refreshed.
         </p>
       )}
       <Link
-        className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         Back to project files

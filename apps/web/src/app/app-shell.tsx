@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { Suspense, useState } from "react";
 import { Link, NavLink, Outlet, useLocation } from "react-router-dom";
 
 import { Button } from "@/components/ui/button";
@@ -10,18 +10,33 @@ import { cn } from "@/lib/utils";
 const navigation: Array<{ label: string; icon: IconName; to?: string }> = [
   { label: "Overview", icon: "overview", to: "/" },
   { label: "Projects", icon: "projects", to: "/projects" },
-  { label: "Files", icon: "files" },
-  { label: "Reconstruction", icon: "reconstruction" },
-  { label: "Jobs", icon: "jobs" },
-  { label: "Settings", icon: "settings" },
+  { label: "Files", icon: "files", to: "/files" },
+  { label: "Reconstruction", icon: "reconstruction", to: "/reconstruction" },
+  { label: "Jobs", icon: "jobs", to: "/jobs" },
+  { label: "Settings", icon: "settings", to: "/settings" },
 ];
 
 function getPageTitle(pathname: string): string {
   if (pathname === "/" || pathname === "/__design-preview") return "Overview";
-  if (pathname === "/projects") return "Projects";
-  if (pathname.startsWith("/operations")) return "Operations";
-  if (pathname.startsWith("/workspaces")) return "Workspace";
+  if (pathname === "/projects" || /^\/workspaces\/[^/]+\/projects(?:\/[^/]+)?$/.test(pathname)) return "Projects";
+  if (pathname === "/files" || /^\/workspaces\/[^/]+\/projects\/[^/]+\/(?:files|file-purges|registrations)(?:\/|$)/.test(pathname)) return "Files";
+  if (pathname === "/reconstruction" || pathname.includes("/reconstruction")) return "Reconstruction";
+  if (pathname === "/jobs" || pathname.startsWith("/jobs/") || pathname.startsWith("/operations")) return "Jobs";
+  if (pathname === "/settings") return "Settings";
   return "ForgeStruct";
+}
+
+function isNavigationActive(label: string, pathname: string): boolean {
+  if (label === "Overview") return pathname === "/";
+  if (label === "Projects") {
+    return pathname === "/projects" || /^\/workspaces\/[^/]+\/projects(?:\/[^/]+)?$/.test(pathname);
+  }
+  if (label === "Files") {
+    return pathname === "/files" || /^\/workspaces\/[^/]+\/projects\/[^/]+\/(?:files|file-purges|registrations)(?:\/|$)/.test(pathname);
+  }
+  if (label === "Reconstruction") return pathname === "/reconstruction" || pathname.includes("/reconstruction");
+  if (label === "Jobs") return pathname.startsWith("/jobs") || pathname.startsWith("/operations");
+  return pathname === "/settings";
 }
 
 export function AppShell() {
@@ -57,35 +72,22 @@ export function AppShell() {
             Workspace
           </p>
           {navigation.map((item) => item.to ? (
-            <NavLink
-              className={({ isActive }) => cn(
+            <Link
+              aria-current={isNavigationActive(item.label, pathname) ? "page" : undefined}
+              className={cn(
                 "flex min-h-10 items-center gap-3 rounded-md px-3 text-sm font-medium transition-colors focus-visible:ring-2 focus-visible:ring-ring",
-                isActive
+                isNavigationActive(item.label, pathname)
                   ? "bg-sidebar-foreground/10 text-sidebar-foreground"
                   : "text-sidebar-muted hover:bg-sidebar-foreground/5 hover:text-sidebar-foreground",
               )}
-              end={item.to === "/"}
               key={item.label}
               onClick={() => setMobileNavigationOpen(false)}
               to={item.to}
             >
               <Icon className="h-[18px] w-[18px] shrink-0" name={item.icon} />
               {item.label}
-            </NavLink>
-          ) : (
-            <div
-              aria-disabled="true"
-              className="flex min-h-10 items-center justify-between gap-2 rounded-md px-3 text-sm text-sidebar-muted/80"
-              key={item.label}
-              title={`${item.label} is not available in this milestone`}
-            >
-              <span className="flex min-w-0 items-center gap-3">
-                <Icon className="h-[18px] w-[18px] shrink-0" name={item.icon} />
-                <span className="truncate">{item.label}</span>
-              </span>
-              <span className="shrink-0 text-[10px] uppercase tracking-wide">Planned</span>
-            </div>
-          ))}
+            </Link>
+          ) : null)}
           {user?.is_platform_operator && (
             <NavLink
               className={({ isActive }) => cn(
@@ -133,7 +135,9 @@ export function AppShell() {
           </div>
         </header>
         <main className="mx-auto w-full max-w-[1440px] px-4 py-6 sm:px-6 sm:py-8 lg:px-8" id="main-content">
-          <Outlet />
+          <Suspense fallback={<p className="py-8 text-center text-sm text-muted-foreground" role="status">Loading section…</p>}>
+            <Outlet />
+          </Suspense>
         </main>
       </div>
     </div>
