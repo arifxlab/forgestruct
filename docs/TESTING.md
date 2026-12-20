@@ -153,6 +153,64 @@ uv run pytest -v
 
 The test environment must use configuration appropriate for testing. Tests should not depend on production data or production storage.
 
+### Isolated PostgreSQL integration-test database
+
+The PostgreSQL integration tests use the application test configuration at `127.0.0.1:53985/forgestruct_test` with database user `forgestruct_test`. Start the dedicated PostgreSQL 17 service below from the repository root. It does not use or modify the general-purpose Compose database, its `postgres_data` volume, or any developer database. The PostgreSQL data directory is mounted on a 512 MiB `tmpfs`, not a Docker volume; removing or stopping the container discards its database contents.
+
+Start the service in PowerShell. The preflight checks refuse an existing container with the dedicated name or any listener on port `53985`. The identity check makes sure the loaded application settings still target the isolated test database, and the password is passed to Compose without printing it or adding a credential to source control.
+
+```powershell
+$containerName = 'forgestruct-test-postgres'
+$composeFile = 'infrastructure\docker\docker-compose.test-postgres.yml'
+$existing = docker container ls --all --filter 'name=^/forgestruct-test-postgres$' --format '{{.Names}}'
+if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker containers; refusing to start.' }
+if ($existing) { throw "Container '$containerName' already exists; inspect it manually before proceeding." }
+$listener = Get-NetTCPConnection -LocalPort 53985 -State Listen -ErrorAction SilentlyContinue
+if ($listener) { throw 'Port 53985 is already listening; refusing to start.' }
+
+$testIdentity = uv run python -c 'from urllib.parse import urlsplit; from backend.app.core.config import get_settings; s=get_settings(); u=urlsplit(s.database_url.get_secret_value()); print(s.app_env, u.username, u.hostname, u.port, u.path, u.password == s.postgres_password.get_secret_value())'
+if ($LASTEXITCODE -ne 0 -or $testIdentity -ne 'testing forgestruct_test 127.0.0.1 53985 /forgestruct_test True') { throw 'Application DATABASE_URL does not identify the expected isolated test database; refusing to start.' }
+$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
+if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load the isolated test database password; refusing to start.' }
+
+try {
+    docker compose -p forgestruct-test-postgres -f $composeFile up --detach --wait --wait-timeout 90
+    if ($LASTEXITCODE -ne 0) { throw 'Test PostgreSQL failed to start or become healthy.' }
+} finally {
+    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
+}
+```
+
+Check container health, confirm there are no Docker volume mounts and the data directory is configured as `tmpfs`, and verify database identity and connectivity from the host:
+
+```powershell
+docker inspect --format '{{.State.Health.Status}}; tmpfs={{json .HostConfig.Tmpfs}}; volume-mounts={{len .Mounts}}; bindings={{json .HostConfig.PortBindings}}' forgestruct-test-postgres
+docker exec forgestruct-test-postgres psql -h 127.0.0.1 -U forgestruct_test -d forgestruct_test -Atc 'select current_database(), current_user, inet_server_port();'
+uv run alembic current
+```
+
+The first command should report `healthy`, a `/var/lib/postgresql/data` entry in `tmpfs`, `volume-mounts=0`, and a binding on `127.0.0.1:53985`. The second should report `forgestruct_test|forgestruct_test|5432`; `alembic current` connects using the same application test `DATABASE_URL` used by integration tests. Apply schema migrations before test execution:
+
+```powershell
+uv run alembic upgrade head
+uv run alembic current
+```
+
+Stop and remove only the dedicated test Compose project (database contents are discarded):
+
+```powershell
+$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
+if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load isolated test credentials; refusing to stop anything.' }
+try {
+    docker compose -p forgestruct-test-postgres -f infrastructure\docker\docker-compose.test-postgres.yml down
+    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the dedicated test Compose project.' }
+} finally {
+    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
+}
+```
+
+Do not use the general `docker compose up` service for database integration tests. If the port or dedicated container name is occupied, investigate that resource manually; do not remove or reuse it as part of this setup.
+
 ## 5. Code Quality Checks
 
 ### Ruff

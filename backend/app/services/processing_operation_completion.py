@@ -14,6 +14,7 @@ from backend.app.models.enums import (
     ProjectStatus,
     ReconstructionCheckpointStatus,
     ReconstructionJobStatus,
+    ReconstructionMode,
     ReconstructionOutcome,
     ReconstructionRepairStatus,
     ReconstructionStage,
@@ -23,10 +24,12 @@ from backend.app.models.pdf_extraction import PdfExtraction, PdfExtractionPage
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import (
+    AnalysisReport,
     GeneratedProjectRevision,
     GeneratedProjectValidationResult,
     OutputPackage,
     ReconstructionJob,
+    ReconstructionPlan,
     ReconstructionRepairAttempt,
     ReconstructionStageCheckpoint,
 )
@@ -41,6 +44,7 @@ from backend.app.services.docx_extraction import DocxExtractionResult
 from backend.app.services.extraction_contract import EXTRACTOR_VERSIONS, ExtractionProvenance
 from backend.app.services.pdf_extraction import PdfExtractionResult
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.txt_extraction import TxtExtractionResult
 from backend.app.services.xlsx_extraction import XlsxExtractionResult
 
@@ -59,6 +63,172 @@ class ProcessingCompletionTransactionError(ProcessingCompletionError):
 
 class ProcessingCompletionLeaseLostError(ProcessingCompletionError):
     """Raised when a worker no longer owns a valid processing lease."""
+
+
+async def complete_reconstruction_analysis_operation(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> ProcessingOperation:
+    """Complete analysis only after durable report/plan lineage is verified."""
+
+    if session.in_transaction():
+        raise ProcessingCompletionTransactionError(
+            "Processing completion service requires ownership of the session transaction."
+        )
+    if (
+        claim.operation_type != ProcessingOperationType.RECONSTRUCTION_ANALYSIS.value
+        or claim.file_asset_id is not None
+        or claim.project_id is None
+        or claim.reconstruction_job_id is None
+    ):
+        raise ValueError("Reconstruction analysis completion requires a job-owned claim.")
+
+    from backend.app.services.reconstruction_workflow import complete_analysis_only_job
+
+    async with session.begin():
+        job = await session.scalar(
+            select(ReconstructionJob)
+            .where(ReconstructionJob.id == claim.reconstruction_job_id)
+            .with_for_update()
+        )
+    if job is None:
+        raise ProcessingCompletionLeaseLostError("The reconstruction analysis job is missing.")
+    if job.reconstruction_mode == ReconstructionMode.ANALYSIS_ONLY:
+        await complete_analysis_only_job(session, job.id, claim)
+        async with session.begin():
+            operation = await session.scalar(
+                select(ProcessingOperation).where(
+                    ProcessingOperation.id == claim.operation_id,
+                    ProcessingOperation.status == ProcessingOperationStatus.COMPLETED,
+                )
+            )
+            if operation is None:
+                raise ProcessingCompletionLeaseLostError(
+                    "Analysis-only completion did not finish its durable operation."
+                )
+            return operation
+
+    async with session.begin():
+        job = await session.scalar(
+            select(ReconstructionJob)
+            .where(
+                ReconstructionJob.id == claim.reconstruction_job_id,
+                ReconstructionJob.status.in_(
+                    {ReconstructionJobStatus.RUNNING, ReconstructionJobStatus.SUCCEEDED}
+                ),
+                ReconstructionJob.current_stage.is_(None),
+                ReconstructionJob.reconstruction_mode == ReconstructionMode.RECONSTRUCTION,
+            )
+            .with_for_update()
+        )
+        if job is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction analysis job is no longer active."
+            )
+        checkpoints = (
+            await session.scalars(
+                select(ReconstructionStageCheckpoint).where(
+                    ReconstructionStageCheckpoint.reconstruction_job_id == job.id
+                )
+            )
+        ).all()
+        checkpoint_statuses = {checkpoint.stage: checkpoint.status for checkpoint in checkpoints}
+        required_stages = {
+            ReconstructionStage.CLASSIFICATION,
+            ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+            ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            ReconstructionStage.PLANNING,
+        }
+        if any(
+            checkpoint_statuses.get(stage) != ReconstructionCheckpointStatus.SUCCEEDED
+            for stage in required_stages
+        ):
+            raise ProcessingCompletionLeaseLostError(
+                "Reconstruction analysis checkpoints are incomplete."
+            )
+        report = await session.get(AnalysisReport, job.analysis_report_id)
+        plan = await session.get(ReconstructionPlan, job.reconstruction_plan_id)
+        if (
+            report is None
+            or plan is None
+            or report.reconstruction_job_id != job.id
+            or report.revision <= 1
+            or report.source_manifest_sha256 != job.manifest_sha256
+            or plan.reconstruction_job_id != job.id
+            or plan.source_manifest_sha256 != job.manifest_sha256
+            or plan.analysis_report_id != report.id
+            or plan.analysis_report_revision != report.revision
+            or plan.analysis_report_sha256 != report.content_sha256
+            or plan.strategy != job.strategy
+        ):
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction plan does not match the pinned enriched report."
+            )
+        try:
+            report_sha256 = canonical_artifact_sha256(
+                report.payload,
+                payload_schema_version=report.payload_schema_version,
+                canonicalization_version=report.canonicalization_version,
+            )
+            plan_sha256 = canonical_artifact_sha256(
+                plan.payload,
+                payload_schema_version=plan.payload_schema_version,
+                canonicalization_version=plan.canonicalization_version,
+            )
+        except ValueError as error:
+            raise ProcessingCompletionLeaseLostError(
+                "Analysis artifacts cannot be canonically verified."
+            ) from error
+        if report_sha256 != report.content_sha256 or plan_sha256 != plan.content_sha256:
+            raise ProcessingCompletionLeaseLostError("An analysis artifact hash is invalid.")
+
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == job.id,
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            raise ProcessingCompletionLeaseLostError(
+                "The reconstruction analysis processing lease is no longer current."
+            )
+        generation_operation = await session.scalar(
+            select(ProcessingOperation.id).where(
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == job.id,
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_GENERATION,
+                ProcessingOperation.status.in_(
+                    {
+                        ProcessingOperationStatus.PENDING,
+                        ProcessingOperationStatus.PROCESSING,
+                        ProcessingOperationStatus.COMPLETED,
+                    }
+                ),
+            )
+        )
+        if generation_operation is None:
+            raise ProcessingCompletionLeaseLostError(
+                "Planning did not dispatch the durable generation operation."
+            )
+        operation.status = ProcessingOperationStatus.COMPLETED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = None
+        operation.last_error = None
+        operation.last_attempt_finished_at = func.clock_timestamp()
+        return operation
 
 
 class ProcessingCompletionAssetNotFoundError(ProcessingCompletionError):

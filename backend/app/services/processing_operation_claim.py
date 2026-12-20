@@ -107,6 +107,14 @@ async def claim_next_processing_operation(
                 Project.status == ProjectStatus.DELETING,
             ),
             and_(
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                Project.status.in_({ProjectStatus.ACTIVE, ProjectStatus.ARCHIVED}),
+                ReconstructionJob.status.in_(
+                    {ReconstructionJobStatus.QUEUED, ReconstructionJobStatus.RUNNING}
+                ),
+            ),
+            and_(
                 ProcessingOperation.operation_type.in_(
                     {
                         ProcessingOperationType.RECONSTRUCTION_GENERATION,
@@ -134,6 +142,7 @@ async def claim_next_processing_operation(
                         ProcessingOperationType.RECONSTRUCTION_GENERATION,
                         ProcessingOperationType.RECONSTRUCTION_VALIDATION,
                         ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+                        ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
                         ProcessingOperationType.MODERNIZATION_ANALYSIS,
                     }
                 ),

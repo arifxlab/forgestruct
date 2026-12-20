@@ -369,10 +369,12 @@ describe("project reconstruction workflow", () => {
       acknowledged_limitation_codes: ["unsupported_input", "uncertain_behavior"],
     });
     expect(await screen.findByText("queued")).toBeVisible();
-    const currentSearch = new URLSearchParams(
-      screen.getByLabelText("Current route").textContent?.split("?")[1],
-    );
-    expect(currentSearch.get("modernizationRunId")).toBe(modernRun.id);
+    await waitFor(() => {
+      const currentSearch = new URLSearchParams(
+        screen.getByLabelText("Current route").textContent?.split("?")[1],
+      );
+      expect(currentSearch.get("modernizationRunId")).toBe(modernRun.id);
+    });
   });
 
   it("hides session and run creation for a read-only project member", async () => {

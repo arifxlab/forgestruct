@@ -838,7 +838,8 @@ def _generated_scaffold(
         generated["src/components/SourcePageFrame.tsx"] = (
             b"type SourcePageFrameProps = { title: string; sourceUrl: string };\n\n"
             b"export function SourcePageFrame({ title, sourceUrl }: SourcePageFrameProps) {\n"
-            b'  return <iframe className="source-page" title={title} src={sourceUrl} />;\n'
+            b'  return <iframe sandbox="" className="source-page" '
+            b"title={title} src={sourceUrl} />;\n"
             b"}\n"
         )
     if not routes:

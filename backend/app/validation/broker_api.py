@@ -308,11 +308,19 @@ def create_validation_broker_app(
 
 
 def _validate_profile_files(request: ValidationExecutionRequest) -> None:
+    if request.profile in {
+        ValidationProfile.GENERATED_PROJECT_SECURITY,
+        ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+        ValidationProfile.GENERATED_PROJECT_BUILD,
+    }:
+        return
     allowed_suffixes = {
         ValidationProfile.FRONTEND_MANIFEST: frozenset({"package.json"}),
         ValidationProfile.JAVASCRIPT_SYNTAX: frozenset({".js", ".jsx", ".mjs", ".cjs"}),
         ValidationProfile.TYPESCRIPT_SYNTAX: frozenset({".ts", ".tsx"}),
-    }[request.profile]
+    }.get(request.profile)
+    if allowed_suffixes is None:
+        raise ValidationArchiveError("Validation profile is not allowlisted.")
     for file in request.files:
         name = Path(file.path).name.casefold()
         if request.profile == ValidationProfile.FRONTEND_MANIFEST:

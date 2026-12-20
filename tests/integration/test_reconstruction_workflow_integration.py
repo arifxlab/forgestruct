@@ -76,6 +76,11 @@ from backend.app.services.modernization_workflow import (
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
 from backend.app.services.processing_operation_completion import ProcessingCompletionLeaseLostError
+from backend.app.services.processing_operation_executor import (
+    ProcessingExecutionOutcome,
+    ProcessingExecutionResult,
+    ProcessingOperationExecutor,
+)
 from backend.app.services.processing_operation_failure import (
     ProcessingFailureDisposition,
     ProcessingFailureLeaseLostError,
@@ -175,11 +180,65 @@ def load_artifact_lifecycle_migration() -> ModuleType:
     return module
 
 
+def load_modernization_migration() -> ModuleType:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "d7b1c9a4f263_add_modernization_analysis.py"
+    )
+    spec = importlib.util.spec_from_file_location("modernization_migration_integration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_reconstruction_analysis_operation_migration() -> ModuleType:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "e9c2a3715f04_add_reconstruction_analysis_operation.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "reconstruction_analysis_migration_integration", path
+    )
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def load_generated_revision_timestamp_migration() -> ModuleType:
+    path = (
+        Path(__file__).resolve().parents[2]
+        / "alembic"
+        / "versions"
+        / "f0b64a179c32_add_generated_revision_timestamp_defaults.py"
+    )
+    spec = importlib.util.spec_from_file_location("generated_revision_timestamp_integration", path)
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
 async def run_reconstruction_evidence_migration(session: AsyncSession, direction: str) -> None:
     engine = session.bind
     assert engine is not None
+    if direction == "downgrade":
+        await session.execute(
+            text(
+                "DELETE FROM processing_operations WHERE operation_type = 'reconstruction_analysis'"
+            )
+        )
+        await session.commit()
     migration = load_reconstruction_evidence_migration()
     artifact_migration = load_artifact_lifecycle_migration()
+    modernization_migration = load_modernization_migration()
+    analysis_operation_migration = load_reconstruction_analysis_operation_migration()
+    timestamp_migration = load_generated_revision_timestamp_migration()
     async with engine.begin() as connection:
 
         def run(sync_connection: Connection) -> None:
@@ -187,10 +246,17 @@ async def run_reconstruction_evidence_migration(session: AsyncSession, direction
                 MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
             ):
                 if direction == "downgrade":
+                    timestamp_migration.downgrade()
+                    analysis_operation_migration.downgrade()
+                    modernization_migration.downgrade()
                     artifact_migration.downgrade()
-                getattr(migration, direction)()
-                if direction == "upgrade":
+                    migration.downgrade()
+                else:
+                    migration.upgrade()
                     artifact_migration.upgrade()
+                    modernization_migration.upgrade()
+                    analysis_operation_migration.upgrade()
+                    timestamp_migration.upgrade()
 
         await connection.run_sync(run)
 
@@ -212,7 +278,7 @@ async def reconstruction_session() -> AsyncGenerator[AsyncSession, None]:
             def create_schema(sync_connection: Connection) -> None:
                 config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, "f4a2d8e617bc")
+                command.upgrade(config, "f0b64a179c32")
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
@@ -232,15 +298,11 @@ async def modernization_session() -> AsyncGenerator[AsyncSession, None]:
     if (
         settings.app_env != "testing"
         or database_url.drivername != "postgresql+asyncpg"
-        or database_url.username != "test"
-        or database_url.host != "127.0.0.1"
-        or database_url.port != 55432
-        or database_url.database != "test"
+        or "test" not in (database_url.username or "").casefold()
+        or database_url.host not in {"127.0.0.1", "localhost", "::1"}
+        or "test" not in (database_url.database or "").casefold()
     ):
-        pytest.fail(
-            "Modernization PostgreSQL integration tests require the isolated "
-            "127.0.0.1:55432 test database."
-        )
+        pytest.fail("Modernization PostgreSQL integration tests require a loopback test database.")
     engine = create_async_engine(
         settings.database_url.get_secret_value(),
         poolclass=NullPool,
@@ -253,7 +315,7 @@ async def modernization_session() -> AsyncGenerator[AsyncSession, None]:
             def create_schema(sync_connection: Connection) -> None:
                 config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, "d7b1c9a4f263")
+                command.upgrade(config, "f0b64a179c32")
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
@@ -277,14 +339,14 @@ async def test_modernization_migration_downgrade_and_reupgrade(
             config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
             config.attributes["connection"] = sync_connection
             command.downgrade(config, "f4a2d8e617bc")
-            command.upgrade(config, "d7b1c9a4f263")
+            command.upgrade(config, "f0b64a179c32")
 
         await connection.run_sync(downgrade_and_reupgrade)
         version = await connection.scalar(text("SELECT version_num FROM alembic_version"))
         modernization_table = await connection.scalar(
             text("SELECT to_regclass('modernization_runs') IS NOT NULL")
         )
-    assert version == "d7b1c9a4f263"
+    assert version == "f0b64a179c32"
     assert modernization_table is True
 
 
@@ -330,6 +392,147 @@ async def make_job(
         sources=[ReconstructionSourceSpec(asset.id, "index.html", "primary")],
     )
     return job, reconstruction_project, asset
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_before_failure", [False, True])
+async def test_exhausted_analysis_recovery_fails_job_and_operation_atomically(
+    modernization_session: AsyncSession,
+    cancel_before_failure: bool,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    job, _, _ = await make_job(modernization_session)
+    settings = get_settings().model_copy(update={"processing_worker_lease_renewal_seconds": 3600})
+    initial_claim = await claim_next_processing_operation(
+        modernization_session,
+        worker_id="analysis-initial-worker",
+        lease_seconds=60,
+        settings=settings,
+    )
+    assert initial_claim is not None
+    assert initial_claim.operation_type == ProcessingOperationType.RECONSTRUCTION_ANALYSIS.value
+
+    await start_reconstruction_job(modernization_session, job.id)
+    checkpoint = await begin_reconstruction_stage(
+        modernization_session,
+        job_id=job.id,
+        stage=ReconstructionStage.CLASSIFICATION,
+        max_attempts=1,
+    )
+    await reconstruction_workflow.bind_reconstruction_analysis_processing_claim(
+        modernization_session,
+        job_id=job.id,
+        stage=ReconstructionStage.CLASSIFICATION,
+        claim=initial_claim,
+    )
+    await modernization_session.execute(
+        update(ProcessingOperation)
+        .where(ProcessingOperation.id == initial_claim.operation_id)
+        .values(lease_expires_at=func.clock_timestamp() - timedelta(seconds=1))
+    )
+    await modernization_session.commit()
+
+    recovery_claim = await claim_next_processing_operation(
+        modernization_session,
+        worker_id="analysis-recovery-worker",
+        lease_seconds=60,
+        settings=settings,
+    )
+    assert recovery_claim is not None
+    assert recovery_claim.operation_id == initial_claim.operation_id
+    assert recovery_claim.lease_generation > initial_claim.lease_generation
+    assert recovery_claim.attempt_count > initial_claim.attempt_count
+
+    session_factory = async_sessionmaker(
+        bind=modernization_session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+    )
+    executor = ProcessingOperationExecutor(session_factory, settings)
+    if cancel_before_failure:
+        transition_failure = executor._transition_failure
+
+        async def cancel_before_failure_transition(
+            claim: ProcessingClaim,
+            error: Exception,
+            lease_lost: asyncio.Event,
+        ) -> ProcessingExecutionResult:
+            async with session_factory() as session:
+                await cancel_reconstruction_job(session, job.id)
+            return await transition_failure(claim, error, lease_lost)
+
+        monkeypatch.setattr(executor, "_transition_failure", cancel_before_failure_transition)
+    result = await executor.process_claim(recovery_claim)
+    if cancel_before_failure:
+        monkeypatch.setattr(executor, "_transition_failure", transition_failure)
+
+    await modernization_session.refresh(job)
+    operation = await modernization_session.get(ProcessingOperation, recovery_claim.operation_id)
+    assert operation is not None
+    await modernization_session.refresh(operation)
+    assert job.current_stage is None
+    assert operation.lease_owner is None
+    assert operation.lease_expires_at is None
+    await modernization_session.refresh(checkpoint)
+    if cancel_before_failure:
+        assert result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+        assert job.status == ReconstructionJobStatus.CANCELED
+        assert job.outcome == ReconstructionOutcome.CANCELED
+        assert operation.status == ProcessingOperationStatus.CANCELLED
+        assert operation.last_error_code == "RECONSTRUCTION_JOB_CANCELED"
+        assert checkpoint.status == ReconstructionCheckpointStatus.SKIPPED
+    else:
+        assert result.outcome == ProcessingExecutionOutcome.FAILED
+        assert job.status == ReconstructionJobStatus.FAILED
+        assert job.outcome == ReconstructionOutcome.FAILURE
+        assert operation.status == ProcessingOperationStatus.FAILED
+        assert operation.last_error_code == "RECONSTRUCTION_ANALYSIS_LIMIT_OR_STATE_ERROR"
+        assert checkpoint.status == ReconstructionCheckpointStatus.FAILED
+    assert await modernization_session.scalar(
+        select(func.count(ReconstructionStageAttempt.id)).where(
+            ReconstructionStageAttempt.reconstruction_job_id == job.id,
+            ReconstructionStageAttempt.stage == ReconstructionStage.CLASSIFICATION,
+        )
+    ) == (0 if cancel_before_failure else 1)
+
+    await modernization_session.commit()
+    assert (
+        await claim_next_processing_operation(
+            modernization_session,
+            worker_id="analysis-after-failure-worker",
+            lease_seconds=60,
+            settings=settings,
+        )
+    ) is None
+
+    with pytest.raises(ProcessingFailureLeaseLostError):
+        await transition_processing_failure(
+            modernization_session,
+            recovery_claim,
+            disposition=ProcessingFailureDisposition.PERMANENT,
+            error_code="REPLAYED_ANALYSIS_FAILURE",
+            error_message="A replayed failure must not change a terminal operation.",
+            settings=settings,
+        )
+
+    stale_result = await executor.process_claim(initial_claim)
+    assert stale_result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+    await modernization_session.refresh(job)
+    await modernization_session.refresh(operation)
+    if cancel_before_failure:
+        assert job.status == ReconstructionJobStatus.CANCELED
+        assert operation.status == ProcessingOperationStatus.CANCELLED
+        assert operation.last_error_code == "RECONSTRUCTION_JOB_CANCELED"
+    else:
+        assert job.status == ReconstructionJobStatus.FAILED
+        assert operation.status == ProcessingOperationStatus.FAILED
+        assert operation.last_error_code == "RECONSTRUCTION_ANALYSIS_LIMIT_OR_STATE_ERROR"
+    assert await modernization_session.scalar(
+        select(func.count(ReconstructionStageAttempt.id)).where(
+            ReconstructionStageAttempt.reconstruction_job_id == job.id,
+            ReconstructionStageAttempt.stage == ReconstructionStage.CLASSIFICATION,
+        )
+    ) == (0 if cancel_before_failure else 1)
 
 
 async def make_planning_ready_job(
@@ -2028,6 +2231,223 @@ async def test_planning_retry_reuses_enriched_report_and_fences_stale_attempt(
     assert job.reconstruction_plan_id == plan.id
     assert job.status == ReconstructionJobStatus.RUNNING
     assert job.current_stage is None
+
+
+@pytest.mark.asyncio
+async def test_alembic_schema_matches_current_model_metadata(
+    reconstruction_session: AsyncSession,
+) -> None:
+    engine = reconstruction_session.bind
+    assert engine is not None
+
+    def check_schema(sync_connection: Connection) -> None:
+        config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+        config.attributes["connection"] = sync_connection
+        command.check(config)
+
+    async with engine.begin() as connection:
+        await connection.run_sync(check_schema)
+
+
+@pytest.mark.asyncio
+async def test_analysis_operation_migration_backfills_active_legacy_jobs(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    job_id = job.id
+    operation = await reconstruction_session.scalar(
+        select(ProcessingOperation).where(
+            ProcessingOperation.reconstruction_job_id == job_id,
+            ProcessingOperation.operation_type == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        )
+    )
+    assert operation is not None
+    await reconstruction_session.delete(operation)
+    await reconstruction_session.commit()
+
+    engine = reconstruction_session.bind
+    assert engine is not None
+    migration = load_reconstruction_analysis_operation_migration()
+
+    def downgrade(sync_connection: Connection) -> None:
+        with Operations.context(
+            MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
+        ):
+            migration.downgrade()
+
+    def upgrade(sync_connection: Connection) -> None:
+        with Operations.context(
+            MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
+        ):
+            migration.upgrade()
+
+    async with engine.begin() as connection:
+        await connection.run_sync(downgrade)
+    async with engine.begin() as connection:
+        await connection.run_sync(upgrade)
+
+    backfilled_operation = await reconstruction_session.scalar(
+        select(ProcessingOperation).where(
+            ProcessingOperation.reconstruction_job_id == job_id,
+            ProcessingOperation.operation_type == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        )
+    )
+    assert backfilled_operation is not None
+    assert backfilled_operation.status == ProcessingOperationStatus.PENDING
+    assert backfilled_operation.operation_key == f"reconstruction-analysis-v1:{job_id}"
+
+
+@pytest.mark.asyncio
+async def test_analysis_operation_migration_refuses_downgrade_with_live_operations(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    await reconstruction_session.commit()
+    engine = reconstruction_session.bind
+    assert engine is not None
+    migration = load_reconstruction_analysis_operation_migration()
+
+    def downgrade(sync_connection: Connection) -> None:
+        with Operations.context(
+            MigrationContext.configure(sync_connection, opts={"target_metadata": Base.metadata})
+        ):
+            migration.downgrade()
+
+    with pytest.raises(RuntimeError, match="Cannot downgrade while reconstruction analysis"):
+        async with engine.begin() as connection:
+            await connection.run_sync(downgrade)
+
+    operation_count = await reconstruction_session.scalar(
+        text(
+            "SELECT count(*) FROM processing_operations "
+            "WHERE reconstruction_job_id = :job_id "
+            "AND operation_type = 'reconstruction_analysis'"
+        ),
+        {"job_id": job.id},
+    )
+    assert operation_count == 1
+
+
+@pytest.mark.asyncio
+async def test_reclaimed_analysis_lease_advances_checkpoint_and_fences_stale_attempt(
+    reconstruction_session: AsyncSession,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    job_id = job.id
+    await start_reconstruction_job(reconstruction_session, job_id)
+    await begin_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.CLASSIFICATION,
+    )
+    first_claim = await claim_next_processing_operation(
+        reconstruction_session,
+        worker_id="analysis-worker-original",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert first_claim is not None
+    await reconstruction_workflow.bind_reconstruction_analysis_processing_claim(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.CLASSIFICATION,
+        claim=first_claim,
+    )
+
+    await reconstruction_session.execute(
+        update(ProcessingOperation)
+        .where(ProcessingOperation.id == first_claim.operation_id)
+        .values(lease_expires_at=datetime.now(UTC) - timedelta(seconds=1))
+    )
+    await reconstruction_session.commit()
+    replacement_claim = await claim_next_processing_operation(
+        reconstruction_session,
+        worker_id="analysis-worker-replacement",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert replacement_claim is not None
+    assert replacement_claim.lease_generation > first_claim.lease_generation
+    recovered_checkpoint = await reconstruction_workflow.recover_reconstruction_analysis_checkpoint(
+        reconstruction_session,
+        replacement_claim,
+    )
+    assert recovered_checkpoint is not None
+    assert recovered_checkpoint.attempt_count == 2
+    assert recovered_checkpoint.recovery_count == 1
+
+    with pytest.raises(ReconstructionStageTransitionError, match="stage attempt is stale"):
+        await complete_reconstruction_stage(
+            reconstruction_session,
+            job_id=job_id,
+            stage=ReconstructionStage.CLASSIFICATION,
+            attempt_number=first_claim.attempt_count,
+        )
+
+    rebound_checkpoint = (
+        await reconstruction_workflow.bind_reconstruction_analysis_processing_claim(
+            reconstruction_session,
+            job_id=job_id,
+            stage=ReconstructionStage.CLASSIFICATION,
+            claim=replacement_claim,
+        )
+    )
+    assert rebound_checkpoint.attempt_count == 2
+    await complete_reconstruction_stage(
+        reconstruction_session,
+        job_id=job_id,
+        stage=ReconstructionStage.CLASSIFICATION,
+        attempt_number=replacement_claim.attempt_count,
+    )
+
+
+@pytest.mark.parametrize(
+    ("terminal_action", "expected_job_status"),
+    (("cancel", ReconstructionJobStatus.CANCELED), ("fail", ReconstructionJobStatus.FAILED)),
+)
+@pytest.mark.asyncio
+async def test_terminal_job_transition_closes_and_fences_analysis_operation(
+    reconstruction_session: AsyncSession,
+    terminal_action: str,
+    expected_job_status: ReconstructionJobStatus,
+) -> None:
+    job, _, _ = await make_job(reconstruction_session)
+    job_id = job.id
+    claim = await claim_next_processing_operation(
+        reconstruction_session,
+        worker_id=f"analysis-worker-{terminal_action}",
+        lease_seconds=60,
+        settings=get_settings(),
+    )
+    assert claim is not None
+
+    if terminal_action == "cancel":
+        await reconstruction_workflow.cancel_reconstruction_job(reconstruction_session, job_id)
+    else:
+        await reconstruction_workflow.fail_reconstruction_job(reconstruction_session, job_id)
+
+    operation = await reconstruction_session.get(ProcessingOperation, claim.operation_id)
+    assert operation is not None
+    assert operation.status == ProcessingOperationStatus.CANCELLED
+    assert operation.lease_owner is None
+    assert operation.lease_expires_at is None
+    assert operation.lease_generation > claim.lease_generation
+    assert (
+        await reconstruction_session.scalar(
+            select(ReconstructionJob.status).where(ReconstructionJob.id == job_id)
+        )
+        == expected_job_status
+    )
+    await reconstruction_session.rollback()
+    assert (
+        await claim_next_processing_operation(
+            reconstruction_session,
+            worker_id="analysis-worker-after-terminal-transition",
+            lease_seconds=60,
+            settings=get_settings(),
+        )
+        is None
+    )
 
 
 @pytest.mark.asyncio

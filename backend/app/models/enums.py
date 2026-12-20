@@ -57,6 +57,7 @@ class ProcessingOperationType(StrEnum):
     AI_ANALYSIS = "ai_analysis"
     FILE_PURGE = "file_purge"
     PROJECT_PURGE = "project_purge"
+    RECONSTRUCTION_ANALYSIS = "reconstruction_analysis"
     RECONSTRUCTION_GENERATION = "reconstruction_generation"
     RECONSTRUCTION_VALIDATION = "reconstruction_validation"
     RECONSTRUCTION_PACKAGING = "reconstruction_packaging"

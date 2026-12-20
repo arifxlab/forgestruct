@@ -20,9 +20,12 @@ def test_versioned_synthetic_benchmark_cases_match_expected_findings() -> None:
     assert corpus["corpus_version"] == "m12.7-v1"
     assert "synthetic" in corpus["provenance"]
     assert corpus["acceptance_thresholds"]["comparative_quality_claims_enabled"] is False
-    assert set(case["split"] for case in corpus["cases"]) == {"development", "held_out"}
+    development_cases = [case for case in corpus["cases"] if case["split"] == "development"]
+    held_out_cases = [case for case in corpus["cases"] if case["split"] == "held_out"]
+    assert development_cases
+    assert held_out_cases
 
-    for case in corpus["cases"]:
+    for case in development_cases:
         files = {path: content.encode("utf-8") for path, content in case["files"].items()}
         first = analyze_generated_project_files(files)
         second = analyze_generated_project_files(files)

@@ -45,6 +45,7 @@ from backend.app.models.reconstruction import (
     ReconstructionStageCheckpoint,
 )
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.reconstruction_artifact_hashing import (
     DEFAULT_CANONICALIZATION_VERSION,
     DEFAULT_PAYLOAD_SCHEMA_VERSION,
@@ -117,6 +118,10 @@ class ReconstructionStageTransitionError(ReconstructionWorkflowError):
     """A requested stage checkpoint transition is invalid."""
 
 
+class ReconstructionAnalysisRecoveryExhaustedError(ReconstructionWorkflowError):
+    """A running analysis checkpoint has no recovery attempts remaining."""
+
+
 class ReconstructionAnalysisArtifactError(ReconstructionWorkflowError):
     """Analysis-only completion is missing consistent report/plan evidence."""
 
@@ -182,6 +187,12 @@ def reconstruction_source_manifest_sha256(
 def _ensure_inactive_transaction(session: AsyncSession, operation: str) -> None:
     if session.in_transaction():
         raise RuntimeError(f"{operation} requires an inactive session transaction.")
+
+
+def _checkpoint_input_data(checkpoint_data: object) -> object:
+    if not isinstance(checkpoint_data, dict):
+        return checkpoint_data
+    return {key: value for key, value in checkpoint_data.items() if key != "processing_claim"}
 
 
 async def create_reconstruction_project(
@@ -315,6 +326,16 @@ async def admit_reconstruction_job(
                 for entry in entries
             ]
         )
+        session.add(
+            ProcessingOperation(
+                project_id=project_id,
+                reconstruction_job_id=job.id,
+                file_asset_id=None,
+                operation_type=ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                operation_key=f"reconstruction-analysis-v1:{job.id}",
+                status=ProcessingOperationStatus.PENDING,
+            )
+        )
         await session.flush()
     return job
 
@@ -363,7 +384,14 @@ async def _generation_processing_claim_is_current(
 ) -> bool:
     checkpoint_data = checkpoint.checkpoint_data
     if not isinstance(checkpoint_data, dict):
-        return False
+        return operation_type == ProcessingOperationType.RECONSTRUCTION_ANALYSIS
+    if "processing_claim" in checkpoint_data:
+        claim_data = checkpoint_data["processing_claim"]
+        if not isinstance(claim_data, dict):
+            return False
+        checkpoint_data = claim_data
+    elif operation_type == ProcessingOperationType.RECONSTRUCTION_ANALYSIS:
+        return True
     operation_id_value = checkpoint_data.get("processing_operation_id")
     parent_project_id_value = checkpoint_data.get("parent_project_id")
     lease_owner = checkpoint_data.get("processing_lease_owner")
@@ -398,7 +426,7 @@ async def _generation_processing_claim_is_current(
             ProcessingOperation.id == operation_id,
             ProcessingOperation.reconstruction_job_id == job_id,
             ProcessingOperation.project_id == parent_project_id,
-            ProcessingOperation.operation_type == ProcessingOperationType.RECONSTRUCTION_GENERATION,
+            ProcessingOperation.operation_type == operation_type,
             ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
             ProcessingOperation.lease_generation == lease_generation,
             ProcessingOperation.lease_owner == lease_owner,
@@ -407,6 +435,168 @@ async def _generation_processing_claim_is_current(
         .with_for_update()
     )
     return current_operation_id is not None
+
+
+async def bind_reconstruction_analysis_processing_claim(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    stage: ReconstructionStage,
+    claim: ProcessingClaim,
+) -> ReconstructionStageCheckpoint:
+    """Bind an analysis stage to the active durable processing lease."""
+
+    _ensure_inactive_transaction(session, "Analysis processing-claim binding")
+    if (
+        stage not in _ANALYSIS_STAGES
+        or claim.operation_type != ProcessingOperationType.RECONSTRUCTION_ANALYSIS.value
+        or claim.file_asset_id is not None
+        or claim.project_id is None
+        or claim.reconstruction_job_id != job_id
+    ):
+        raise ReconstructionStageTransitionError(
+            "An analysis checkpoint requires a matching analysis processing claim."
+        )
+    async with session.begin():
+        job = await _locked_job(session, job_id)
+        checkpoint = await _checkpoint(session, job_id, stage)
+        parent_project_id = await session.scalar(
+            select(ReconstructionProject.project_id).where(
+                ReconstructionProject.id == job.reconstruction_project_id
+            )
+        )
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.project_id == parent_project_id,
+                ProcessingOperation.reconstruction_job_id == job_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if (
+            job.status != ReconstructionJobStatus.RUNNING
+            or job.current_stage != stage
+            or checkpoint is None
+            or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
+            or operation is None
+        ):
+            raise ReconstructionStageTransitionError(
+                "The analysis checkpoint or processing claim is no longer active."
+            )
+        checkpoint_data = checkpoint.checkpoint_data
+        if checkpoint_data is None:
+            checkpoint_data = {}
+        if not isinstance(checkpoint_data, dict):
+            raise ReconstructionAnalysisArtifactError(
+                "The analysis checkpoint claim metadata is malformed."
+            )
+        claim_data = checkpoint_data.get("processing_claim", {})
+        if not isinstance(claim_data, dict):
+            raise ReconstructionAnalysisArtifactError(
+                "The analysis checkpoint claim metadata is malformed."
+            )
+        prior_stage_attempt = claim_data.get("processing_stage_attempt_number")
+        prior_lease_generation = claim_data.get("processing_lease_generation")
+        prior_operation_id = claim_data.get("processing_operation_id")
+        if prior_stage_attempt is not None:
+            if (
+                not isinstance(prior_stage_attempt, int)
+                or not isinstance(prior_lease_generation, int)
+                or not isinstance(prior_operation_id, str)
+                or prior_operation_id != str(claim.operation_id)
+                or prior_stage_attempt > checkpoint.attempt_count
+                or claim.lease_generation < prior_lease_generation
+            ):
+                raise ReconstructionStageTransitionError(
+                    "A stale analysis processing claim cannot take checkpoint ownership."
+                )
+            if (
+                prior_stage_attempt == checkpoint.attempt_count
+                and claim.lease_generation > prior_lease_generation
+            ):
+                if checkpoint.attempt_count >= checkpoint.max_attempts:
+                    raise ReconstructionStageTransitionError(
+                        "Analysis exhausted its checkpoint attempt limit during recovery."
+                    )
+                checkpoint.attempt_count += 1
+                checkpoint.recovery_count += 1
+                checkpoint.started_at = datetime.now(UTC)
+                job.recovery_count += 1
+        checkpoint.checkpoint_data = {
+            **checkpoint_data,
+            "processing_claim": {
+                "parent_project_id": str(parent_project_id),
+                "processing_operation_id": str(claim.operation_id),
+                "processing_lease_owner": claim.lease_owner,
+                "processing_stage_attempt_number": checkpoint.attempt_count,
+                "processing_lease_generation": claim.lease_generation,
+            },
+        }
+        return checkpoint
+
+
+async def recover_reconstruction_analysis_checkpoint(
+    session: AsyncSession,
+    claim: ProcessingClaim,
+) -> ReconstructionStageCheckpoint | None:
+    """Fence an interrupted analysis attempt before a replacement claim resumes it."""
+
+    _ensure_inactive_transaction(session, "Analysis checkpoint recovery")
+    if (
+        claim.operation_type != ProcessingOperationType.RECONSTRUCTION_ANALYSIS.value
+        or claim.project_id is None
+        or claim.reconstruction_job_id is None
+        or claim.file_asset_id is not None
+    ):
+        raise ReconstructionStageTransitionError("Invalid reconstruction analysis claim.")
+    async with session.begin():
+        job = await _locked_job(session, claim.reconstruction_job_id)
+        operation = await session.scalar(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.id == claim.operation_id,
+                ProcessingOperation.project_id == claim.project_id,
+                ProcessingOperation.reconstruction_job_id == claim.reconstruction_job_id,
+                ProcessingOperation.file_asset_id.is_(None),
+                ProcessingOperation.operation_type
+                == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                ProcessingOperation.lease_generation == claim.lease_generation,
+                ProcessingOperation.lease_owner == claim.lease_owner,
+                ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+            )
+            .with_for_update()
+        )
+        if operation is None:
+            raise ReconstructionStageTransitionError(
+                "The reconstruction analysis processing claim is stale."
+            )
+        if (
+            job.status != ReconstructionJobStatus.RUNNING
+            or job.current_stage not in _ANALYSIS_STAGES
+        ):
+            return None
+        checkpoint = await _checkpoint(session, job.id, job.current_stage)
+        if checkpoint is None or checkpoint.status != ReconstructionCheckpointStatus.RUNNING:
+            return None
+        if checkpoint.attempt_count >= checkpoint.max_attempts:
+            raise ReconstructionAnalysisRecoveryExhaustedError(
+                "The analysis stage exhausted its attempts before recovery."
+            )
+        checkpoint.attempt_count += 1
+        checkpoint.recovery_count += 1
+        checkpoint.started_at = datetime.now(UTC)
+        job.recovery_count += 1
+        return checkpoint
 
 
 def _stage_allowed(job: ReconstructionJob, stage: ReconstructionStage) -> bool:
@@ -622,6 +812,7 @@ async def begin_reconstruction_stage(
                         "Generated validation requires the exact published job revision."
                     )
                 stage_input_data = {
+                    "parent_project_id": str(parent_project_id),
                     "source_kind": "generated_project",
                     "profile": profile_value,
                     "source_manifest_sha256": job.manifest_sha256,
@@ -717,6 +908,12 @@ async def begin_reconstruction_stage(
                 "source_manifest_sha256": revision.source_manifest_sha256,
                 "generated_revision_id": str(revision.id),
                 "generated_revision_number": revision.revision_number,
+                "analysis_report_id": str(revision.analysis_report_id),
+                "analysis_report_revision": revision.analysis_report_revision,
+                "analysis_report_sha256": revision.analysis_report_sha256,
+                "reconstruction_plan_id": str(revision.reconstruction_plan_id),
+                "reconstruction_plan_revision": revision.reconstruction_plan_revision,
+                "reconstruction_plan_sha256": revision.reconstruction_plan_sha256,
                 "generated_archive_sha256": revision.archive_sha256,
                 "generated_manifest_sha256": revision.file_manifest_sha256,
                 "validation_attempt_number": validation_checkpoint.attempt_count,
@@ -785,7 +982,7 @@ async def begin_reconstruction_stage(
                         checkpoint_data.get(key) == value for key, value in stage_input_data.items()
                     )
                 else:
-                    inputs_match = checkpoint_data == stage_input_data
+                    inputs_match = _checkpoint_input_data(checkpoint_data) == stage_input_data
                 if not inputs_match:
                     raise ReconstructionStageTransitionError(
                         "A retry must use the stage's originally pinned input artifacts."
@@ -797,6 +994,20 @@ async def begin_reconstruction_stage(
             checkpoint.last_error_code = None
             checkpoint.last_error = None
         elif (
+            stage
+            in {
+                ReconstructionStage.CLASSIFICATION,
+                ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+                ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            }
+            and checkpoint.status == ReconstructionCheckpointStatus.RUNNING
+            and job.current_stage == stage
+            and checkpoint.recovery_count > 0
+            and (
+                stage_input_data is None
+                or _checkpoint_input_data(checkpoint.checkpoint_data) == stage_input_data
+            )
+        ) or (
             stage in {ReconstructionStage.PLANNING, ReconstructionStage.GENERATION}
             and checkpoint.status == ReconstructionCheckpointStatus.RUNNING
             and job.current_stage == stage
@@ -1469,6 +1680,13 @@ async def complete_reconstruction_stage(
             raise ReconstructionStageTransitionError("Only a running stage can be completed.")
         if checkpoint.attempt_count != attempt_number:
             raise ReconstructionStageTransitionError("The stage attempt is stale.")
+        if stage in _ANALYSIS_STAGES and not await _generation_processing_claim_is_current(
+            session,
+            job_id,
+            checkpoint,
+            ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        ):
+            raise ReconstructionStageTransitionError("The analysis processing lease is stale.")
         if (
             stage == ReconstructionStage.VALIDATION
             and isinstance(checkpoint.checkpoint_data, dict)
@@ -1507,6 +1725,13 @@ async def fail_reconstruction_stage(
             raise ReconstructionStageTransitionError("Only a running stage can fail.")
         if checkpoint.attempt_count != attempt_number:
             raise ReconstructionStageTransitionError("The stage attempt is stale.")
+        if stage in _ANALYSIS_STAGES and not await _generation_processing_claim_is_current(
+            session,
+            job_id,
+            checkpoint,
+            ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        ):
+            raise ReconstructionStageTransitionError("The analysis processing lease is stale.")
         now = datetime.now(UTC)
         session.add(
             ReconstructionStageAttempt(
@@ -1552,6 +1777,12 @@ async def fail_reconstruction_job_after_stage(
             raise ReconstructionStageTransitionError(
                 "Only a failed terminal stage attempt can fail its reconstruction job."
             )
+        await close_reconstruction_processing_operations(
+            session,
+            job_id,
+            error_code="RECONSTRUCTION_JOB_FAILED",
+            error="A reconstruction stage failed permanently or exhausted its attempts.",
+        )
         job.status = ReconstructionJobStatus.FAILED
         job.outcome = ReconstructionOutcome.FAILURE
         job.current_stage = None
@@ -1661,6 +1892,12 @@ async def persist_analysis_report_only(
                 or checkpoint is None
                 or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
                 or checkpoint.attempt_count != attempt_number
+                or not await _generation_processing_claim_is_current(
+                    session,
+                    job_id,
+                    checkpoint,
+                    ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                )
             ):
                 raise ReconstructionStageTransitionError(
                     "The report stage attempt is stale or no longer active."
@@ -1746,6 +1983,15 @@ async def persist_enriched_analysis_report(
             raise ReconstructionStageTransitionError(
                 "The behavior-analysis report attempt is stale or no longer active."
             )
+        if not await _generation_processing_claim_is_current(
+            session,
+            job_id,
+            checkpoint,
+            ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        ):
+            raise ReconstructionStageTransitionError(
+                "The behavior-analysis processing lease is stale."
+            )
 
         parent = await session.scalar(
             select(AnalysisReport)
@@ -1770,7 +2016,7 @@ async def persist_enriched_analysis_report(
             "source_report_sha256": parent.content_sha256,
             "source_manifest_sha256": job.manifest_sha256,
         }
-        if checkpoint.checkpoint_data != expected_checkpoint_data:
+        if _checkpoint_input_data(checkpoint.checkpoint_data) != expected_checkpoint_data:
             raise ReconstructionAnalysisArtifactError(
                 "The behavior-analysis checkpoint input lineage does not match its report parent."
             )
@@ -1878,13 +2124,20 @@ async def persist_reconstruction_plan(
             raise ReconstructionStageTransitionError(
                 "The planning attempt is stale or no longer active."
             )
+        if not await _generation_processing_claim_is_current(
+            session,
+            job_id,
+            checkpoint,
+            ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        ):
+            raise ReconstructionStageTransitionError("The planning processing lease is stale.")
         expected_checkpoint_data = {
             "analysis_report_id": str(analysis_report_id),
             "analysis_report_sha256": analysis_report_sha256,
             "source_manifest_sha256": job.manifest_sha256,
             "strategy": job.strategy.value,
         }
-        if checkpoint.checkpoint_data != expected_checkpoint_data:
+        if _checkpoint_input_data(checkpoint.checkpoint_data) != expected_checkpoint_data:
             raise ReconstructionAnalysisArtifactError(
                 "The planning checkpoint input lineage differs from the pinned report."
             )
@@ -1967,6 +2220,7 @@ async def run_reconstruction_planning(
     *,
     job_id: UUID,
     max_attempts: int = 3,
+    processing_claim: ProcessingClaim | None = None,
 ) -> ReconstructionPlan:
     """Plan from the checkpoint-pinned enriched report and persist atomically."""
     _ensure_inactive_transaction(session, "Reconstruction planning")
@@ -1976,6 +2230,13 @@ async def run_reconstruction_planning(
         stage=ReconstructionStage.PLANNING,
         max_attempts=max_attempts,
     )
+    if processing_claim is not None and checkpoint.status == ReconstructionCheckpointStatus.RUNNING:
+        checkpoint = await bind_reconstruction_analysis_processing_claim(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.PLANNING,
+            claim=processing_claim,
+        )
     attempt_number = checkpoint.attempt_count
     try:
         checkpoint_data = checkpoint.checkpoint_data
@@ -3292,7 +3553,11 @@ async def finalize_generated_project_revision(
         return revision
 
 
-async def complete_analysis_only_job(session: AsyncSession, job_id: UUID) -> ReconstructionJob:
+async def complete_analysis_only_job(
+    session: AsyncSession,
+    job_id: UUID,
+    processing_claim: ProcessingClaim | None = None,
+) -> ReconstructionJob:
     _ensure_inactive_transaction(session, "Analysis-only completion")
     async with session.begin():
         job = await _locked_job(session, job_id)
@@ -3302,6 +3567,44 @@ async def complete_analysis_only_job(session: AsyncSession, job_id: UUID) -> Rec
             or job.current_stage is not None
         ):
             raise ReconstructionJobTransitionError("Only a running analysis-only job can complete.")
+        analysis_operation: ProcessingOperation | None = None
+        if processing_claim is not None:
+            if (
+                processing_claim.operation_type
+                != ProcessingOperationType.RECONSTRUCTION_ANALYSIS.value
+                or processing_claim.file_asset_id is not None
+                or processing_claim.project_id is None
+                or processing_claim.reconstruction_job_id != job_id
+            ):
+                raise ReconstructionJobTransitionError(
+                    "Analysis-only completion requires a matching analysis processing claim."
+                )
+            parent_project_id = await session.scalar(
+                select(ReconstructionProject.project_id).where(
+                    ReconstructionProject.id == job.reconstruction_project_id
+                )
+            )
+            analysis_operation = await session.scalar(
+                select(ProcessingOperation)
+                .where(
+                    ProcessingOperation.id == processing_claim.operation_id,
+                    ProcessingOperation.project_id == processing_claim.project_id,
+                    ProcessingOperation.project_id == parent_project_id,
+                    ProcessingOperation.reconstruction_job_id == job_id,
+                    ProcessingOperation.file_asset_id.is_(None),
+                    ProcessingOperation.operation_type
+                    == ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+                    ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
+                    ProcessingOperation.lease_generation == processing_claim.lease_generation,
+                    ProcessingOperation.lease_owner == processing_claim.lease_owner,
+                    ProcessingOperation.lease_expires_at > func.clock_timestamp(),
+                )
+                .with_for_update()
+            )
+            if analysis_operation is None:
+                raise ReconstructionStageTransitionError(
+                    "The analysis-only processing lease is no longer current."
+                )
         checkpoints = (
             await session.scalars(
                 select(ReconstructionStageCheckpoint)
@@ -3373,9 +3676,34 @@ async def complete_analysis_only_job(session: AsyncSession, job_id: UUID) -> Rec
             raise ReconstructionAnalysisArtifactError(
                 "The persisted reconstruction plan hash is invalid."
             )
+        for artifact_id, artifact_job_id in (
+            (GeneratedProjectRevision.id, GeneratedProjectRevision.reconstruction_job_id),
+            (
+                GeneratedProjectValidationResult.id,
+                GeneratedProjectValidationResult.reconstruction_job_id,
+            ),
+            (ReconstructionRepairAttempt.id, ReconstructionRepairAttempt.reconstruction_job_id),
+            (OutputPackage.id, OutputPackage.reconstruction_job_id),
+        ):
+            if (
+                await session.scalar(select(artifact_id).where(artifact_job_id == job_id).limit(1))
+                is not None
+            ):
+                raise ReconstructionAnalysisArtifactError(
+                    "Analysis-only cannot complete with generated, validated, repaired, "
+                    "or packaged output."
+                )
         job.status = ReconstructionJobStatus.SUCCEEDED
         job.outcome = ReconstructionOutcome.ANALYSIS_ONLY
         job.current_stage = None
+        if analysis_operation is not None:
+            analysis_operation.status = ProcessingOperationStatus.COMPLETED
+            analysis_operation.lease_owner = None
+            analysis_operation.lease_expires_at = None
+            analysis_operation.next_attempt_at = None
+            analysis_operation.last_error_code = None
+            analysis_operation.last_error = None
+            analysis_operation.last_attempt_finished_at = func.clock_timestamp()
     return job
 
 
@@ -3416,6 +3744,43 @@ async def _close_running_checkpoints(
         checkpoint.last_error = error
 
 
+async def close_reconstruction_processing_operations(
+    session: AsyncSession,
+    job_id: UUID,
+    *,
+    error_code: str,
+    error: str,
+) -> None:
+    """Cancel outstanding operations and fence any worker lease for a terminal job."""
+
+    operations = (
+        await session.scalars(
+            select(ProcessingOperation)
+            .where(
+                ProcessingOperation.reconstruction_job_id == job_id,
+                ProcessingOperation.status.in_(
+                    {
+                        ProcessingOperationStatus.PENDING,
+                        ProcessingOperationStatus.PROCESSING,
+                        ProcessingOperationStatus.RETRY_WAIT,
+                    }
+                ),
+            )
+            .with_for_update()
+        )
+    ).all()
+    for operation in operations:
+        if operation.status == ProcessingOperationStatus.PROCESSING:
+            operation.lease_generation += 1
+        operation.status = ProcessingOperationStatus.CANCELLED
+        operation.lease_owner = None
+        operation.lease_expires_at = None
+        operation.next_attempt_at = None
+        operation.last_error_code = error_code[:100]
+        operation.last_error = error[:2000]
+        operation.last_attempt_finished_at = func.clock_timestamp()
+
+
 async def fail_reconstruction_job(session: AsyncSession, job_id: UUID) -> ReconstructionJob:
     _ensure_inactive_transaction(session, "Reconstruction job failure")
     async with session.begin():
@@ -3427,6 +3792,12 @@ async def fail_reconstruction_job(session: AsyncSession, job_id: UUID) -> Recons
             job_id,
             terminal_status=ReconstructionCheckpointStatus.FAILED,
             error_code="JOB_FAILED",
+            error="Parent reconstruction job failed.",
+        )
+        await close_reconstruction_processing_operations(
+            session,
+            job_id,
+            error_code="RECONSTRUCTION_JOB_FAILED",
             error="Parent reconstruction job failed.",
         )
         job.status = ReconstructionJobStatus.FAILED
@@ -3446,6 +3817,12 @@ async def cancel_reconstruction_job(session: AsyncSession, job_id: UUID) -> Reco
             job_id,
             terminal_status=ReconstructionCheckpointStatus.SKIPPED,
             error_code="JOB_CANCELED",
+            error="Parent reconstruction job was canceled.",
+        )
+        await close_reconstruction_processing_operations(
+            session,
+            job_id,
+            error_code="RECONSTRUCTION_JOB_CANCELED",
             error="Parent reconstruction job was canceled.",
         )
         job.status = ReconstructionJobStatus.CANCELED

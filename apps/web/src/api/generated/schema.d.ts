@@ -2365,7 +2365,7 @@ export interface components {
          * ProcessingOperationType
          * @enum {string}
          */
-        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "ai_analysis" | "file_purge" | "project_purge" | "reconstruction_generation" | "reconstruction_validation" | "reconstruction_packaging" | "modernization_analysis";
+        ProcessingOperationType: "pdf_extraction" | "docx_extraction" | "xlsx_extraction" | "xlsx_csv_transformation" | "csv_extraction" | "txt_extraction" | "project_inventory" | "ai_analysis" | "file_purge" | "project_purge" | "reconstruction_analysis" | "reconstruction_generation" | "reconstruction_validation" | "reconstruction_packaging" | "modernization_analysis";
         /** ProjectCreateRequest */
         ProjectCreateRequest: {
             /** Name */

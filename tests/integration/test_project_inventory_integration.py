@@ -57,7 +57,7 @@ async def isolated_inventory_session() -> AsyncGenerator[AsyncSession, None]:
             def migrate_schema(sync_connection) -> None:
                 config = AlembicConfig(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, "f4a2d8e617bc")
+                command.upgrade(config, "head")
 
             await connection.run_sync(migrate_schema)
             session = AsyncSession(

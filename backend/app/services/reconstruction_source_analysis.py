@@ -25,6 +25,7 @@ from backend.app.models.reconstruction import (
     ReconstructionJob,
     ReconstructionStageCheckpoint,
 )
+from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.project_inventory import (
     ProjectInventoryError,
     normalize_project_inventory_path,
@@ -45,6 +46,7 @@ from backend.app.services.reconstruction_workflow import (
     ReconstructionJobNotFoundError,
     ReconstructionStageTransitionError,
     begin_reconstruction_stage,
+    bind_reconstruction_analysis_processing_claim,
     complete_reconstruction_stage,
     fail_reconstruction_stage,
     get_analysis_report_revision,
@@ -1006,6 +1008,7 @@ async def analyze_reconstruction_sources(
     session: AsyncSession,
     reconstruction_job_id: UUID,
     settings: Settings | None = None,
+    processing_claim: ProcessingClaim | None = None,
 ) -> AnalysisReport:
     """Run ordered M12.3 checkpoints and persist report-only source evidence."""
 
@@ -1020,6 +1023,13 @@ async def analyze_reconstruction_sources(
         reconstruction_job_id,
         ReconstructionStage.CLASSIFICATION,
     )
+    if classification_checkpoint is not None and processing_claim is not None:
+        classification_checkpoint = await bind_reconstruction_analysis_processing_claim(
+            session,
+            job_id=reconstruction_job_id,
+            stage=ReconstructionStage.CLASSIFICATION,
+            claim=processing_claim,
+        )
     if classification_checkpoint is not None:
         try:
             inventory = await coordinate_reconstruction_inventory(
@@ -1055,6 +1065,13 @@ async def analyze_reconstruction_sources(
     )
     if asset_checkpoint is None:
         return _validate_report(await _load_analysis_progress(session, reconstruction_job_id))
+    if processing_claim is not None:
+        asset_checkpoint = await bind_reconstruction_analysis_processing_claim(
+            session,
+            job_id=reconstruction_job_id,
+            stage=ReconstructionStage.ASSET_DEPENDENCY_ANALYSIS,
+            claim=processing_claim,
+        )
 
     try:
         progress = await _load_analysis_progress(session, reconstruction_job_id)
@@ -1125,6 +1142,7 @@ async def analyze_reconstruction_behavior_ui(
     session: AsyncSession,
     reconstruction_job_id: UUID,
     settings: Settings | None = None,
+    processing_claim: ProcessingClaim | None = None,
 ) -> AnalysisReport:
     """Append deterministic behavior/UI evidence as an independent report revision."""
 
@@ -1142,6 +1160,13 @@ async def analyze_reconstruction_behavior_ui(
             job_id=reconstruction_job_id,
             report_id=report.id,
             content_sha256=report.content_sha256,
+        )
+    if processing_claim is not None:
+        checkpoint = await bind_reconstruction_analysis_processing_claim(
+            session,
+            job_id=reconstruction_job_id,
+            stage=ReconstructionStage.BEHAVIOR_UI_ANALYSIS,
+            claim=processing_claim,
         )
 
     attempt_number = checkpoint.attempt_count

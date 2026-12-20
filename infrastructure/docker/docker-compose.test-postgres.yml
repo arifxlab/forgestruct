@@ -1,0 +1,19 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    container_name: forgestruct-test-postgres
+    restart: "no"
+    environment:
+      POSTGRES_DB: forgestruct_test
+      POSTGRES_USER: forgestruct_test
+      POSTGRES_PASSWORD: ${FORGESTRUCT_TEST_POSTGRES_PASSWORD:?Derive this from the isolated application test settings before starting.}
+    ports:
+      - "127.0.0.1:53985:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m,mode=1777
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
