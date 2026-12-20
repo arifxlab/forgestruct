@@ -523,7 +523,9 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
             assert unfiltered_body["total"] == len(expected_operation_ids)
             assert {item["id"] for item in unfiltered_body["items"]} == expected_operation_ids
             assert all(item["project_id"] == str(project.id) for item in unfiltered_body["items"])
-            assert all(item["workspace_id"] == str(workspace_id) for item in unfiltered_body["items"])
+            assert all(
+                item["workspace_id"] == str(workspace_id) for item in unfiltered_body["items"]
+            )
             project_owned_items = [
                 item for item in unfiltered_body["items"] if item["id"] == str(project_owned_id)
             ]
@@ -576,7 +578,9 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
         async with AsyncSessionFactory() as session, session.begin():
             await session.execute(
                 delete(ProcessingOperation).where(
-                    ProcessingOperation.id.in_([failed_id, pending_id, attention_id, project_owned_id])
+                    ProcessingOperation.id.in_(
+                        [failed_id, pending_id, attention_id, project_owned_id]
+                    )
                 )
             )
             await session.execute(
