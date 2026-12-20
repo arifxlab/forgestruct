@@ -438,7 +438,8 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
                 item["id"] == str(attention_id) for item in dashboard_body["recent_failures"]
             )
             project_failure = next(
-                item for item in dashboard_body["recent_failures"]
+                item
+                for item in dashboard_body["recent_failures"]
                 if item["id"] == str(project_owned_id)
             )
             assert project_failure["file_asset_id"] is None
