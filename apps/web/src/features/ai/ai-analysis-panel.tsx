@@ -26,7 +26,7 @@ function label(value: string): string {
 
 function PermissionDenied() {
   return (
-    <p className="rounded-md border border-amber-200 bg-amber-50 p-4 text-sm text-amber-950" role="alert">
+    <p className="rounded-md border border-border bg-muted p-4 text-sm text-foreground" role="alert">
       You do not have permission to view AI analyses for this project.
     </p>
   );
@@ -45,7 +45,7 @@ function EvidenceList({
 }) {
   const filenames = new Map(analysis.sources.map((source) => [source.file_id, source.filename]));
   return (
-    <ul className="mt-2 space-y-1 text-sm text-slate-600">
+    <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
       {evidence.map((item, index) => (
         <li key={`${item.source_file_id}:${item.label}:${index}`}>
           Evidence: {filenames.get(item.source_file_id) ?? "Selected source"} — {item.label}
@@ -58,25 +58,25 @@ function EvidenceList({
 function AnalysisCard({ analysis }: { analysis: AIAnalysis }) {
   const filenameList = analysis.sources.map((source) => source.filename).join(", ");
   return (
-    <article className="rounded-lg border border-slate-200 bg-white p-4" aria-label={`${label(analysis.analysis_type)} analysis`}>
+    <article className="rounded-lg border border-border bg-card p-4" aria-label={`${label(analysis.analysis_type)} analysis`}>
       <div className="flex flex-wrap items-start justify-between gap-2">
         <div>
-          <h3 className="font-semibold text-slate-900">{label(analysis.analysis_type)}</h3>
-          <p className="mt-1 text-xs text-slate-600">Sources: {filenameList}</p>
+          <h3 className="font-semibold text-foreground">{label(analysis.analysis_type)}</h3>
+          <p className="mt-1 text-xs text-muted-foreground">Sources: {filenameList}</p>
         </div>
-        <span className="rounded-full bg-slate-100 px-2.5 py-1 text-xs font-medium capitalize text-slate-800">
+        <span className="rounded-full bg-muted px-2.5 py-1 text-xs font-medium capitalize text-foreground">
           {label(analysis.status)}
         </span>
       </div>
 
       {activeStatuses.includes(analysis.status) && (
-        <p className="mt-3 text-sm text-slate-600" role="status">
+        <p className="mt-3 text-sm text-muted-foreground" role="status">
           Attempt {analysis.attempt_count}; transient provider errors are retried by the worker.
         </p>
       )}
       {(analysis.status === "failed" || analysis.status === "needs_attention") && (
-        <div className="mt-3 rounded-md bg-amber-50 p-3 text-sm text-amber-950" role="alert">
-          <p>{analysis.last_error ?? "The analysis did not complete."}</p>
+        <div className="mt-3 rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
+          <p>The analysis did not complete. Review the failure code below or contact a platform operator for assistance.</p>
           {analysis.last_error_code && <p className="mt-1 text-xs">Code: {analysis.last_error_code}</p>}
           <p className="mt-1 text-xs">Check the selected sources and provider configuration before submitting a new analysis.</p>
         </div>
@@ -86,20 +86,20 @@ function AnalysisCard({ analysis }: { analysis: AIAnalysis }) {
         <div className="mt-4 space-y-4">
           <div>
             <h4 className="text-sm font-semibold">Summary</h4>
-            <p className="mt-1 text-sm text-slate-700">{analysis.result.summary}</p>
+            <p className="mt-1 text-sm text-muted-foreground">{analysis.result.summary}</p>
           </div>
           {analysis.result.findings.length > 0 && (
             <section aria-label="Findings">
               <h4 className="text-sm font-semibold">Findings</h4>
               <ul className="mt-2 space-y-3">
                 {analysis.result.findings.map((finding, index) => (
-                  <li className="rounded-md bg-slate-50 p-3" key={`${finding.title}:${index}`}>
+                  <li className="rounded-md bg-muted/50 p-3" key={`${finding.title}:${index}`}>
                     <p className="font-medium">{finding.title}</p>
-                    <p className="mt-1 text-sm text-slate-700">{finding.details}</p>
-                    <p className="mt-1 text-xs capitalize text-slate-600">
+                    <p className="mt-1 text-sm text-muted-foreground">{finding.details}</p>
+                    <p className="mt-1 text-xs capitalize text-muted-foreground">
                       {label(finding.classification)} · {Math.round(finding.confidence * 100)}% confidence
                     </p>
-                    <ul className="mt-2 space-y-1 text-sm text-slate-600">
+                    <ul className="mt-2 space-y-1 text-sm text-muted-foreground">
                       {finding.evidence.map((item, evidenceIndex) => (
                         <li key={`${item.source_file_id}:${item.label}:${evidenceIndex}`}>
                           Evidence: {filenames(item.source_file_id, analysis)} — {item.label}
@@ -116,10 +116,10 @@ function AnalysisCard({ analysis }: { analysis: AIAnalysis }) {
               <h4 className="text-sm font-semibold">Recommendations</h4>
               <ul className="mt-2 space-y-2">
                 {analysis.result.recommendations.map((recommendation, index) => (
-                  <li className="rounded-md border-l-2 border-indigo-300 pl-3" key={`${recommendation.title}:${index}`}>
+                  <li className="rounded-md border-l-2 border-primary/50 pl-3" key={`${recommendation.title}:${index}`}>
                     <p className="font-medium">{recommendation.title}</p>
-                    <p className="mt-1 text-sm text-slate-700">{recommendation.details}</p>
-                    <p className="mt-1 text-xs text-slate-600">
+                    <p className="mt-1 text-sm text-muted-foreground">{recommendation.details}</p>
+                    <p className="mt-1 text-xs text-muted-foreground">
                       Recommendation · {Math.round(recommendation.confidence * 100)}% confidence
                     </p>
                     <EvidenceList analysis={analysis} evidence={recommendation.evidence} />
@@ -131,12 +131,12 @@ function AnalysisCard({ analysis }: { analysis: AIAnalysis }) {
           {analysis.result.limitations.length > 0 && (
             <section aria-label="Limitations">
               <h4 className="text-sm font-semibold">Limitations</h4>
-              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-slate-600">
+              <ul className="mt-1 list-disc space-y-1 pl-5 text-sm text-muted-foreground">
                 {analysis.result.limitations.map((limitation, index) => <li key={`${limitation}:${index}`}>{limitation}</li>)}
               </ul>
             </section>
           )}
-          <p className="text-xs text-slate-500">
+          <p className="text-xs text-muted-foreground">
             AI-generated analysis is advisory. Verify inferences before taking action.
             {analysis.provider && analysis.model ? ` Provider: ${analysis.provider} · ${analysis.model}` : ""}
           </p>
@@ -201,16 +201,16 @@ export function AIAnalysisPanel({
   }
 
   return (
-    <section className="space-y-4 rounded-lg border border-slate-200 bg-slate-50 p-5" aria-labelledby="ai-analysis-heading">
+    <section className="space-y-4 rounded-lg border border-border bg-muted/40 p-5" aria-labelledby="ai-analysis-heading">
       <div>
         <h2 className="text-lg font-semibold" id="ai-analysis-heading">AI file and project intelligence</h2>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 text-sm text-muted-foreground">
           Uses bounded, deterministic extraction evidence. Uploaded content is treated as untrusted data; results are advisory.
         </p>
       </div>
 
       {!providerAvailable && (
-        <p className="rounded-md border border-amber-200 bg-amber-50 p-3 text-sm text-amber-950" role="status">
+        <p className="rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground" role="status">
           {capabilities.data.status === "disabled"
             ? "AI analysis is disabled. Deterministic file processing remains available."
             : "AI analysis is currently unavailable. Provider credentials or service configuration may be missing."}
@@ -219,7 +219,7 @@ export function AIAnalysisPanel({
 
       {canWrite && providerAvailable && (
         <form
-          className="space-y-3 rounded-md border border-slate-200 bg-white p-4"
+          className="space-y-3 rounded-md border border-border bg-card p-4"
           onSubmit={(event) => {
             event.preventDefault();
             submit.mutate({
@@ -232,7 +232,7 @@ export function AIAnalysisPanel({
           <label className="block space-y-1 text-sm font-medium" htmlFor="ai-analysis-type">
             <span>Analysis type</span>
             <select
-              className="block min-h-10 w-full rounded-md border border-slate-300 bg-white px-3"
+              className="block min-h-10 w-full rounded-md border border-input bg-background px-3 text-foreground focus-visible:ring-2 focus-visible:ring-ring"
               id="ai-analysis-type"
               onChange={(event) => setAnalysisType(event.target.value as AIAnalysisKind)}
               value={analysisType}
@@ -306,7 +306,7 @@ export function AIAnalysisPanel({
             </section>
           )}
           {selectedFileIds.length >= capabilities.data.max_files_per_analysis && (
-            <p className="text-xs text-slate-600">
+            <p className="text-xs text-muted-foreground">
               This request is limited to {capabilities.data.max_files_per_analysis} selected files.
             </p>
           )}
@@ -317,11 +317,11 @@ export function AIAnalysisPanel({
             {submit.isPending ? "Submitting…" : "Request analysis"}
           </Button>
           {analysisType === "file_intelligence" && selectedFileIds.length !== 1 && (
-            <p className="text-xs text-slate-600">File explanation requires exactly one selected source.</p>
+            <p className="text-xs text-muted-foreground">File explanation requires exactly one selected source.</p>
           )}
           {submit.isError && (
             <div className="space-y-2" role="alert">
-              <p className="text-sm text-red-800">
+              <p className="text-sm text-destructive">
                 {submit.error instanceof ApiError ? submit.error.message : "The analysis request could not be submitted."}
               </p>
               <Button
@@ -336,7 +336,7 @@ export function AIAnalysisPanel({
         </form>
       )}
       {!canWrite && (
-        <p className="rounded-md bg-white p-3 text-sm text-slate-600" role="status">
+        <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground" role="status">
           This project is read only for your account. Existing analyses remain visible.
         </p>
       )}

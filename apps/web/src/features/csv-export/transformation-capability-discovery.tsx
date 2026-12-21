@@ -50,13 +50,13 @@ function TransformationCapabilityCard({
   const canStartRegistered = !canStartXlsxCsv && !canStartCsvJson && !canStartJsonCsv;
 
   return (
-    <li className="space-y-3 rounded-lg border border-slate-200 bg-white p-5">
+    <li className="space-y-3 rounded-lg border border-border bg-card p-5">
       <div>
-        <h3 className="font-medium text-slate-900">
+        <h3 className="font-medium text-foreground">
           {capability.source_format.toUpperCase()} → {capability.target_format.toUpperCase()}
         </h3>
-        <p className="mt-1 text-sm text-slate-600">Transformation ID: {capability.identifier}</p>
-        <p className="text-sm text-slate-600">
+        <p className="mt-1 text-sm text-muted-foreground">Transformation ID: {capability.identifier}</p>
+        <p className="text-sm text-muted-foreground">
           Output: {capability.output_extension} · {capability.output_media_type}
         </p>
       </div>
@@ -71,7 +71,7 @@ function TransformationCapabilityCard({
         />
       )}
       {canStartXlsxCsv && canWrite && !selectedWorksheetId && (
-        <p className="text-sm text-slate-600" role="status">Select a worksheet to start this transformation.</p>
+        <p className="text-sm text-muted-foreground" role="status">Select a worksheet to start this transformation.</p>
       )}
       {canStartCsvJson && canWrite && (
         <CsvJsonTransformationAction
@@ -98,31 +98,31 @@ function TransformationCapabilityCard({
         />
       )}
       {canStartXlsxCsv && !canWrite && isViewer && (
-        <p className="text-sm text-slate-600" role="status">CSV transformation is unavailable to viewers.</p>
+        <p className="text-sm text-muted-foreground" role="status">CSV transformation is unavailable to viewers.</p>
       )}
       {canStartXlsxCsv && !canWrite && isArchived && (
-        <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
+        <p className="text-sm text-muted-foreground" role="status">This archived project is read only.</p>
       )}
       {canStartCsvJson && !canWrite && isViewer && (
-        <p className="text-sm text-slate-600" role="status">CSV transformation is unavailable to viewers.</p>
+        <p className="text-sm text-muted-foreground" role="status">CSV transformation is unavailable to viewers.</p>
       )}
       {canStartCsvJson && !canWrite && isArchived && (
-        <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
+        <p className="text-sm text-muted-foreground" role="status">This archived project is read only.</p>
       )}
       {canStartJsonCsv && !canWrite && isViewer && (
-        <p className="text-sm text-slate-600" role="status">JSON transformation is unavailable to viewers.</p>
+        <p className="text-sm text-muted-foreground" role="status">JSON transformation is unavailable to viewers.</p>
       )}
       {canStartJsonCsv && !canWrite && isArchived && (
-        <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
+        <p className="text-sm text-muted-foreground" role="status">This archived project is read only.</p>
       )}
       {canStartRegistered && !canWrite && isViewer && (
-        <p className="text-sm text-slate-600" role="status">Transformation is unavailable to viewers.</p>
+        <p className="text-sm text-muted-foreground" role="status">Transformation is unavailable to viewers.</p>
       )}
       {canStartRegistered && !canWrite && isArchived && (
-        <p className="text-sm text-slate-600" role="status">This archived project is read only.</p>
+        <p className="text-sm text-muted-foreground" role="status">This archived project is read only.</p>
       )}
       {!canStartXlsxCsv && !canStartCsvJson && !canStartJsonCsv && !canStartRegistered && (
-        <p className="text-sm text-slate-600" role="status">
+        <p className="text-sm text-muted-foreground" role="status">
           This transformation can be discovered but cannot yet be started from this interface.
         </p>
       )}

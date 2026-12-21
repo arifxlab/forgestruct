@@ -9,7 +9,12 @@ from backend.app.core.auth import get_auth_db_session, get_current_user
 from backend.app.core.authorization import require_file_asset_reader, require_file_asset_writer
 from backend.app.db.session import get_db_session
 from backend.app.main import app
-from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus, WorkspaceRole
+from backend.app.models.enums import (
+    FileAssetStatus,
+    ProcessingOperationStatus,
+    ProjectStatus,
+    WorkspaceRole,
+)
 from backend.app.services.xlsx_csv_transformation_admission import (
     TransformationSourceFormatError,
 )
@@ -247,7 +252,13 @@ def test_workspace_viewer_cannot_submit_csv_json(
     user = SimpleNamespace(id=uuid4())
     auth_session = AsyncMock(spec=AsyncSession)
     auth_session.execute.return_value.one_or_none = Mock(
-        return_value=(project_id, uuid4(), WorkspaceRole.VIEWER, FileAssetStatus.AVAILABLE)
+        return_value=(
+            project_id,
+            uuid4(),
+            WorkspaceRole.VIEWER,
+            FileAssetStatus.AVAILABLE,
+            ProjectStatus.ACTIVE,
+        )
     )
 
     async def override_auth_db_session() -> AsyncGenerator[AsyncSession, None]:

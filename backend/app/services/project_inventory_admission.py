@@ -1,5 +1,6 @@
 import asyncio
 import tempfile
+import time
 from contextlib import suppress
 from pathlib import Path
 from uuid import UUID
@@ -122,6 +123,15 @@ async def inventory_file_asset(
     session: AsyncSession,
     file_asset_id: UUID,
     settings: Settings | None = None,
+    *,
+    deadline_monotonic: float | None = None,
+    allow_static_assets: bool = False,
+    allow_htm: bool = False,
+    capture_text_suffixes: frozenset[str] = frozenset(),
+    max_text_file_bytes: int = 0,
+    max_total_text_bytes: int = 0,
+    capture_all_contents: bool = False,
+    max_total_content_bytes: int = 0,
 ) -> ProjectInventoryResult:
     """Inspect an immutable temporary copy of a registered file asset."""
 
@@ -147,10 +157,21 @@ async def inventory_file_asset(
         expected_sha256 = asset.sha256
 
     effective_settings = settings or get_settings()
+    is_zip = original_filename.casefold().endswith(".zip")
+    size_limit = (
+        effective_settings.project_inventory_max_archive_compressed_bytes
+        if is_zip
+        else effective_settings.project_inventory_max_single_file_bytes
+    )
+    size_limit = min(size_limit, effective_settings.max_upload_size_bytes)
+    if expected_size_bytes > size_limit:
+        raise ProjectInventoryLimitError("compressed" if is_zip else "file")
     storage = create_storage_backend_for(storage_backend_name, effective_settings)
     with tempfile.TemporaryDirectory(prefix="forgestruct-project-inventory-") as temp_dir:
         source_path = Path(temp_dir) / "source"
         await _copy_stored_asset(storage, storage_key, source_path)
+        if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+            raise ProjectInventoryLimitError("time")
         inventory_task = asyncio.create_task(
             asyncio.to_thread(
                 build_project_inventory,
@@ -159,6 +180,14 @@ async def inventory_file_asset(
                 expected_size_bytes=expected_size_bytes,
                 expected_sha256=expected_sha256,
                 settings=effective_settings,
+                deadline_monotonic=deadline_monotonic,
+                allow_static_assets=allow_static_assets,
+                allow_htm=allow_htm,
+                capture_text_suffixes=capture_text_suffixes,
+                max_text_file_bytes=max_text_file_bytes,
+                max_total_text_bytes=max_total_text_bytes,
+                capture_all_contents=capture_all_contents,
+                max_total_content_bytes=max_total_content_bytes,
             )
         )
         try:

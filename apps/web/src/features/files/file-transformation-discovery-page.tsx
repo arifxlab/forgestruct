@@ -44,7 +44,7 @@ export function FileTransformationDiscoveryPage({
   return (
     <section className="mx-auto max-w-3xl space-y-5">
       <Link
-        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         Back to project files
@@ -53,13 +53,16 @@ export function FileTransformationDiscoveryPage({
         <h1 className="text-2xl font-semibold tracking-tight">
           {sourceFormat ? `${sourceFormat.toUpperCase()} transformations` : "File transformations"}
         </h1>
-        <p className="mt-1 break-all text-sm text-slate-600">File: {fileAssetId}</p>
+        <p className="mt-1 break-all text-sm text-muted-foreground">File: {fileAssetId}</p>
       </div>
       {access.isLoading && <LoadingState label="Checking project access…" />}
       {access.hasError && (
-        <p className="text-sm text-red-800" role="alert">
-          Project access could not be loaded. Refresh the page and try again.
-        </p>
+        <div className="space-y-2">
+          <p className="text-sm text-destructive" role="alert">
+            Project access could not be loaded. Transformations are unavailable until access is verified.
+          </p>
+          <ErrorState error={access.error} onRetry={access.retry} />
+        </div>
       )}
       {access.project && !sourceFormat && (
         <EmptyState>This file format has no transformations available.</EmptyState>
@@ -70,7 +73,7 @@ export function FileTransformationDiscoveryPage({
       {access.project && sourceFormat === "xlsx" && workbook.isError && (
         <div className="space-y-2">
           <ErrorState error={workbook.error} onRetry={workbook.refetch} />
-          <p className="text-sm text-slate-600">
+          <p className="text-sm text-muted-foreground">
             Extract this workbook from the project files page before starting XLSX transformations.
           </p>
         </div>
@@ -85,7 +88,7 @@ export function FileTransformationDiscoveryPage({
                 Worksheet for XLSX to CSV
               </label>
               <select
-                className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                 id="transformation-worksheet-select"
                 onChange={(event) => setSelectedWorksheetId(event.target.value)}
                 value={selectedWorksheetId}

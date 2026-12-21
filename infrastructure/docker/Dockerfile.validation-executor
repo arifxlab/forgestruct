@@ -1,0 +1,22 @@
+FROM node:22-bookworm-slim@sha256:bb1bfa8eeb0ecbb463fc52f1b689d147b73f53cc57ab6cf0d22eb27504e27070
+
+ENV NODE_PATH=/opt/validator/node_modules \
+    NODE_OPTIONS=--disable-proto=throw \
+    npm_config_update_notifier=false
+
+RUN groupadd --system --gid 10001 validator \
+    && useradd --system --uid 10001 --gid validator --home-dir /nonexistent \
+        --shell /usr/sbin/nologin validator \
+    && mkdir -p /opt/validator
+
+RUN npm install --prefix /opt/validator --ignore-scripts --no-audit --no-fund \
+        --save-exact typescript@5.8.3 vite@6.0.1 react@18.3.1 react-dom@18.3.1 \
+        @types/react@18.3.12 @types/react-dom@18.3.1 \
+    && npm cache clean --force
+
+COPY backend/app/validation/runner.js /opt/validator/runner.js
+RUN test -x /usr/bin/timeout && chmod -R a-w /opt/validator
+
+USER 10001:10001
+WORKDIR /workspace
+ENTRYPOINT ["/usr/bin/timeout", "--signal=TERM"]

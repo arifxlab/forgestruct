@@ -58,11 +58,11 @@ export function ProjectSearchPanel({
   return (
     <section
       aria-labelledby="project-search-heading"
-      className="space-y-4 rounded-lg border border-slate-200 bg-white p-5"
+      className="space-y-4 rounded-lg border border-border bg-card p-5"
     >
       <div>
         <h2 className="font-semibold" id="project-search-heading">Search extracted content</h2>
-        <p className="mt-1 text-sm text-slate-600">
+        <p className="mt-1 text-sm text-muted-foreground">
           Search keywords, phrases, and filenames across this project’s extracted documents.
         </p>
       </div>
@@ -76,7 +76,7 @@ export function ProjectSearchPanel({
           </label>
           <input
             autoComplete="off"
-            className="min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            className="min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             id="project-search-query"
             maxLength={256}
             onChange={(event) => {
@@ -93,7 +93,7 @@ export function ProjectSearchPanel({
             File format
           </label>
           <select
-            className="min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm"
+            className="min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
             id="project-search-format"
             onChange={(event) => {
               setFormat(event.target.value as ProjectSearchFormat | "");
@@ -120,7 +120,7 @@ export function ProjectSearchPanel({
         <section aria-labelledby="project-search-results-heading" className="space-y-3">
           <div>
             <h3 className="font-semibold" id="project-search-results-heading">Search results</h3>
-            <p className="mt-1 text-sm text-slate-600">
+            <p className="mt-1 text-sm text-muted-foreground">
               {items.length} results loaded for “{submittedQuery}”
             </p>
           </div>
@@ -130,28 +130,28 @@ export function ProjectSearchPanel({
             <ol aria-label="Project search results" className="space-y-3">
               {items.map((item) => (
                 <li key={`${item.format}-${item.file_id}-${item.location}`}>
-                  <article className="space-y-3 rounded-lg border border-slate-200 p-4">
+                  <article className="space-y-3 rounded-lg border border-border p-4">
                     <div className="flex flex-wrap items-start justify-between gap-3">
                       <div>
-                        <h4 className="font-medium text-slate-900">{item.file_name}</h4>
-                        <p className="mt-1 text-sm text-slate-600">
+                        <h4 className="font-medium text-foreground">{item.file_name}</h4>
+                        <p className="mt-1 text-sm text-muted-foreground">
                           {item.format.toUpperCase()} · {item.location} · Relevance {item.score.toFixed(3)}
                         </p>
                         {item.extractor_version && (
-                          <p className="mt-1 text-xs text-slate-500">
+                          <p className="mt-1 text-xs text-muted-foreground">
                             Extractor {item.extractor_version}
                             {item.extracted_at && ` · ${new Date(item.extracted_at).toLocaleDateString()}`}
                           </p>
                         )}
                       </div>
                       <Link
-                        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+                        className="text-sm font-medium text-primary underline-offset-4 hover:underline"
                         to={`/workspaces/${workspaceId}/projects/${projectId}/files/${item.file_id}/extractions/${item.format}`}
                       >
                         Open extraction results for {item.file_name}
                       </Link>
                     </div>
-                    <p className="break-words text-sm leading-6 text-slate-700">
+                    <p className="break-words text-sm leading-6 text-muted-foreground">
                       {renderExcerpt(item.excerpt)}
                     </p>
                   </article>
@@ -185,6 +185,6 @@ function renderExcerpt(excerpt: string) {
       highlighted = false;
       return null;
     }
-    return highlighted ? <mark key={index}>{part}</mark> : part;
+    return highlighted ? <mark className="bg-primary/15 text-foreground" key={index}>{part}</mark> : part;
   });
 }

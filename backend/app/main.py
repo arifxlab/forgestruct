@@ -2,6 +2,7 @@ from fastapi import FastAPI
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 import backend.app.models.processing_operation  # noqa: F401
+import backend.app.models.reconstruction  # noqa: F401
 import backend.app.models.user  # noqa: F401
 import backend.app.models.workspace  # noqa: F401
 import backend.app.models.workspace_membership  # noqa: F401
@@ -14,11 +15,14 @@ from backend.app.api.file_activity import router as file_activity_router
 from backend.app.api.file_content import router as file_content_router
 from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
+from backend.app.api.modernization import router as modernization_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.api.processing_operations import router as processing_operations_router
+from backend.app.api.project_deletion import router as project_deletion_router
 from backend.app.api.project_files import router as project_files_router
 from backend.app.api.project_inventory import router as project_inventory_router
 from backend.app.api.project_search import router as project_search_router
+from backend.app.api.reconstruction import router as reconstruction_router
 from backend.app.api.transformation_capabilities import router as transformation_capabilities_router
 from backend.app.api.transformations import router as transformations_router
 from backend.app.api.txt_extraction import router as txt_extraction_router
@@ -66,11 +70,14 @@ app.include_router(workspace_catalog_router, prefix="/workspaces")
 app.include_router(workspace_memberships_router, prefix="/workspaces")
 
 app.include_router(file_registration_router)
+app.include_router(project_deletion_router)
 app.include_router(ai_analyses_router, prefix="/ai")
 app.include_router(project_files_router)
 app.include_router(project_search_router)
 app.include_router(transformation_capabilities_router)
 app.include_router(project_inventory_router)
+app.include_router(reconstruction_router)
+app.include_router(modernization_router)
 app.include_router(file_activity_router, prefix="/files")
 app.include_router(file_content_router, prefix="/files")
 

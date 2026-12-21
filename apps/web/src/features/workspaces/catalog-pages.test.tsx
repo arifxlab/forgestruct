@@ -56,7 +56,7 @@ describe("catalog navigation screens", () => {
     vi.stubGlobal("fetch", vi.fn().mockReturnValue(delayedResponse));
     renderCatalog();
 
-    expect(await screen.findByRole("status")).toHaveTextContent("Loading workspaces");
+    expect(await screen.findByText("Loading workspaces…")).toBeVisible();
     resolveResponse(jsonResponse({ items: [] }));
     expect(await screen.findByText("You do not belong to any workspaces yet.")).toBeVisible();
   });
@@ -458,7 +458,7 @@ describe("catalog navigation screens", () => {
     )).toBe(true);
   });
 
-  it("lets workspace owners create projects and retry a failed request", async () => {
+  it("lets workspace owners resubmit project creation after a failed request", async () => {
     let created = false;
     let createAttempts = 0;
     const project = {
@@ -509,7 +509,8 @@ describe("catalog navigation screens", () => {
 
     expect(await screen.findByText("Project could not be created.")).toBeVisible();
     expect(screen.getByText(/req-project-create/)).toBeVisible();
-    fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+    expect(screen.queryByRole("button", { name: "Retry" })).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Create project" }));
     expect(await screen.findByRole("link", { name: "Local demo" })).toBeVisible();
     expect(screen.getByText("Project created.")).toBeVisible();
     const createRequest = fetchMock.mock.calls.find(([, init]) => init?.method === "POST");

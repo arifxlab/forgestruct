@@ -6,6 +6,8 @@ from sqlalchemy import Enum as SQLAlchemyEnum
 class ProjectStatus(StrEnum):
     ACTIVE = "active"
     ARCHIVED = "archived"
+    DELETING = "deleting"
+    DELETED = "deleted"
 
 
 class WorkspaceRole(StrEnum):
@@ -54,6 +56,12 @@ class ProcessingOperationType(StrEnum):
     PROJECT_INVENTORY = "project_inventory"
     AI_ANALYSIS = "ai_analysis"
     FILE_PURGE = "file_purge"
+    PROJECT_PURGE = "project_purge"
+    RECONSTRUCTION_ANALYSIS = "reconstruction_analysis"
+    RECONSTRUCTION_GENERATION = "reconstruction_generation"
+    RECONSTRUCTION_VALIDATION = "reconstruction_validation"
+    RECONSTRUCTION_PACKAGING = "reconstruction_packaging"
+    MODERNIZATION_ANALYSIS = "modernization_analysis"
 
 
 class ProcessingOperationStatus(StrEnum):
@@ -76,6 +84,72 @@ class WorkerState(StrEnum):
 class WorkerType(StrEnum):
     REGISTRATION = "registration"
     PROCESSING = "processing"
+
+
+class ReconstructionStrategy(StrEnum):
+    FAITHFUL = "faithful"
+    MODERNIZATION = "modernization"
+
+
+class ReconstructionMode(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
+    RECONSTRUCTION = "reconstruction"
+
+
+class ReconstructionJobStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class ReconstructionOutcome(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
+    SUCCESS = "success"
+    PARTIAL = "partial"
+    FAILURE = "failure"
+    CANCELED = "canceled"
+
+
+class ModernizationRunStatus(StrEnum):
+    QUEUED = "queued"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    CANCELED = "canceled"
+
+
+class ModernizationOutcome(StrEnum):
+    ANALYSIS_ONLY = "analysis_only"
+    FAILURE = "failure"
+    CANCELED = "canceled"
+
+
+class ReconstructionRepairStatus(StrEnum):
+    APPLIED = "applied"
+    SKIPPED = "skipped"
+    FAILED = "failed"
+
+
+class ReconstructionStage(StrEnum):
+    INTAKE = "intake"
+    CLASSIFICATION = "classification"
+    ASSET_DEPENDENCY_ANALYSIS = "asset_dependency_analysis"
+    BEHAVIOR_UI_ANALYSIS = "behavior_ui_analysis"
+    PLANNING = "planning"
+    GENERATION = "generation"
+    VALIDATION = "validation"
+    REPAIR = "repair"
+    PACKAGING = "packaging"
+
+
+class ReconstructionCheckpointStatus(StrEnum):
+    PENDING = "pending"
+    RUNNING = "running"
+    SUCCEEDED = "succeeded"
+    FAILED = "failed"
+    SKIPPED = "skipped"
 
 
 class StorageWriteIntentObjectKind(StrEnum):

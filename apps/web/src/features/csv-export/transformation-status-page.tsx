@@ -76,35 +76,35 @@ export function TransformationStatusPage() {
         <h1 className="text-2xl font-semibold tracking-tight">
           {targetFormat ?? "File"} transformation
         </h1>
-        <p className="mt-1 break-all text-sm text-slate-600">Transformation: {transformationId}</p>
+        <p className="mt-1 break-all text-sm text-muted-foreground">Transformation: {transformationId}</p>
       </div>
       {transformation.isPending && <LoadingState label="Checking transformation status…" />}
       {transformation.isError && <ErrorState error={transformation.error} onRetry={transformation.refetch} />}
       {data && (
         <div className={isFailure
-          ? "space-y-3 rounded-lg border border-red-200 bg-red-50 p-5"
-          : "space-y-3 rounded-lg border border-slate-200 bg-white p-5"}
+          ? "space-y-3 rounded-lg border border-destructive/40 bg-destructive/5 p-5"
+          : "space-y-3 rounded-lg border border-border bg-card p-5"}
         >
           {data.worksheet_name && (
-            <p className="font-medium text-slate-900">Worksheet: {data.worksheet_name}</p>
+            <p className="font-medium text-foreground">Worksheet: {data.worksheet_name}</p>
           )}
-          <p className="text-sm capitalize text-slate-700">Status: {status?.replaceAll("_", " ")}</p>
-          <p className="text-sm text-slate-600">Attempt {data.processing_operation_attempt_count}</p>
+          <p className="text-sm capitalize text-muted-foreground">Status: {status?.replaceAll("_", " ")}</p>
+          <p className="text-sm text-muted-foreground">Attempt {data.processing_operation_attempt_count}</p>
           {isFailure && data.processing_operation_last_error_code && (
-            <p className="text-sm text-red-900">
+            <p className="text-sm text-destructive">
               Failure code: {data.processing_operation_last_error_code}
             </p>
           )}
           {data.output_file_asset && (
-            <p className="break-all text-sm text-slate-600">
+            <p className="break-all text-sm text-muted-foreground">
               Output: {data.output_file_asset.original_filename} · {data.output_file_asset.size_bytes.toLocaleString()} bytes
             </p>
           )}
           {status && getOperationPollInterval(status) !== false && (
-            <p className="text-xs text-slate-600" role="status">Status refreshes automatically while active.</p>
+            <p className="text-xs text-muted-foreground" role="status">Status refreshes automatically while active.</p>
           )}
           {status === "completed" && !canDownload && (
-            <p className="text-sm text-amber-900" role="status">
+            <p className="text-sm text-muted-foreground" role="status">
               The transformed output is not available for download yet.
             </p>
           )}
@@ -139,7 +139,7 @@ export function TransformationStatusPage() {
         </div>
       )}
       <Link
-        className="inline-flex text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         Back to project files

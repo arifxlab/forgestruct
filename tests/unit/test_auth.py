@@ -29,6 +29,7 @@ def make_settings(**overrides: object) -> Settings:
         "redis_url": "redis://localhost:6379/0",
         "celery_broker_url": "redis://localhost:6379/1",
         "celery_result_backend": "redis://localhost:6379/2",
+        "jwt_signing_key": None,
         "secret_key": SecretStr("test-secret-key-for-jwt-signing-with-32-bytes"),
     }
     values.update(overrides)

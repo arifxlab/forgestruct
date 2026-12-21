@@ -8,7 +8,7 @@ from backend.app.core.authorization import (
     require_file_asset_reader,
     require_file_asset_writer,
 )
-from backend.app.models.enums import FileAssetStatus, WorkspaceRole
+from backend.app.models.enums import FileAssetStatus, ProjectStatus, WorkspaceRole
 from backend.app.models.user import User
 from backend.app.services.catalog import list_project_files
 from backend.app.services.project_search import search_project_content
@@ -127,6 +127,7 @@ async def test_viewer_cannot_delete_a_project_file() -> None:
         uuid4(),
         WorkspaceRole.VIEWER,
         FileAssetStatus.AVAILABLE,
+        ProjectStatus.ACTIVE,
     )
     session.execute.return_value = result
 
@@ -146,6 +147,7 @@ async def test_tombstoned_file_content_reader_is_non_disclosing() -> None:
         uuid4(),
         WorkspaceRole.ADMIN,
         FileAssetStatus.DELETED,
+        ProjectStatus.ACTIVE,
     )
     session.execute.return_value = result
 
@@ -165,6 +167,7 @@ async def test_tombstoned_file_activity_remains_available_to_project_readers() -
         uuid4(),
         WorkspaceRole.ADMIN,
         FileAssetStatus.DELETED,
+        ProjectStatus.ACTIVE,
     )
     session.execute.return_value = result
 

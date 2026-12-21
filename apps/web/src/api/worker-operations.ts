@@ -1,43 +1,9 @@
+import type { components } from "@/api/generated/schema";
 import { apiGet, apiPost } from "@/api/client";
 
-export type WorkerOperationStatus =
-  | "pending"
-  | "processing"
-  | "retry_wait"
-  | "completed"
-  | "failed"
-  | "needs_attention"
-  | "cancelled";
-
-export type WorkerOperationType =
-  | "pdf_extraction"
-  | "docx_extraction"
-  | "xlsx_extraction"
-  | "xlsx_csv_transformation"
-  | "csv_extraction"
-  | "txt_extraction"
-  | "file_purge";
-
-export interface WorkerOperation {
-  id: string;
-  file_asset_id: string;
-  project_id: string;
-  workspace_id: string;
-  operation_type: WorkerOperationType;
-  status: WorkerOperationStatus;
-  attempt_count: number;
-  lease_generation: number;
-  lease_expires_at: string | null;
-  next_attempt_at: string | null;
-  last_attempt_started_at: string | null;
-  last_attempt_finished_at: string | null;
-  last_error_code: string | null;
-  last_error: string | null;
-  recovery_count: number;
-  last_recovered_at: string | null;
-  created_at: string;
-  updated_at: string;
-}
+export type WorkerOperationStatus = components["schemas"]["ProcessingOperationStatus"];
+export type WorkerOperationType = components["schemas"]["ProcessingOperationType"] | (string & {});
+export type WorkerOperation = components["schemas"]["OperationItem"];
 
 export interface WorkerDashboard {
   counts: Record<WorkerOperationStatus, number>;
@@ -50,7 +16,8 @@ export interface WorkerDashboard {
   workers: ProcessingWorkerHealth;
   recent_failures: Array<{
     id: string;
-    file_asset_id: string;
+    file_asset_id: string | null;
+    project_id: string | null;
     operation_type: WorkerOperationType;
     status: "failed" | "needs_attention";
     attempt_count: number;
@@ -82,20 +49,8 @@ export interface ProcessingWorkerHealth {
   }>;
 }
 
-export interface WorkerOperationPage {
-  items: WorkerOperation[];
-  total: number;
-  limit: number;
-  offset: number;
-}
-
-export interface WorkerOperationAction {
-  operation_id: string;
-  outcome: string;
-  status: WorkerOperationStatus;
-  next_attempt_at: string | null;
-  lease_generation: number | null;
-}
+export type WorkerOperationPage = components["schemas"]["OperationPage"];
+export type WorkerOperationAction = components["schemas"]["OperationActionResponse"];
 
 export interface WorkerOperationFilters {
   status?: WorkerOperationStatus;

@@ -7,13 +7,14 @@ from zipfile import ZipFile
 
 import pytest
 import pytest_asyncio
+from alembic import command
+from alembic.config import Config as AlembicConfig
 from backend.app.core.auth import (
     create_access_token,
     get_auth_db_session,
     hash_password,
 )
 from backend.app.core.config import Settings, get_settings
-from backend.app.db.base import Base
 from backend.app.db.session import get_db_session
 from backend.app.main import app
 from backend.app.models.enums import (
@@ -52,26 +53,13 @@ async def isolated_inventory_session() -> AsyncGenerator[AsyncSession, None]:
             outer_transaction = await connection.begin()
             await connection.execute(text(f'CREATE SCHEMA "{schema_name}"'))
             await connection.execute(text(f'SET LOCAL search_path TO "{schema_name}"'))
-            tables = [
-                Base.metadata.tables[table_name]
-                for table_name in (
-                    "workspaces",
-                    "projects",
-                    "users",
-                    "workspace_memberships",
-                    "ingestion_batches",
-                    "file_registration_operations",
-                    "processing_operations",
-                    "file_assets",
-                    "project_inventories",
-                )
-            ]
-            await connection.run_sync(
-                lambda sync_connection: Base.metadata.create_all(
-                    sync_connection,
-                    tables=tables,
-                )
-            )
+
+            def migrate_schema(sync_connection) -> None:
+                config = AlembicConfig(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
+                config.attributes["connection"] = sync_connection
+                command.upgrade(config, "head")
+
+            await connection.run_sync(migrate_schema)
             session = AsyncSession(
                 bind=connection,
                 expire_on_commit=False,

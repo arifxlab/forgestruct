@@ -59,12 +59,18 @@ const FILE_UPLOAD_ACCEPT = [
   ...PROJECT_INVENTORY_EXTENSIONS,
   ...Array.from(PROJECT_INVENTORY_FILENAMES).filter((filename) => filename.startsWith(".")),
 ].join(",");
+const DEFAULT_MAX_UPLOAD_SIZE_BYTES = 100 * 1024 * 1024;
+
+function supportsProjectInventoryFilename(filename: string): boolean {
+  const normalizedFilename = filename.toLowerCase();
+  const extension = normalizedFilename.slice(normalizedFilename.lastIndexOf("."));
+  return normalizedFilename.endsWith(".zip")
+    || PROJECT_INVENTORY_FILENAMES.has(normalizedFilename)
+    || PROJECT_INVENTORY_EXTENSIONS.has(extension);
+}
 
 function supportsProjectInventory(file: FileAsset): boolean {
-  const filename = file.original_filename.toLowerCase();
-  return filename.endsWith(".zip")
-    || PROJECT_INVENTORY_FILENAMES.has(filename)
-    || PROJECT_INVENTORY_EXTENSIONS.has(file.original_extension?.toLowerCase() ?? "");
+  return supportsProjectInventoryFilename(file.original_filename);
 }
 
 function getTransformationSourceFormat(
@@ -89,7 +95,15 @@ export function ProjectFilesPage() {
   const [idempotencyKey, setIdempotencyKey] = useState<string | null>(null);
   const [uploadProgress, setUploadProgress] = useState<{ loaded: number; total: number | null } | null>(null);
   const cursor = cursorStack[cursorStack.length - 1] ?? null;
-  const { project, canWrite, isViewer, isArchived, hasError: accessError } =
+  const {
+    project,
+    canWrite,
+    isViewer,
+    isArchived,
+    hasError: accessError,
+    error: accessErrorDetails,
+    retry: retryAccess,
+  } =
     useProjectAccess(workspaceId, projectId);
   useEffect(() => {
     setRecentPurgeOperations(getStoredFilePurgeOperations(projectId));
@@ -230,29 +244,32 @@ export function ProjectFilesPage() {
   return (
     <section className="space-y-5">
       <Link
-        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="text-sm font-medium text-muted-foreground underline-offset-4 hover:text-foreground hover:underline"
         to={`/workspaces/${workspaceId}/projects`}
       >
         ← All projects
       </Link>
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{project?.name ?? "Project files"}</h1>
-        <p className="mt-1 text-sm text-slate-600">Registered files in this project.</p>
+        <p className="mt-1 text-sm text-muted-foreground">Registered files in this project.</p>
       </div>
       {isViewer && (
-        <p className="rounded-md bg-slate-100 p-3 text-sm text-slate-700" role="status">
+        <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground" role="status">
           This workspace is read only for your account.
         </p>
       )}
       {isArchived && (
-        <p className="rounded-md bg-slate-100 p-3 text-sm text-slate-700" role="status">
+        <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground" role="status">
           This project is archived and read only.
         </p>
       )}
       {accessError && (
-        <p className="rounded-md bg-amber-50 p-3 text-sm text-amber-900" role="alert">
-          Workspace permissions could not be verified; write actions are unavailable.
-        </p>
+        <div className="space-y-2">
+          <p className="text-sm text-destructive" role="alert">
+            Workspace permissions could not be verified; write actions are unavailable.
+          </p>
+          <ErrorState error={accessErrorDetails} onRetry={retryAccess} />
+        </div>
       )}
       <ProjectSearchPanel
         key={`${projectId}:${searchPanelVersion}`}
@@ -268,17 +285,17 @@ export function ProjectFilesPage() {
       {recentPurgeOperations.length > 0 && (
         <section
           aria-labelledby="recent-file-deletions-heading"
-          className="space-y-3 rounded-lg border border-slate-200 bg-white p-5"
+          className="space-y-3 rounded-lg border border-border bg-card p-5"
         >
           <h2 className="font-semibold" id="recent-file-deletions-heading">Recent file deletions</h2>
           <ul className="space-y-2">
             {recentPurgeOperations.map((operation) => (
               <li className="flex flex-wrap items-center justify-between gap-2 text-sm" key={operation.operationId}>
-                <span className="text-slate-600">
+                <span className="text-muted-foreground">
                   Requested {new Date(operation.requestedAt).toLocaleString()}
                 </span>
                 <Link
-                  className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                  className="font-medium text-primary underline-offset-4 hover:underline"
                   to={`/workspaces/${workspaceId}/projects/${projectId}/file-purges/${operation.operationId}`}
                 >
                   View purge status {operation.operationId.slice(0, 8)}
@@ -289,11 +306,14 @@ export function ProjectFilesPage() {
         </section>
       )}
       {canWrite && (
-        <section className="space-y-3 rounded-lg border border-slate-200 bg-white p-5" aria-labelledby="upload-heading">
+        <section className="space-y-3 rounded-lg border border-border bg-card p-5" aria-labelledby="upload-heading">
           <div>
             <h2 className="font-semibold" id="upload-heading">Upload a file</h2>
-            <p className="mt-1 text-sm text-slate-600">
-              Documents, ZIP archives, and recognized software project files are supported.
+            <p className="mt-1 text-sm text-muted-foreground">
+              The file picker highlights documents, ZIP archives, and recognized software project files. Other formats may also be registered, but extraction and inventory actions depend on the file type.
+            </p>
+            <p className="mt-2 text-xs text-muted-foreground">
+              The backend default maximum upload size is {(DEFAULT_MAX_UPLOAD_SIZE_BYTES / (1024 * 1024)).toFixed(0)} MiB. Deployments can configure a different limit; the server response is authoritative.
             </p>
           </div>
           <form
@@ -310,7 +330,7 @@ export function ProjectFilesPage() {
               <label className="text-sm font-medium" htmlFor="project-file-upload">Choose file</label>
               <input
                 accept={FILE_UPLOAD_ACCEPT}
-                className="block min-h-10 w-full rounded-md border border-slate-300 bg-white px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-slate-100 file:px-3 file:py-1"
+                className="block min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 text-sm file:mr-3 file:rounded file:border-0 file:bg-muted file:px-3 file:py-1"
                 id="project-file-upload"
                 onChange={(event) => {
                   const file = event.target.files?.[0] ?? null;
@@ -323,14 +343,24 @@ export function ProjectFilesPage() {
                 type="file"
               />
             </div>
+            {selectedFile && !getExtractionKind(`.${selectedFile.name.split(".").pop()?.toLowerCase() ?? ""}`) && !supportsProjectInventoryFilename(selectedFile.name) && (
+              <p className="w-full rounded-md bg-muted p-3 text-sm text-muted-foreground" role="status">
+                This format has no built-in extraction or project-inventory action. The backend may still register it as an original file if it meets the configured upload limit.
+              </p>
+            )}
             <Button disabled={!selectedFile || !idempotencyKey || upload.isPending} type="submit">
               {upload.isPending ? "Uploading…" : "Upload"}
             </Button>
           </form>
+          {upload.isError && upload.error instanceof ApiError && upload.error.status === 413 && (
+            <p className="text-sm text-destructive" role="alert">
+              The server rejected this file because it exceeds the configured maximum. The default is 100 MiB, but this deployment may use a different limit.
+            </p>
+          )}
           {upload.isPending && (
             <div className="space-y-1" role="status">
-              <progress aria-label="Upload progress" className="w-full accent-slate-900" max={100} value={uploadPercentage} />
-              <p className="text-sm text-slate-600">
+              <progress aria-label="Upload progress" className="w-full accent-primary" max={100} value={uploadPercentage} />
+              <p className="text-sm text-muted-foreground">
                 Uploading {selectedFile?.name ?? "file"}{uploadPercentage === undefined ? "…" : ` · ${uploadPercentage}%`}
               </p>
             </div>
@@ -354,10 +384,10 @@ export function ProjectFilesPage() {
       {files.data?.items.length === 0 && <EmptyState>No files have been registered in this project.</EmptyState>}
       {files.data && files.data.items.length > 0 && (
         <>
-          <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+          <div className="overflow-x-auto rounded-lg border border-border bg-card">
             <table className="w-full min-w-[36rem] text-left text-sm">
               <caption className="sr-only">Files registered in this project</caption>
-              <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
+              <thead className="border-b border-border bg-muted text-xs uppercase tracking-wide text-muted-foreground">
                 <tr>
                   <th className="px-4 py-3" scope="col">Filename</th>
                   <th className="px-4 py-3" scope="col">Type</th>
@@ -367,18 +397,29 @@ export function ProjectFilesPage() {
                   <th className="px-4 py-3" scope="col">Actions</th>
                 </tr>
               </thead>
-              <tbody className="divide-y divide-slate-100">
+              <tbody className="divide-y divide-border">
                 {files.data.items.map((file) => (
                   <tr key={file.id}>
-                    <th className="px-4 py-3 font-medium text-slate-900" scope="row">{file.original_filename}</th>
-                    <td className="px-4 py-3 text-slate-600">{file.original_extension ?? "—"}</td>
-                    <td className="px-4 py-3 text-slate-600">{file.size_bytes.toLocaleString()} bytes</td>
-                    <td className="px-4 py-3 capitalize text-slate-600">{file.status.replaceAll("_", " ")}</td>
-                    <td className="px-4 py-3 text-slate-600">{new Date(file.created_at).toLocaleDateString()}</td>
+                    <th className="max-w-xs break-words px-4 py-3 font-medium text-foreground" scope="row">
+                      {file.original_filename}
+                      <details className="mt-1 text-xs">
+                        <summary className="cursor-pointer font-normal text-primary underline-offset-4 hover:underline">File details</summary>
+                        <dl className="mt-2 space-y-1 rounded-md border border-border bg-background p-2 font-normal">
+                          <div><dt className="text-muted-foreground">File ID</dt><dd className="break-all font-mono">{file.id}</dd></div>
+                          <div><dt className="text-muted-foreground">SHA-256</dt><dd className="break-all font-mono">{file.sha256}</dd></div>
+                          <div><dt className="text-muted-foreground">Declared media type</dt><dd className="break-all">{file.declared_media_type ?? "Not provided"}</dd></div>
+                          <div><dt className="text-muted-foreground">Project ID</dt><dd className="break-all font-mono">{projectId}</dd></div>
+                        </dl>
+                      </details>
+                    </th>
+                    <td className="px-4 py-3 text-muted-foreground">{file.original_extension ?? "—"}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{file.size_bytes.toLocaleString()} bytes</td>
+                    <td className="px-4 py-3 capitalize text-muted-foreground">{file.status.replaceAll("_", " ")}</td>
+                    <td className="px-4 py-3 text-muted-foreground">{new Date(file.created_at).toLocaleDateString()}</td>
                     <td className="px-4 py-3">
                       <div className="flex flex-wrap items-center gap-3">
                         <Link
-                          className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                          className="font-medium text-primary underline-offset-4 hover:underline"
                           to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/activity`}
                         >
                           Activity
@@ -398,9 +439,9 @@ export function ProjectFilesPage() {
                             Extract {getExtractionKind(file.original_extension)?.toUpperCase()}
                           </Button>
                         ) : canWrite ? (
-                          <span className="text-slate-500">Not available</span>
+                          <span className="text-muted-foreground">Not available</span>
                         ) : (
-                          <span className="text-slate-500">Read only</span>
+                          <span className="text-muted-foreground">Read only</span>
                         )}
                         {canWrite && file.status === "available" && supportsProjectInventory(file) && (
                           <Button
@@ -417,7 +458,7 @@ export function ProjectFilesPage() {
                         {getTransformationSourceFormat(file.original_extension) && file.status === "available" && (
                           <Link
                             aria-label={`Transform ${file.original_filename}`}
-                            className="font-medium text-slate-700 underline-offset-4 hover:underline"
+                            className="font-medium text-primary underline-offset-4 hover:underline"
                             to={`/workspaces/${workspaceId}/projects/${projectId}/files/${file.id}/transformation-capabilities?source_format=${getTransformationSourceFormat(file.original_extension)}`}
                           >
                             Transform
@@ -447,7 +488,7 @@ export function ProjectFilesPage() {
             <Button disabled={cursorStack.length === 1 || files.isFetching} onClick={showPreviousPage} type="button" variant="outline">
               Previous
             </Button>
-            <p className="text-sm text-slate-600" aria-live="polite">Page {cursorStack.length}</p>
+            <p className="text-sm text-muted-foreground" aria-live="polite">Page {cursorStack.length}</p>
             <Button
               disabled={!files.data.next_after_id || files.isFetching}
               onClick={showNextPage}
@@ -460,24 +501,24 @@ export function ProjectFilesPage() {
         </>
       )}
       {filePendingDeletion && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-foreground/40 p-4">
           <section
             aria-describedby="delete-file-description"
             aria-labelledby="delete-file-heading"
             aria-modal="true"
-            className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-6 shadow-xl"
+            className="w-full max-w-lg space-y-4 rounded-lg border border-border bg-card p-6 shadow-xl"
             role="alertdialog"
           >
             <div>
               <h2 className="text-lg font-semibold" id="delete-file-heading">
                 Delete {filePendingDeletion.original_filename}?
               </h2>
-              <p className="mt-2 text-sm text-slate-600" id="delete-file-description">
+              <p className="mt-2 text-sm text-muted-foreground" id="delete-file-description">
                 This immediately removes access to the file and starts permanent cleanup of its stored content and derived data.
               </p>
             </div>
             {deletion.isError && (
-              <p className="rounded-md bg-red-50 p-3 text-sm text-red-900" role="alert">
+              <p className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
                 {getDeletionErrorMessage(deletion.error)}
               </p>
             )}
@@ -494,10 +535,10 @@ export function ProjectFilesPage() {
                 Cancel
               </Button>
               <Button
-                className="bg-red-700 hover:bg-red-800"
                 disabled={deletion.isPending}
                 onClick={() => deletion.mutate(filePendingDeletion.id)}
                 type="button"
+                variant="destructive"
               >
                 {deletion.isPending
                   ? "Submitting deletion…"

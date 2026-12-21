@@ -1,5 +1,6 @@
 import stat
 import struct
+import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -111,8 +112,12 @@ def preflight_zip_archive(
     max_entries: int,
     max_expanded_bytes: int,
     max_member_bytes: int,
+    deadline_monotonic: float | None = None,
 ) -> ZipArchivePreflight:
     """Bound ZIP metadata and declared expansion before constructing ``ZipFile``."""
+
+    if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+        raise ZipArchiveLimitExceeded("time")
 
     try:
         file_stat = path.lstat()
@@ -240,6 +245,8 @@ def preflight_zip_archive(
             largest_member_bytes = 0
             parsed_entries = 0
             while cursor < central_directory_end:
+                if deadline_monotonic is not None and time.monotonic() >= deadline_monotonic:
+                    raise ZipArchiveLimitExceeded("time")
                 if cursor + _CENTRAL_DIRECTORY_ENTRY.size > central_directory_end:
                     raise ZipArchivePreflightError("ZIP central directory is truncated")
                 fixed = _CENTRAL_DIRECTORY_ENTRY.unpack(

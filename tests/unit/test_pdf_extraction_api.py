@@ -161,6 +161,8 @@ def test_get_processing_operation_returns_public_status(
     assert response.json() == {
         "id": str(operation_id),
         "file_asset_id": str(file_asset_id),
+        "project_id": None,
+        "reconstruction_job_id": None,
         "operation_type": ProcessingOperationType.PDF_EXTRACTION.value,
         "status": ProcessingOperationStatus.PENDING.value,
         "attempt_count": 0,

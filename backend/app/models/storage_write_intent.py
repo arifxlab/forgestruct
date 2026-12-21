@@ -26,6 +26,8 @@ from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
     from backend.app.models.file_registration_operation import FileRegistrationOperation
+    from backend.app.models.project import Project
+    from backend.app.models.reconstruction import ReconstructionJob
     from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 
 
@@ -71,6 +73,17 @@ class StorageWriteIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "AND transformation_id IS NULL)",
             name="orphan_cleanup_unassociated",
         ),
+        CheckConstraint(
+            "project_id IS NULL OR (file_asset_id IS NULL AND registration_operation_id IS NULL "
+            "AND transformation_id IS NULL AND object_kind = 'persistent_storage')",
+            name="project_object_kind_consistent",
+        ),
+        CheckConstraint(
+            "reconstruction_job_id IS NULL OR (project_id IS NOT NULL AND file_asset_id IS NULL "
+            "AND registration_operation_id IS NULL AND transformation_id IS NULL "
+            "AND object_kind = 'persistent_storage' AND is_orphan_cleanup = false)",
+            name="reconstruction_job_object_kind_consistent",
+        ),
         UniqueConstraint(
             "backend",
             "object_kind",
@@ -103,6 +116,16 @@ class StorageWriteIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     transformation_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("xlsx_csv_transformations.id", ondelete="RESTRICT"),
         nullable=True,
+    )
+    project_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("projects.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
+    )
+    reconstruction_job_id: Mapped[UUID | None] = mapped_column(
+        ForeignKey("reconstruction_jobs.id", ondelete="RESTRICT"),
+        nullable=True,
+        index=True,
     )
     is_orphan_cleanup: Mapped[bool] = mapped_column(
         Boolean,
@@ -145,3 +168,5 @@ class StorageWriteIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         "XlsxCsvTransformation",
         back_populates="storage_write_intents",
     )
+    project: Mapped[Project | None] = relationship("Project")
+    reconstruction_job: Mapped[ReconstructionJob | None] = relationship("ReconstructionJob")

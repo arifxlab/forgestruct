@@ -44,7 +44,7 @@ function ResultHeader({
   return (
     <div className="space-y-3">
       <Link
-        className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+        className="text-sm font-medium text-primary underline-offset-4 hover:underline"
         to={`/workspaces/${workspaceId}/projects/${projectId}/files`}
       >
         ← Back to project files
@@ -65,7 +65,7 @@ function FileActivityErrorLink({
 }) {
   return (
     <Link
-      className="text-sm font-medium text-slate-700 underline-offset-4 hover:underline"
+      className="text-sm font-medium text-primary underline-offset-4 hover:underline"
       to={`/workspaces/${workspaceId}/projects/${projectId}/files/${fileAssetId}/activity`}
     >
       Check file activity for processing status and safe failure details
@@ -110,19 +110,19 @@ function PdfExtractionResult({
             projectId={projectId}
             workspaceId={workspaceId}
           />
-          <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
-            <div><dt className="text-slate-500">Pages</dt><dd className="font-medium">{extraction.data.page_count}</dd></div>
-            {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
-            {extraction.data.author && <div><dt className="text-slate-500">Author</dt><dd className="font-medium">{extraction.data.author}</dd></div>}
+          <dl className="grid gap-3 rounded-lg border border-border bg-card p-5 text-sm sm:grid-cols-2">
+            <div><dt className="text-muted-foreground">Pages</dt><dd className="font-medium">{extraction.data.page_count}</dd></div>
+            {extraction.data.title && <div><dt className="text-muted-foreground">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
+            {extraction.data.author && <div><dt className="text-muted-foreground">Author</dt><dd className="font-medium">{extraction.data.author}</dd></div>}
           </dl>
           {extraction.data.pages.length === 0 ? (
             <EmptyState>No text pages were returned for this PDF.</EmptyState>
           ) : (
             <ol className="space-y-4">
               {extraction.data.pages.map((page) => (
-                <li className="rounded-lg border border-slate-200 bg-white p-5" key={page.page_number}>
+                <li className="rounded-lg border border-border bg-card p-5" key={page.page_number}>
                   <h2 className="mb-3 text-sm font-semibold">Page {page.page_number}</h2>
-                  <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">
+                  <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground">
                     {page.text || "No text on this page."}
                   </p>
                 </li>
@@ -175,30 +175,30 @@ function DocxExtractionResult({
             projectId={projectId}
             workspaceId={workspaceId}
           />
-          <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
-            {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
-            {extraction.data.author && <div><dt className="text-slate-500">Author</dt><dd className="font-medium">{extraction.data.author}</dd></div>}
-            {extraction.data.language && <div><dt className="text-slate-500">Language</dt><dd className="font-medium">{extraction.data.language}</dd></div>}
-            <div><dt className="text-slate-500">Blocks</dt><dd className="font-medium">{blocks?.length ?? 0}</dd></div>
+          <dl className="grid gap-3 rounded-lg border border-border bg-card p-5 text-sm sm:grid-cols-2">
+            {extraction.data.title && <div><dt className="text-muted-foreground">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
+            {extraction.data.author && <div><dt className="text-muted-foreground">Author</dt><dd className="font-medium">{extraction.data.author}</dd></div>}
+            {extraction.data.language && <div><dt className="text-muted-foreground">Language</dt><dd className="font-medium">{extraction.data.language}</dd></div>}
+            <div><dt className="text-muted-foreground">Blocks</dt><dd className="font-medium">{blocks?.length ?? 0}</dd></div>
           </dl>
           {!blocks?.length ? (
             <EmptyState>This document does not contain any extracted blocks.</EmptyState>
           ) : (
             <ol className="space-y-3">
               {blocks.map((block) => (
-                <li className="rounded-lg border border-slate-200 bg-white p-5" key={block.sequence_number}>
-                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-slate-500">
+                <li className="rounded-lg border border-border bg-card p-5" key={block.sequence_number}>
+                  <p className="mb-2 text-xs font-medium uppercase tracking-wide text-muted-foreground">
                     {block.block_type}{block.style ? ` · ${block.style}` : ""}
                   </p>
                   {block.table_data ? (
                     <div className="overflow-x-auto">
                       <table className="min-w-full border-collapse text-sm">
                         <caption className="sr-only">Document table block {block.sequence_number + 1}</caption>
-                        <tbody className="divide-y divide-slate-200">
+                        <tbody className="divide-y divide-border">
                           {block.table_data.map((row, rowIndex) => (
                             <tr key={rowIndex}>
                               {row.map((cell, cellIndex) => (
-                                <td className="border border-slate-200 px-3 py-2" key={cellIndex}>{cell}</td>
+                                <td className="border border-border px-3 py-2" key={cellIndex}>{cell}</td>
                               ))}
                             </tr>
                           ))}
@@ -206,7 +206,7 @@ function DocxExtractionResult({
                       </table>
                     </div>
                   ) : (
-                    <p className="whitespace-pre-wrap break-words text-sm leading-6 text-slate-700">
+                    <p className="whitespace-pre-wrap break-words text-sm leading-6 text-muted-foreground">
                       {block.text || " "}
                     </p>
                   )}
@@ -246,7 +246,7 @@ function XlsxExtractionResult({
     queryFn: () => extractionApi.xlsx(fileAssetId),
     enabled: Boolean(fileAssetId),
   });
-  const { canWrite, isViewer, isArchived } = useProjectAccess(workspaceId, projectId);
+  const access = useProjectAccess(workspaceId, projectId);
   const cursor = cursorStack[cursorStack.length - 1] ?? null;
   const cells = useQuery({
     queryKey: ["xlsx-cells", fileAssetId, selectedWorksheetId, cursor],
@@ -294,6 +294,7 @@ function XlsxExtractionResult({
           />
         </>
       )}
+      {access.hasError && <ErrorState error={access.error} onRetry={access.retry} />}
       {extraction.data && (
         <>
           <ExtractionProvenanceSummary
@@ -302,11 +303,11 @@ function XlsxExtractionResult({
             projectId={projectId}
             workspaceId={workspaceId}
           />
-          <dl className="grid gap-3 rounded-lg border border-slate-200 bg-white p-5 text-sm sm:grid-cols-2">
-            {extraction.data.title && <div><dt className="text-slate-500">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
-            {extraction.data.creator && <div><dt className="text-slate-500">Creator</dt><dd className="font-medium">{extraction.data.creator}</dd></div>}
-            <div><dt className="text-slate-500">Date system</dt><dd className="font-medium">{extraction.data.date_system}</dd></div>
-            <div><dt className="text-slate-500">Worksheets</dt><dd className="font-medium">{worksheets.length}</dd></div>
+          <dl className="grid gap-3 rounded-lg border border-border bg-card p-5 text-sm sm:grid-cols-2">
+            {extraction.data.title && <div><dt className="text-muted-foreground">Title</dt><dd className="font-medium">{extraction.data.title}</dd></div>}
+            {extraction.data.creator && <div><dt className="text-muted-foreground">Creator</dt><dd className="font-medium">{extraction.data.creator}</dd></div>}
+            <div><dt className="text-muted-foreground">Date system</dt><dd className="font-medium">{extraction.data.date_system}</dd></div>
+            <div><dt className="text-muted-foreground">Worksheets</dt><dd className="font-medium">{worksheets.length}</dd></div>
           </dl>
           {worksheets.length === 0 ? (
             <EmptyState>This workbook does not contain any extracted worksheets.</EmptyState>
@@ -315,7 +316,7 @@ function XlsxExtractionResult({
               <div className="max-w-md space-y-2">
                 <label className="text-sm font-medium" htmlFor="worksheet-select">Worksheet</label>
                 <select
-                  className="h-10 w-full rounded-md border border-slate-300 bg-white px-3 text-sm"
+                  className="min-h-10 w-full rounded-md border border-input bg-background px-3 text-sm text-foreground focus-visible:ring-2 focus-visible:ring-ring"
                   id="worksheet-select"
                   onChange={(event) => {
                     setSelectedWorksheetId(event.target.value);
@@ -330,7 +331,7 @@ function XlsxExtractionResult({
                   ))}
                 </select>
                 {selectedWorksheet && (
-                  <p className="text-xs text-slate-600">
+                  <p className="text-xs text-muted-foreground">
                     {selectedWorksheet.min_row === null || selectedWorksheet.max_row === null
                       ? "No dimension metadata"
                       : `Rows ${selectedWorksheet.min_row}–${selectedWorksheet.max_row}`}
@@ -345,10 +346,10 @@ function XlsxExtractionResult({
               {cells.data?.items.length === 0 && <EmptyState>This worksheet has no extracted cells.</EmptyState>}
               {cells.data && cells.data.items.length > 0 && (
                 <>
-                  <div className="overflow-x-auto rounded-lg border border-slate-200 bg-white">
+                  <div className="overflow-x-auto rounded-lg border border-border bg-card">
                     <table className="w-full min-w-[36rem] text-left text-sm">
                       <caption className="sr-only">Cells from worksheet {selectedWorksheet?.name}</caption>
-                      <thead className="border-b border-slate-200 bg-slate-50 text-xs uppercase tracking-wide text-slate-600">
+                      <thead className="border-b border-border bg-muted text-xs uppercase tracking-wide text-muted-foreground">
                         <tr>
                           <th className="px-4 py-3" scope="col">Cell</th>
                           <th className="px-4 py-3" scope="col">Type</th>
@@ -356,13 +357,13 @@ function XlsxExtractionResult({
                           <th className="px-4 py-3" scope="col">Formula</th>
                         </tr>
                       </thead>
-                      <tbody className="divide-y divide-slate-100">
+                      <tbody className="divide-y divide-border">
                         {cells.data.items.map((cell) => (
                           <tr key={cell.coordinate}>
                             <th className="px-4 py-3 font-medium" scope="row">{cell.coordinate}</th>
-                            <td className="px-4 py-3 text-slate-600">{cell.value_type}</td>
+                            <td className="px-4 py-3 text-muted-foreground">{cell.value_type}</td>
                             <td className="max-w-md whitespace-pre-wrap break-all px-4 py-3">{formatCellValue(cell.value)}</td>
-                            <td className="max-w-md whitespace-pre-wrap break-all px-4 py-3 text-slate-600">{cell.formula ?? "—"}</td>
+                            <td className="max-w-md whitespace-pre-wrap break-all px-4 py-3 text-muted-foreground">{cell.formula ?? "—"}</td>
                           </tr>
                         ))}
                       </tbody>
@@ -372,7 +373,7 @@ function XlsxExtractionResult({
                     <Button disabled={cursorStack.length === 1 || cells.isFetching} onClick={showPreviousCellPage} type="button" variant="outline">
                       Previous
                     </Button>
-                    <p className="text-sm text-slate-600" aria-live="polite">Page {cursorStack.length}</p>
+                    <p className="text-sm text-muted-foreground" aria-live="polite">Page {cursorStack.length}</p>
                     <Button
                       disabled={cells.data.next_after_row === null || cells.isFetching}
                       onClick={showNextCellPage}
@@ -385,10 +386,10 @@ function XlsxExtractionResult({
                 </>
               )}
               <TransformationCapabilityDiscovery
-                canWrite={canWrite}
+                canWrite={access.canWrite}
                 fileAssetId={fileAssetId}
-                isArchived={isArchived}
-                isViewer={isViewer}
+                isArchived={access.isArchived}
+                isViewer={access.isViewer}
                 projectId={projectId}
                 selectedWorksheetId={selectedWorksheetId}
                 workspaceId={workspaceId}

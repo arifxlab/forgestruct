@@ -1,6 +1,7 @@
 from typing import Any
 from typing import cast as cast_type
 
+import sqlalchemy.dialects.postgresql  # noqa: F401
 from sqlalchemy import Index, Table, Text, cast, func, literal_column
 from sqlalchemy.sql.elements import ColumnElement
 

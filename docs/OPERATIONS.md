@@ -265,6 +265,30 @@ The registry-backed endpoints are `GET /projects/{project_id}/transformation-cap
 
 CSV-to-XLSX explicitly writes all cell values as strings, and JSON-to-XLSX also retains JSON-to-CSV formula-prefix protections; neither evaluates formulas. XLSX-to-JSON returns sparse row/column coordinates and cached values only. JSON/CSV-to-HTML escapes untrusted content, emits no scripts or source-generated links, and uses a restrictive CSP. There is no HTML-to-file conversion, format chaining, PDF/DOCX conversion, or inline output preview in M6.
 
+## Isolated reconstruction validation (M12.5)
+
+M12.5 adds an unpublished internal validation broker. The broker is the only Compose service with `/var/run/docker.sock`; the processing worker calls it on `forgestruct-validation-control` with a dedicated token loaded from a protected file. The broker has no application env file, database/Redis/provider credentials, storage volume, or application data-network attachment. Do not publish a broker port or attach it to the application data/edge network. The worker must not be granted a runtime socket.
+
+Before enabling the broker:
+
+1. Generate a dedicated high-entropy URL-safe token of at least 43 characters. Store it as `validation_broker_token` in a protected directory containing no other files, and set `VALIDATION_TOKEN_SECRET_DIRECTORY` to that directory's absolute host path. Do not put the token value in `.env`, the shared application environment, or command-line arguments. Compose mounts the directory read-only only into the processing worker and broker. On POSIX, grant access only to the deployment account and container UID/GID `10001` (for example directory `root:10001` mode `0750` and file `root:10001` mode `0440`). On Windows, use a protected ACL and verify the mounted file is readable by container UID 10001.
+2. Configure `DOCKER_SOCKET_GID` for the group that can access the local Docker socket. The broker runs as UID/GID `10001:10001` with that supplementary group, no capabilities, `no-new-privileges`, read-only root, a bounded `/tmp` tmpfs, and the internal control network. If the socket group or daemon controls are unsupported, the broker remains unavailable and validation fails closed.
+3. Build the executor image using the `validation-build` Compose profile and set `VALIDATION_EXECUTOR_IMAGE` to the returned local `sha256:` image ID. The broker never pulls an executor image during a run. Rebuild and update the configured ID together when changing Node, TypeScript, or the fixed runner. An empty image ID is accepted only for image construction; broker startup rejects it.
+4. Configure limits only within the model's hard maxima. The broker accepts at most 17.5 MB per request and 30 seconds per upload by default. Executor defaults are 0.5 CPU, 256 MiB memory with no additional swap, 64 processes, 16 MiB scratch tmpfs, 16 MiB aggregate source, 4 MiB per file, 256 files, 64 KiB output/logs, two concurrent runs, and a 60-second command deadline. The broker process itself is Compose-bounded to 0.5 CPU, 512 MiB memory, 64 PIDs, and a 64 MiB `/tmp` tmpfs.
+5. Start or recreate only the intended Compose services after setting the secret path, image ID, and socket group. Verify `validation-broker` is healthy and inspect its effective mounts, networks, published ports, user, capabilities, and read-only state before enabling workflow invocation.
+
+The executor uses separate Docker-managed volumes populated through bounded archive transfer; it does not bind-mount a worker path. The validator has `network_mode=none`, non-root identity, no privileges/capabilities, read-only root and input volume, default seccomp, no-new-privileges, memory/CPU/PID limits, bounded no-exec tmpfs, and capped logs. The broker inspects actual container settings before execution. Its Docker socket is still a host-control capability; do not treat these controls as protection against a compromised broker or daemon.
+
+Operational checks and recovery:
+
+- Inspect health without exposing secrets: `docker compose ps validation-broker processing-worker`; review safe broker error classifications with `docker compose logs --tail 100 validation-broker`.
+- The broker has no host-published port. Worker/broker communication is only on the dedicated internal network; execution containers use no network. The separate token directory should contain only `validation_broker_token`; settings validation rejects directories containing other files.
+- On broker restart, a startup sweeper removes stale containers and volumes carrying `org.forgestruct.validation.managed=true`. Review only those labeled resources if cleanup fails; do not prune unrelated Docker resources or volumes.
+- Executor processes are wrapped by trusted GNU `timeout` as well as a broker-side deadline. If the broker is killed, the executor process self-terminates at its in-container deadline; the restarted broker sweeps residual containers/volumes. A daemon/host outage can delay cleanup and requires operator verification after recovery.
+- `tests/integration/test_validation_runtime_integration.py` exercises and inspects a real Docker runtime when available. `tests/integration/test_validation_compose_broker_integration.py` is an opt-in live Compose smoke test; set `FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER` to a test broker's exact name/ID only for that run. Fake-runtime tests are not isolation proof.
+
+M12.5 exposes no public validation route and does not schedule a production validation stage yet. M12.6 generation is absent. The current profiles perform only package-manifest JSON parsing and JavaScript/TypeScript syntax parsing; they do not install dependencies, execute package scripts, invoke Vite, type-check, build, preview, or launch a browser. See [`M12.5_ISOLATED_VALIDATION_EXECUTION.md`](M12.5_ISOLATED_VALIDATION_EXECUTION.md) for the threat model, fixed profile contract, and residual risks.
+
 ## Known limitations
 
 - No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.

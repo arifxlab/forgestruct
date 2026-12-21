@@ -1,5 +1,6 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { MemoryRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken } from "@/api/client";
@@ -58,6 +59,7 @@ const dashboard = {
   recent_failures: [{
     id: operation.id,
     file_asset_id: operation.file_asset_id,
+    project_id: null,
     operation_type: operation.operation_type,
     status: "failed",
     attempt_count: operation.attempt_count,
@@ -73,7 +75,9 @@ function renderDashboard() {
   });
   const view = render(
     <QueryClientProvider client={queryClient}>
-      <OperationsDashboardPage />
+      <MemoryRouter>
+        <OperationsDashboardPage />
+      </MemoryRouter>
     </QueryClientProvider>,
   );
   return { ...view, queryClient };
@@ -127,13 +131,123 @@ describe("worker operations dashboard", () => {
     expect(await screen.findByText("EXTRACTION_FAILED")).toBeVisible();
     fireEvent.change(screen.getByLabelText("Filter by status"), { target: { value: "failed" } });
     await waitFor(() => expect(requests.some((request) => request.includes("status=failed"))).toBe(true));
+    fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "project_inventory" } });
+    await waitFor(() => expect(requests.some((request) => request.includes("operation_type=project_inventory"))).toBe(true));
+    fireEvent.change(screen.getByLabelText("Filter by type"), { target: { value: "ai_analysis" } });
+    await waitFor(() => expect(requests.some((request) => request.includes("operation_type=ai_analysis"))).toBe(true));
 
     fireEvent.click(await screen.findByRole("button", { name: "View" }));
-    expect(await screen.findByText("The document could not be processed.")).toBeVisible();
+    expect(await screen.findByText("Failure code: EXTRACTION_FAILED")).toBeVisible();
+    expect(screen.queryByText("The document could not be processed.")).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("button", { name: "Retry failed operation" }));
-    expect(await screen.findByText("Retry scheduled with the configured backoff.")).toBeVisible();
+    expect(await screen.findByText("The backend accepted the retry schedule.")).toBeVisible();
     expect(vi.mocked(window.confirm)).toHaveBeenCalledOnce();
     expect(requests.some((request) => request.includes("POST /api/platform/processing-operations/operation-1/retry"))).toBe(true);
+  });
+
+  it("opens project-owned failure details through the operator endpoint and hides unsupported file actions", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const projectOperation = {
+      ...operation,
+      id: "project-operation-1",
+      file_asset_id: null,
+      operation_type: "project_purge",
+      last_error_code: "PROJECT_PURGE_FAILED",
+    };
+    const projectDashboard = {
+      ...dashboard,
+      recent_failures: [{
+        ...dashboard.recent_failures[0],
+        id: projectOperation.id,
+        file_asset_id: null,
+        project_id: projectOperation.project_id,
+        operation_type: projectOperation.operation_type,
+        last_error_code: projectOperation.last_error_code,
+      }],
+    };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response(projectDashboard);
+      if (url.endsWith(`/${projectOperation.id}`)) return response(projectOperation);
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: `View operation ${projectOperation.id}` }));
+    expect(await screen.findByText("Project-owned operation")).toBeVisible();
+    expect(screen.getByText(/file activity and file retry\/recovery controls are not available/i)).toBeVisible();
+    expect(screen.getByRole("link", { name: "Open project" })).toHaveAttribute(
+      "href",
+      `/workspaces/${projectOperation.workspace_id}/projects/${projectOperation.project_id}`,
+    );
+    expect(screen.queryByRole("link", { name: "View file activity" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Retry failed operation" })).not.toBeInTheDocument();
+  });
+
+  it("does not make a recent failure actionable when it has no supported detail owner", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const unavailableDashboard = {
+      ...dashboard,
+      recent_failures: [{
+        ...dashboard.recent_failures[0],
+        id: "orphan-operation",
+        file_asset_id: null,
+        project_id: null,
+      }],
+    };
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response(unavailableDashboard);
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [], total: 0, limit: 50, offset: 0 });
+      }
+      return response({ detail: "Not found" }, 404);
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderDashboard();
+
+    expect(await screen.findByText(/details unavailable/i)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "View operation orphan-operation" })).not.toBeInTheDocument();
+    expect(fetchMock.mock.calls.some(([input]) => String(input).endsWith("/orphan-operation"))).toBe(false);
+  });
+
+  it("includes and renders an unknown future operation type safely", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const futureOperation = { ...operation, operation_type: "future_processing_type" };
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response({ ...dashboard, recent_failures: [] });
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [futureOperation], total: 1, limit: 50, offset: 0 });
+      }
+      if (url.endsWith(`/${futureOperation.id}`)) return response(futureOperation);
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    renderDashboard();
+
+    expect(await screen.findAllByText("future processing type")).toHaveLength(2);
+    expect(screen.getByRole("option", { name: "future processing type" })).toBeVisible();
   });
 
   it("shows permission denied without requesting operator data for a non-operator", () => {

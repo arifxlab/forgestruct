@@ -1,10 +1,11 @@
 import re
+import stat
 from functools import lru_cache
 from pathlib import Path
 from typing import Literal
 from urllib.parse import urlsplit
 
-from pydantic import Field, SecretStr, field_validator, model_validator
+from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -169,6 +170,45 @@ class Settings(BaseSettings):
     project_inventory_max_single_file_bytes: int = Field(default=104857600, gt=0)
     project_inventory_max_nesting_depth: int = Field(default=64, gt=0, le=256)
 
+    # Reconstruction source-set inventory safety
+    reconstruction_inventory_max_sources: int = Field(default=100, gt=0, le=1000)
+    reconstruction_inventory_max_files: int = Field(default=20000, gt=0)
+    reconstruction_inventory_max_total_input_bytes: int = Field(default=1073741824, gt=0)
+    reconstruction_inventory_max_total_expanded_bytes: int = Field(default=1073741824, gt=0)
+    reconstruction_inventory_max_generation_content_bytes: int = Field(
+        default=268435456,
+        gt=0,
+        le=1073741824,
+    )
+    reconstruction_inventory_max_path_depth: int = Field(default=64, gt=0, le=256)
+    reconstruction_inventory_max_parser_file_bytes: int = Field(default=262144, gt=0)
+    reconstruction_inventory_max_parser_total_bytes: int = Field(default=1048576, gt=0)
+    reconstruction_inventory_max_references: int = Field(default=5000, gt=0)
+    reconstruction_inventory_max_dependency_declarations: int = Field(default=5000, gt=0)
+    reconstruction_inventory_timeout_seconds: float = Field(
+        default=300.0,
+        gt=0.0,
+        le=3600.0,
+        allow_inf_nan=False,
+    )
+
+    # Isolated reconstruction validation broker
+    validation_broker_url: str | None = None
+    validation_broker_token_file: Path | None = None
+    validation_broker_token: SecretStr | None = None
+    validation_broker_timeout_seconds: float = Field(
+        default=90.0,
+        gt=0.0,
+        le=180.0,
+        allow_inf_nan=False,
+    )
+    validation_broker_max_request_bytes: int = Field(default=17_500_000, gt=0, le=20_000_000)
+    validation_max_files: int = Field(default=256, gt=0, le=256)
+    validation_max_file_bytes: int = Field(default=4_194_304, gt=0, le=4_194_304)
+    validation_max_source_bytes: int = Field(default=16_777_216, gt=0, le=16_777_216)
+    validation_max_manifest_bytes: int = Field(default=262_144, gt=0, le=262_144)
+    validation_max_response_bytes: int = Field(default=65_536, gt=0, le=65_536)
+
     # Optional AI analysis
     ai_provider: Literal["none", "gemini", "mock"] = "none"
     gemini_api_key: SecretStr | None = None
@@ -205,6 +245,53 @@ class Settings(BaseSettings):
     @field_validator("gemini_api_key", mode="before")
     @classmethod
     def empty_gemini_api_key_is_unset(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
+
+    @field_validator("validation_broker_token", mode="before")
+    @classmethod
+    def load_validation_broker_token_file(
+        cls,
+        value: object,
+        info: ValidationInfo,
+    ) -> object:
+        if isinstance(value, SecretStr):
+            value = value.get_secret_value()
+        if isinstance(value, str) and value.strip():
+            return value
+        token_file = info.data.get("validation_broker_token_file")
+        if isinstance(token_file, str) and not token_file.strip():
+            return None
+        if token_file is None:
+            return None
+        token_path = Path(token_file)
+        if not token_path.is_absolute():
+            raise ValueError("VALIDATION_BROKER_TOKEN_FILE must be absolute.")
+        try:
+            secret_entries = {entry.name for entry in token_path.parent.iterdir()}
+            if secret_entries != {token_path.name}:
+                raise ValueError(
+                    "VALIDATION_BROKER_TOKEN_FILE directory must contain only this token file."
+                )
+            token_stat = token_path.lstat()
+            if not stat.S_ISREG(token_stat.st_mode) or token_stat.st_size > 4096:
+                raise ValueError("VALIDATION_BROKER_TOKEN_FILE must be a small regular file.")
+            token = token_path.read_text(encoding="utf-8").strip()
+        except OSError as error:
+            raise ValueError("VALIDATION_BROKER_TOKEN_FILE cannot be read.") from error
+        if not token:
+            raise ValueError("VALIDATION_BROKER_TOKEN_FILE cannot be empty.")
+        return token
+
+    @field_validator("validation_broker_url")
+    @classmethod
+    def normalize_validation_broker_url(cls, value: str | None) -> str | None:
+        if value is None or not value.strip():
+            return None
+        return value.strip().rstrip("/")
+
+    @field_validator("validation_broker_token_file", mode="before")
+    @classmethod
+    def empty_validation_broker_token_file_is_unset(cls, value: object) -> object:
         return None if isinstance(value, str) and not value.strip() else value
 
     @field_validator("gemini_model")
@@ -330,8 +417,40 @@ class Settings(BaseSettings):
         self.validate_registration_worker_configuration()
         self.validate_processing_worker_configuration()
         self.validate_storage_boundaries()
+        self.validate_validation_broker_configuration()
 
         return self
+
+    def validate_validation_broker_configuration(self) -> None:
+        if (
+            self.validation_broker_max_request_bytes
+            < self.validation_max_source_bytes + self.validation_max_manifest_bytes
+        ):
+            raise ValueError(
+                "VALIDATION_BROKER_MAX_REQUEST_BYTES must cover source and manifest bounds."
+            )
+        if self.validation_broker_url is None and self.validation_broker_token is None:
+            return
+        if self.validation_broker_url is None or self.validation_broker_token is None:
+            raise ValueError(
+                "VALIDATION_BROKER_URL and VALIDATION_BROKER_TOKEN must be configured together."
+            )
+
+        broker_url = urlsplit(self.validation_broker_url)
+        if (
+            broker_url.scheme != "http"
+            or broker_url.hostname != "validation-broker"
+            or broker_url.path not in {"", "/"}
+            or broker_url.username is not None
+            or broker_url.password is not None
+            or broker_url.query
+            or broker_url.fragment
+        ):
+            raise ValueError("VALIDATION_BROKER_URL must be a private internal HTTP endpoint.")
+
+        token = self.validation_broker_token.get_secret_value()
+        if re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) is None:
+            raise ValueError("VALIDATION_BROKER_TOKEN must be a high-entropy URL-safe token.")
 
     def validate_registration_worker_configuration(self) -> None:
         """Ensure worker lease and retry settings are internally consistent."""

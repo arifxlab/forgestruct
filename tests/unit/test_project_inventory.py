@@ -82,6 +82,109 @@ def test_individual_supported_project_file_is_inventoried(tmp_path: Path) -> Non
     assert result.entries[0].sha256 == hashlib.sha256(content).hexdigest()
 
 
+def test_static_assets_require_explicit_reconstruction_opt_in(tmp_path: Path) -> None:
+    content = b"\x89PNG\r\n\x1a\nstatic-image"
+    path = tmp_path / "favicon.png"
+    path.write_bytes(content)
+    arguments = {
+        "original_filename": "favicon.png",
+        "expected_size_bytes": len(content),
+        "expected_sha256": hashlib.sha256(content).hexdigest(),
+        "settings": get_settings(),
+    }
+
+    with pytest.raises(ProjectInventoryUnsupportedFileError):
+        build_project_inventory(path, **arguments)
+
+    result = build_project_inventory(path, **arguments, allow_static_assets=True)
+
+    assert result.file_count == 1
+    assert result.entries[0].file_type == "image/png"
+
+
+def test_htm_support_is_reconstruction_only(tmp_path: Path) -> None:
+    content = b"<html><body>short extension</body></html>"
+    path = tmp_path / "index.htm"
+    path.write_bytes(content)
+    arguments = {
+        "original_filename": "index.htm",
+        "expected_size_bytes": len(content),
+        "expected_sha256": hashlib.sha256(content).hexdigest(),
+        "settings": get_settings(),
+    }
+
+    with pytest.raises(ProjectInventoryUnsupportedFileError):
+        build_project_inventory(path, **arguments)
+
+    result = build_project_inventory(path, **arguments, allow_htm=True)
+
+    assert result.file_count == 1
+    assert result.entries[0].path == "index.htm"
+
+
+def test_source_contents_are_captured_only_with_bounded_reconstruction_opt_in(
+    tmp_path: Path,
+) -> None:
+    html_content = b"<html><body>page</body></html>"
+    image_content = b"\x89PNG\r\n\x1a\nimage-bytes"
+    archive_content = build_zip(
+        [
+            ("index.html", html_content),
+            ("assets/logo.png", image_content),
+        ]
+    )
+    path = tmp_path / "project.zip"
+    path.write_bytes(archive_content)
+    arguments = {
+        "original_filename": "project.zip",
+        "expected_size_bytes": len(archive_content),
+        "expected_sha256": hashlib.sha256(archive_content).hexdigest(),
+        "settings": get_settings(),
+        "allow_static_assets": True,
+        "allow_htm": True,
+    }
+
+    default_result = build_project_inventory(path, **arguments)
+    assert default_result.contents == ()
+
+    result = build_project_inventory(
+        path,
+        **arguments,
+        capture_all_contents=True,
+        max_total_content_bytes=len(html_content) + len(image_content),
+    )
+
+    assert {item.path: item.content for item in result.contents} == {
+        "assets/logo.png": image_content,
+        "index.html": html_content,
+    }
+    assert result.text_files == ()
+
+    with pytest.raises(ProjectInventoryLimitError, match="captured_content"):
+        build_project_inventory(
+            path,
+            **arguments,
+            capture_all_contents=True,
+            max_total_content_bytes=len(html_content) + len(image_content) - 1,
+        )
+
+
+def test_inventory_stops_when_its_optional_deadline_is_expired(tmp_path: Path) -> None:
+    content = b"<html></html>"
+    path = tmp_path / "index.html"
+    path.write_bytes(content)
+
+    with pytest.raises(ProjectInventoryLimitError, match="time"):
+        build_project_inventory(
+            path,
+            original_filename="index.html",
+            expected_size_bytes=len(content),
+            expected_sha256=hashlib.sha256(content).hexdigest(),
+            settings=get_settings(),
+            deadline_monotonic=0.0,
+        )
+
+
 def test_unsupported_individual_file_is_rejected(tmp_path: Path) -> None:
     content = b"opaque"
     path = tmp_path / "opaque.bin"

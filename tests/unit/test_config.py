@@ -111,6 +111,71 @@ def test_default_api_request_body_limit_is_one_mib() -> None:
     assert settings.api_max_request_body_bytes == 1048576
 
 
+def test_validation_broker_url_and_token_must_be_configured_together() -> None:
+    with pytest.raises(ValidationError, match="must be configured together"):
+        build_settings(validation_broker_url="http://validation-broker:8081")
+
+
+def test_validation_broker_endpoint_is_restricted_to_private_compose_service() -> None:
+    with pytest.raises(ValidationError, match="private internal HTTP endpoint"):
+        build_settings(
+            validation_broker_url="http://example.com:8081",
+            validation_broker_token="T" * 43,
+        )
+    settings = build_settings(
+        validation_broker_url="http://validation-broker:8081",
+        validation_broker_token="T" * 43,
+    )
+    assert settings.validation_broker_url == "http://validation-broker:8081"
+
+
+def test_validation_broker_rejects_weak_credentials() -> None:
+    with pytest.raises(ValidationError, match="high-entropy"):
+        build_settings(
+            validation_broker_url="http://validation-broker:8081",
+            validation_broker_token="change-me",
+        )
+
+
+def test_validation_broker_token_file_is_loaded_without_an_environment_token(tmp_path) -> None:
+    token_file = tmp_path / "broker-token"
+    token_file.write_text("T" * 43, encoding="utf-8")
+
+    settings = build_settings(
+        validation_broker_url="http://validation-broker:8081",
+        validation_broker_token="",
+        validation_broker_token_file=token_file,
+    )
+
+    assert settings.validation_broker_token is not None
+    assert settings.validation_broker_token.get_secret_value() == "T" * 43
+
+
+def test_validation_broker_token_file_rejects_oversized_and_missing_files(tmp_path) -> None:
+    oversized_file = tmp_path / "oversized-token"
+    oversized_file.write_text("T" * 4097, encoding="utf-8")
+    with pytest.raises(ValidationError, match="small regular file"):
+        build_settings(
+            validation_broker_url="http://validation-broker:8081",
+            validation_broker_token_file=oversized_file,
+        )
+
+    with pytest.raises(ValidationError, match="cannot be read"):
+        build_settings(
+            validation_broker_url="http://validation-broker:8081",
+            validation_broker_token_file=tmp_path / "missing" / "missing-token",
+        )
+
+
+def test_empty_validation_token_environment_overrides_are_treated_as_unset() -> None:
+    settings = build_settings(
+        validation_broker_token="",
+        validation_broker_token_file="",
+    )
+    assert settings.validation_broker_token is None
+    assert settings.validation_broker_token_file is None
+
+
 def test_rejects_unbounded_api_request_body_limit() -> None:
     with pytest.raises(ValidationError):
         build_settings(api_max_request_body_bytes=16777217)

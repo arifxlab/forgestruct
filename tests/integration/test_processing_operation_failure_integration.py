@@ -1,3 +1,5 @@
+import hashlib
+import os
 from collections.abc import AsyncGenerator
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
@@ -10,13 +12,29 @@ from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import (
     FileAssetStatus,
+    ModernizationRunStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    ReconstructionMode,
+    ReconstructionOutcome,
+    ReconstructionStrategy,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.models.reconstruction import (
+    AnalysisReport,
+    GeneratedProjectRevision,
+    ModernizationRun,
+    ReconstructionJob,
+    ReconstructionPlan,
+    ReconstructionProject,
+)
+from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
@@ -31,6 +49,7 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureTransactionError,
     transition_processing_failure,
 )
+from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.storage.local import LocalStorageBackend
 from sqlalchemy import delete, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -43,13 +62,24 @@ async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
 
 
 def build_settings(*, max_attempts: int = 8) -> Settings:
+    test_database_url = os.environ.get("TEST_DATABASE_URL")
+    test_redis_url = os.environ.get("TEST_REDIS_URL")
+    test_celery_broker_url = os.environ.get("TEST_CELERY_BROKER_URL")
+    test_celery_result_backend = os.environ.get("TEST_CELERY_RESULT_BACKEND")
+    if not all(
+        (test_database_url, test_redis_url, test_celery_broker_url, test_celery_result_backend)
+    ):
+        raise RuntimeError(
+            "Explicit isolated TEST_DATABASE_URL and TEST_*_URL values are required."
+        )
+
     return Settings(
         _env_file=None,
-        postgres_password="test-postgres-password",
-        database_url="postgresql+asyncpg://test:test@localhost:5432/test",
-        redis_url="redis://localhost:6379/0",
-        celery_broker_url="redis://localhost:6379/1",
-        celery_result_backend="redis://localhost:6379/2",
+        postgres_password="isolated-test-only-password",
+        database_url=test_database_url,
+        redis_url=test_redis_url,
+        celery_broker_url=test_celery_broker_url,
+        celery_result_backend=test_celery_result_backend,
         secret_key="test-secret-key",
         processing_worker_max_attempts=max_attempts,
         processing_retry_initial_delay_seconds=5,
@@ -81,11 +111,180 @@ async def create_processing_operation(
         storage_key=f"processing-failure/{uuid4()}.pdf",
         status=FileAssetStatus.AVAILABLE,
     )
+    session.add_all([workspace, project, asset])
+    await session.flush()
+
+    project_id = None
+    reconstruction_job_id = None
+    modernization_run_id = None
+    if operation_type == ProcessingOperationType.PROJECT_PURGE:
+        project_id = project.id
+    elif operation_type in {
+        ProcessingOperationType.MODERNIZATION_ANALYSIS,
+        ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
+        ProcessingOperationType.RECONSTRUCTION_GENERATION,
+        ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+        ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+    }:
+        user = User(email=f"processing-failure-{uuid4()}@example.test", password_hash="test-hash")
+        session.add(user)
+        await session.flush()
+        reconstruction_project = ReconstructionProject(
+            project_id=project.id,
+            created_by_user_id=user.id,
+            display_name=f"Processing failure reconstruction {uuid4()}",
+        )
+        session.add(reconstruction_project)
+        await session.flush()
+        reconstruction_job = ReconstructionJob(
+            reconstruction_project_id=reconstruction_project.id,
+            strategy=ReconstructionStrategy.FAITHFUL,
+            reconstruction_mode=ReconstructionMode.RECONSTRUCTION,
+            source_count=1,
+            manifest_sha256="c" * 64,
+        )
+        session.add(reconstruction_job)
+        await session.flush()
+        project_id = project.id
+        reconstruction_job_id = reconstruction_job.id
+
+        if operation_type == ProcessingOperationType.MODERNIZATION_ANALYSIS:
+            source_manifest_sha256 = reconstruction_job.manifest_sha256
+            report_id = uuid4()
+            plan_id = uuid4()
+            revision_id = uuid4()
+            report_payload = {
+                "source_manifest_sha256": source_manifest_sha256,
+                "findings": [],
+                "limitations": [],
+            }
+            report_sha256 = canonical_artifact_sha256(report_payload)
+            report = AnalysisReport(
+                id=report_id,
+                reconstruction_job_id=reconstruction_job.id,
+                revision=1,
+                source_manifest_sha256=source_manifest_sha256,
+                payload=report_payload,
+                content_sha256=report_sha256,
+                payload_schema_version=1,
+                canonicalization_version=1,
+            )
+            plan_payload = {
+                "lineage": {
+                    "job_id": str(reconstruction_job.id),
+                    "source_manifest_sha256": source_manifest_sha256,
+                    "analysis_report_id": str(report.id),
+                    "analysis_report_revision": report.revision,
+                    "analysis_report_sha256": report_sha256,
+                    "strategy": ReconstructionStrategy.FAITHFUL.value,
+                },
+                "pages": [],
+                "limitations": [],
+                "unknowns": [],
+            }
+            plan_sha256 = canonical_artifact_sha256(plan_payload)
+            plan = ReconstructionPlan(
+                id=plan_id,
+                reconstruction_job_id=reconstruction_job.id,
+                analysis_report_id=report.id,
+                analysis_report_revision=report.revision,
+                analysis_report_sha256=report_sha256,
+                revision=1,
+                source_manifest_sha256=source_manifest_sha256,
+                payload=plan_payload,
+                content_sha256=plan_sha256,
+                payload_schema_version=1,
+                canonicalization_version=1,
+                strategy=ReconstructionStrategy.FAITHFUL,
+            )
+            archive_bytes = b"synthetic modernization archive"
+            archive_sha256 = hashlib.sha256(archive_bytes).hexdigest()
+            file_manifest_bytes = b'{"files":[]}'
+            file_manifest_sha256 = hashlib.sha256(file_manifest_bytes).hexdigest()
+            now = datetime.now(UTC)
+            archive_intent = StorageWriteIntent(
+                backend="local",
+                object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                object_key=f"processing-failure/{uuid4()}/revision.zip",
+                project_id=project.id,
+                reconstruction_job_id=reconstruction_job.id,
+                state=StorageWriteIntentState.PUBLISHED,
+                published_at=now,
+            )
+            manifest_intent = StorageWriteIntent(
+                backend="local",
+                object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                object_key=f"processing-failure/{uuid4()}/manifest.json",
+                project_id=project.id,
+                reconstruction_job_id=reconstruction_job.id,
+                state=StorageWriteIntentState.PUBLISHED,
+                published_at=now,
+            )
+            session.add_all([report, plan, archive_intent, manifest_intent])
+            await session.flush()
+            revision = GeneratedProjectRevision(
+                id=revision_id,
+                parent_project_id=project.id,
+                reconstruction_job_id=reconstruction_job.id,
+                revision_number=1,
+                generation_attempt_number=1,
+                repair_attempt_number=None,
+                supersedes_revision_id=None,
+                source_manifest_sha256=source_manifest_sha256,
+                analysis_report_id=report.id,
+                analysis_report_revision=report.revision,
+                analysis_report_sha256=report_sha256,
+                reconstruction_plan_id=plan.id,
+                reconstruction_plan_revision=plan.revision,
+                reconstruction_plan_sha256=plan_sha256,
+                generator_version="test-fixture-v1",
+                toolchain_metadata={"fixture": True},
+                file_manifest={"files": []},
+                file_manifest_sha256=file_manifest_sha256,
+                archive_sha256=archive_sha256,
+                archive_size_bytes=len(archive_bytes),
+                manifest_size_bytes=len(file_manifest_bytes),
+                archive_write_intent_id=archive_intent.id,
+                manifest_write_intent_id=manifest_intent.id,
+                outcome=ReconstructionOutcome.SUCCESS,
+                limitation_codes=[],
+            )
+            session.add(revision)
+            await session.flush()
+            modernization_run = ModernizationRun(
+                parent_project_id=project.id,
+                reconstruction_project_id=reconstruction_project.id,
+                reconstruction_job_id=reconstruction_job.id,
+                created_by_user_id=user.id,
+                input_revision_id=revision.id,
+                input_archive_sha256=archive_sha256,
+                input_file_manifest_sha256=file_manifest_sha256,
+                source_manifest_sha256=source_manifest_sha256,
+                analysis_report_id=report.id,
+                analysis_report_revision=report.revision,
+                analysis_report_sha256=report_sha256,
+                reconstruction_plan_id=plan.id,
+                reconstruction_plan_revision=plan.revision,
+                reconstruction_plan_sha256=plan_sha256,
+                input_outcome=ReconstructionOutcome.SUCCESS.value,
+                partial_baseline_acknowledged=False,
+                acknowledged_limitation_codes=[],
+                status=ModernizationRunStatus.RUNNING,
+                outcome=None,
+                attempt_count=attempt_count,
+            )
+            session.add(modernization_run)
+            await session.flush()
+            modernization_run_id = modernization_run.id
+
     if status == ProcessingOperationStatus.PROCESSING and lease_expires_at is None:
         lease_expires_at = datetime.now(UTC) + timedelta(minutes=2)
 
     operation = ProcessingOperation(
-        file_asset=asset,
+        file_asset=asset if project_id is None else None,
+        project_id=project_id,
+        reconstruction_job_id=reconstruction_job_id,
+        modernization_run_id=modernization_run_id,
         operation_type=operation_type,
         status=status,
         attempt_count=attempt_count,
@@ -176,6 +375,9 @@ def make_claim(
     return ProcessingClaim(
         operation_id=operation.id if operation_id is None else operation_id,
         file_asset_id=operation.file_asset_id,
+        project_id=operation.project_id,
+        reconstruction_job_id=operation.reconstruction_job_id,
+        modernization_run_id=operation.modernization_run_id,
         operation_type=operation.operation_type.value,
         attempt_count=operation.attempt_count,
         lease_generation=(
@@ -364,12 +566,13 @@ async def test_executor_persists_invalid_non_matching_asset_failure(
     storage = LocalStorageBackend(Path(settings.storage_local_path))
     invalid_document = b"%PDF-1.7\nnot a DOCX or XLSX package"
     operation = await create_processing_operation(db_session, operation_type=operation_type)
-    operation.file_asset.storage_key = str(uuid4())
+    storage_key = str(uuid4())
+    operation.file_asset.storage_key = storage_key
     operation.file_asset.size_bytes = len(invalid_document)
     await db_session.flush()
     source = tmp_path / "source.pdf"
     source.write_bytes(invalid_document)
-    await storage.store(source, operation.file_asset.storage_key)
+    await storage.store(source, storage_key)
 
     claim = make_claim(operation)
     session_factory = async_sessionmaker(
@@ -393,9 +596,7 @@ async def test_executor_persists_invalid_non_matching_asset_failure(
     assert operation.lease_expires_at is None
     assert operation.next_attempt_at is None
     assert operation.last_attempt_finished_at is not None
-    assert (Path(settings.storage_local_path) / operation.file_asset.storage_key).read_bytes() == (
-        invalid_document
-    )
+    assert (Path(settings.storage_local_path) / storage_key).read_bytes() == invalid_document
 
 
 @pytest.mark.asyncio

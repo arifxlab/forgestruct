@@ -2,7 +2,7 @@
 
 **Document Version:** 0.6
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-17
+**Last Updated:** 2026-12-18
 
 ## 1. Product Vision
 
@@ -466,7 +466,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The current implementation is at:
 
-**M11 — production deployment foundation delivered; verification and environment-bound limitations are recorded in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).**
+**M12.6 — faithful generation implementation in progress; environment-blocked verification and remaining limitations are recorded in [`M12.6_FAITHFUL_RECONSTRUCTION_GENERATION.md`](M12.6_FAITHFUL_RECONSTRUCTION_GENERATION.md).**
 
 M10 adds no queue, index store, service, or database migration. It strengthens the existing authenticated M9 search and persisted processing lifecycle; deterministic processing remains authoritative and AI remains optional and advisory.
 
@@ -491,3 +491,13 @@ ForgeStruct follows a working-software-first delivery strategy:
 7. Move to the next capability.
 
 The goal is a maintainable, extensible platform built through verified engineering increments—not premature implementation of every planned subsystem.
+
+## 19. M12.6 — Faithful Reconstruction Generation
+
+**Status: Implementation delivered in an isolated worktree; database/runtime verification remains open.**
+
+- Deterministic generation consumes the pinned source manifest and exact report/plan revisions, emits a separate React + TypeScript + Vite project, and records normalized paths, per-file hashes, archive hash, provenance, exclusions, uncertainty, and generator/toolchain versions.
+- Static HTML becomes React/TSX where supported; dynamic pages that require source-native script/form behavior remain in the generated source-document frame and are explicitly identified as a limitation.
+- The existing durable processing worker now sequences generation, mandatory isolated security/type/build validation, and eligible packaging. It does not execute user scripts, lifecycle hooks, source build configs, or user-selected commands.
+- Published revisions and packages are immutable and parent-project scoped. Project deletion uses a tombstone and the existing retryable purge worker; output objects are retained until authorized deletion, and project deletion does not complete while dependent storage intents remain.
+- Unit, Ruff, Mypy, offline migration SQL, route-contract, whitespace, and real Docker generated-profile isolation/build checks pass. PostgreSQL integration and generated OpenAPI type regeneration remain unverified because the configured database credentials are rejected and `openapi-typescript` is not installed locally. Do not treat those checks as passing or claim production readiness.

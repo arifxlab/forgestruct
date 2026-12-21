@@ -36,6 +36,7 @@ from backend.app.services.processing_operations_admin import (
 )
 from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, update
+from sqlalchemy.exc import IntegrityError
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
@@ -384,13 +385,22 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
         last_error_code="PROCESSING_ATTEMPTS_EXHAUSTED",
         last_error="A safe intervention-required diagnostic.",
     )
+    project_owned = ProcessingOperation(
+        project=project,
+        operation_type=ProcessingOperationType.PROJECT_PURGE,
+        status=ProcessingOperationStatus.FAILED,
+        attempt_count=2,
+        last_error_code="PROJECT_PURGE_FAILED",
+        last_error="A project-owned operation failure.",
+    )
     async with AsyncSessionFactory() as session:
-        session.add_all([operator, regular_user, failed, pending, attention])
+        session.add_all([operator, regular_user, failed, pending, attention, project_owned])
         await session.flush()
         operator_id, regular_user_id = operator.id, regular_user.id
         workspace_id = workspace.id
         failed_id, pending_id = failed.id, pending.id
         attention_id = attention.id
+        project_owned_id = project_owned.id
         await session.commit()
 
     settings = get_settings()
@@ -427,6 +437,13 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
             assert any(
                 item["id"] == str(attention_id) for item in dashboard_body["recent_failures"]
             )
+            project_failure = next(
+                item
+                for item in dashboard_body["recent_failures"]
+                if item["id"] == str(project_owned_id)
+            )
+            assert project_failure["file_asset_id"] is None
+            assert project_failure["project_id"] == str(project.id)
 
             attention_retry = await client.post(
                 f"/platform/processing-operations/{attention_id}/retry",
@@ -447,6 +464,20 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
             assert attention_details.json()["attempt_count"] == 8
             assert attention_details.json()["lease_generation"] == 5
             assert attention_details.json()["recovery_count"] == 2
+            project_details_denied = await client.get(
+                f"/platform/processing-operations/{project_owned_id}",
+                headers={"Authorization": f"Bearer {regular_token}"},
+            )
+            assert project_details_denied.status_code == 403
+            project_details = await client.get(
+                f"/platform/processing-operations/{project_owned_id}",
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert project_details.status_code == 200
+            assert project_details.json()["file_asset_id"] is None
+            assert project_details.json()["project_id"] == str(project.id)
+            assert project_details.json()["workspace_id"] == str(workspace_id)
+            assert project_details.json()["operation_type"] == "project_purge"
 
             metrics_unauthenticated = await client.get("/health/metrics")
             metrics_denied = await client.get(
@@ -464,7 +495,12 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
 
             filtered = await client.get(
                 "/platform/processing-operations",
-                params={"status": "failed", "workspace_id": str(workspace_id), "limit": 1},
+                params={
+                    "status": "failed",
+                    "operation_type": "pdf_extraction",
+                    "workspace_id": str(workspace_id),
+                    "limit": 1,
+                },
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
             assert filtered.status_code == 200
@@ -472,36 +508,80 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
             assert filtered_body["total"] == 1
             assert [item["id"] for item in filtered_body["items"]] == [str(failed_id)]
 
+            unfiltered = await client.get(
+                "/platform/processing-operations",
+                params={"workspace_id": str(workspace_id), "limit": 10},
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert unfiltered.status_code == 200
+            unfiltered_body = unfiltered.json()
+            expected_operation_ids = {
+                str(failed_id),
+                str(pending_id),
+                str(attention_id),
+                str(project_owned_id),
+            }
+            assert unfiltered_body["total"] == len(expected_operation_ids)
+            assert {item["id"] for item in unfiltered_body["items"]} == expected_operation_ids
+            assert all(item["project_id"] == str(project.id) for item in unfiltered_body["items"])
+            assert all(
+                item["workspace_id"] == str(workspace_id) for item in unfiltered_body["items"]
+            )
+            project_owned_items = [
+                item for item in unfiltered_body["items"] if item["id"] == str(project_owned_id)
+            ]
+            assert len(project_owned_items) == 1
+            assert project_owned_items[0]["file_asset_id"] is None
+
+            project_type_filter = await client.get(
+                "/platform/processing-operations",
+                params={
+                    "operation_type": "project_purge",
+                    "workspace_id": str(workspace_id),
+                },
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert project_type_filter.status_code == 200
+            assert project_type_filter.json()["total"] == 1
+            assert [item["id"] for item in project_type_filter.json()["items"]] == [
+                str(project_owned_id)
+            ]
+
+            project_filter = await client.get(
+                "/platform/processing-operations",
+                params={"project_id": str(project.id), "limit": 10},
+                headers={"Authorization": f"Bearer {operator_token}"},
+            )
+            assert project_filter.status_code == 200
+            assert project_filter.json()["total"] == len(expected_operation_ids)
+            assert {item["id"] for item in project_filter.json()["items"]} == expected_operation_ids
+
             first_page = await client.get(
                 "/platform/processing-operations",
-                params={"workspace_id": str(workspace_id), "limit": 1, "offset": 0},
+                params={"workspace_id": str(workspace_id), "limit": 2, "offset": 0},
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
             second_page = await client.get(
                 "/platform/processing-operations",
-                params={"workspace_id": str(workspace_id), "limit": 1, "offset": 1},
-                headers={"Authorization": f"Bearer {operator_token}"},
-            )
-            third_page = await client.get(
-                "/platform/processing-operations",
-                params={"workspace_id": str(workspace_id), "limit": 1, "offset": 2},
+                params={"workspace_id": str(workspace_id), "limit": 2, "offset": 2},
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
             assert first_page.status_code == second_page.status_code == 200
-            assert first_page.status_code == third_page.status_code == 200
-            assert first_page.json()["total"] == second_page.json()["total"] == 3
-            assert third_page.json()["total"] == 3
-            assert first_page.json()["items"][0]["id"] != second_page.json()["items"][0]["id"]
-            assert {
-                first_page.json()["items"][0]["id"],
-                second_page.json()["items"][0]["id"],
-                third_page.json()["items"][0]["id"],
-            } == {str(failed_id), str(pending_id), str(attention_id)}
+            assert first_page.json()["total"] == second_page.json()["total"] == 4
+            paginated_ids = [
+                item["id"]
+                for page in (first_page.json(), second_page.json())
+                for item in page["items"]
+            ]
+            assert len(paginated_ids) == len(set(paginated_ids)) == 4
+            assert set(paginated_ids) == expected_operation_ids
     finally:
         async with AsyncSessionFactory() as session, session.begin():
             await session.execute(
                 delete(ProcessingOperation).where(
-                    ProcessingOperation.id.in_([failed_id, pending_id, attention_id])
+                    ProcessingOperation.id.in_(
+                        [failed_id, pending_id, attention_id, project_owned_id]
+                    )
                 )
             )
             await session.execute(
@@ -512,3 +592,18 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
             await session.execute(delete(Project).where(Project.id == project.id))
             await session.execute(delete(Workspace).where(Workspace.id == workspace.id))
             await session.execute(delete(User).where(User.id.in_([operator_id, regular_user_id])))
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_ownerless_processing_operation_is_rejected_by_database_constraint() -> None:
+    operation_id = uuid4()
+    operation = ProcessingOperation(
+        id=operation_id,
+        operation_type=ProcessingOperationType.PROJECT_PURGE,
+    )
+    async with AsyncSessionFactory() as session:
+        session.add(operation)
+        with pytest.raises(IntegrityError):
+            await session.flush()
+        await session.rollback()
+        assert await session.get(ProcessingOperation, operation_id) is None

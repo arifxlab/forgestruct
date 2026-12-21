@@ -28,7 +28,7 @@ router = APIRouter(tags=["Worker Operations"])
 
 class OperationItem(BaseModel):
     id: UUID
-    file_asset_id: UUID
+    file_asset_id: UUID | None
     project_id: UUID
     workspace_id: UUID
     operation_type: ProcessingOperationType

@@ -13,6 +13,7 @@ from backend.app.main import app
 from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
+    ProjectStatus,
     WorkspaceRole,
 )
 from backend.app.services.xlsx_csv_transformation_admission import (
@@ -277,6 +278,7 @@ def test_reader_cannot_submit_transformation(
             uuid4(),
             WorkspaceRole.VIEWER,
             FileAssetStatus.AVAILABLE,
+            ProjectStatus.ACTIVE,
         )
     )
 

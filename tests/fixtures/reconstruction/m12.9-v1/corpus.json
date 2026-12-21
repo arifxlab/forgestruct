@@ -1,0 +1,117 @@
+{
+  "schema_version": 1,
+  "corpus_version": "m12.9-v1",
+  "provenance": "ForgeStruct-authored synthetic source; no customer or third-party project data.",
+  "evaluation_policy": {
+    "comparative_quality_claims_enabled": false,
+    "held_out_adjudication": "pending_independent_review",
+    "held_out_cases_executed_by_tests": false,
+    "runtime_behavior_evaluated": false,
+    "typescript_or_production_build_evaluated": false
+  },
+  "measurement_scope": [
+    "required source evidence-kind coverage and source-hash provenance presence",
+    "required local reference resolution",
+    "required source asset byte preservation and explicitly excluded secret-file checks",
+    "deterministic generated archive and output package bytes",
+    "generated archive and output package structural/integrity verification",
+    "specific generated limitation and package-claim disclosures asserted by the test"
+  ],
+  "not_measured": [
+    "execution of generated pages",
+    "observable behavior preservation or runtime interaction equivalence",
+    "TypeScript typechecking or production-build success in this benchmark",
+    "general reconstruction quality or comparative quality"
+  ],
+  "cases": [
+    {
+      "case_id": "standalone-inline-form-and-assets",
+      "split": "development",
+      "files": {
+        "index.html": "<!doctype html><html><head><title>Quick Survey</title><style>body{font-family:Fixture,sans-serif}@font-face{font-family:Fixture;src:url('assets/fixture.woff2')}</style></head><body><main><h1>Quick Survey</h1><img src='assets/brand.svg' alt='Brand'><form id='survey'><label>Name<input name='name' required></label><button type='submit'>Save</button></form><p id='status'></p></main><script>document.getElementById('survey').addEventListener('submit',event=>{event.preventDefault();document.getElementById('status').textContent='Saved';});</script></body></html>",
+        "assets/brand.svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 8 8'><rect width='8' height='8' fill='#345678'/></svg>",
+        "assets/fixture.woff2": "Synthetic placeholder bytes; intentionally not a renderable font."
+      },
+      "unverified_source_behavior_notes": [
+        "The page presents a name form with a Save button.",
+        "The source submit handler changes the status text to Saved."
+      ],
+      "required_preserved_assets": ["assets/brand.svg", "assets/fixture.woff2"],
+      "resolved_reference_targets": ["assets/brand.svg", "assets/fixture.woff2"],
+      "required_evidence_kinds": ["form", "interactive_control", "event_binding"],
+      "known_limitations": ["Source JavaScript is preserved but not executed during generation."],
+      "expected_uncertainty": ["The submit handler's runtime result is not verified."],
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "multi-page-navigation-local-assets-and-dynamic-menu",
+      "split": "development",
+      "files": {
+        "index.html": "<!doctype html><html><head><title>Trail Guide</title><link rel='stylesheet' href='styles/site.css'></head><body><header><img src='assets/logo.svg' alt='Trail Guide'><nav><a href='pages/about.html'>About</a></nav></header><main><h1>Explore</h1><button id='menu'>Toggle menu</button></main><script src='scripts/menu.js'></script></body></html>",
+        "pages/about.html": "<!doctype html><html><head><title>About</title><link rel='stylesheet' href='../styles/site.css'></head><body><main><h1>About this guide</h1><a href='../index.html'>Home</a></main></body></html>",
+        "styles/site.css": "@font-face{font-family:Fixture;src:url('../assets/fonts/fixture.woff2')}body{font-family:Fixture,sans-serif;background-image:url('../assets/logo.svg')}nav{display:flex;gap:1rem}",
+        "scripts/menu.js": "document.querySelector('#menu').addEventListener('click',()=>document.body.classList.toggle('menu-open'));",
+        "assets/logo.svg": "<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 4 4'><circle cx='2' cy='2' r='2' fill='#228844'/></svg>",
+        "assets/fonts/fixture.woff2": "Synthetic placeholder bytes; intentionally not a renderable font."
+      },
+      "unverified_source_behavior_notes": [
+        "The home page links to an About page and the About page links home.",
+        "The menu button toggles the menu-open class in the source script."
+      ],
+      "required_preserved_assets": ["styles/site.css", "scripts/menu.js", "assets/logo.svg", "assets/fonts/fixture.woff2"],
+      "resolved_reference_targets": ["styles/site.css", "scripts/menu.js", "assets/logo.svg"],
+      "required_evidence_kinds": ["navigation_link", "css_style_signal", "event_binding"],
+      "known_limitations": ["Source JavaScript is preserved but not executed during generation."],
+      "expected_uncertainty": ["Menu state transitions are not runtime verified."],
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "computed-navigation-and-dynamic-code",
+      "split": "development",
+      "files": {
+        "index.html": "<!doctype html><html><head><title>Dynamic Route</title></head><body><main><h1>Dynamic route</h1><button id='go'>Go</button></main><script src='scripts/route.js'></script></body></html>",
+        "scripts/route.js": "eval(route); const route = `/items/${itemId}`; location.href = getRoute();"
+      },
+      "unverified_source_behavior_notes": [
+        "The source computes a route from a runtime item identifier and uses dynamic code evaluation."
+      ],
+      "required_preserved_assets": [],
+      "resolved_reference_targets": [],
+      "required_evidence_kinds": ["dynamic_value_limitation", "dynamic_code_limitation"],
+      "known_limitations": ["Computed navigation and dynamic code are not interpreted or executed."],
+      "expected_uncertainty": ["The destination and resulting behavior depend on unknown runtime values."],
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "malformed-markup-inert-package-metadata-and-secret-file",
+      "split": "development",
+      "files": {
+        "index.html": "<!doctype html><html><head><title>Truncated fixture</title><script type='application/x-unknown'>custom behavior</script></head><body><main><h1>Truncated fixture<img src='../../outside.svg'>",
+        "package.json": "{\"scripts\":{\"postinstall\":\"node -e 'process.exit(1)'\"},\"dependencies\":{\"synthetic-private-package\":\"file:../../private\"}}",
+        ".env": "SYNTHETIC_BENCHMARK_TOKEN=not-a-secret",
+        "assets/icon.svg": "<svg xmlns='http://www.w3.org/2000/svg'><path d='M0 0'/></svg>"
+      },
+      "unverified_source_behavior_notes": [
+        "The source contains truncated HTML and an unsupported script type.",
+        "The source package metadata declares an inert postinstall command and a local dependency path."
+      ],
+      "required_preserved_assets": ["assets/icon.svg"],
+      "resolved_reference_targets": [],
+      "required_evidence_kinds": ["analysis_limitation"],
+      "known_limitations": ["Unresolved references and unsupported script behavior require review."],
+      "expected_uncertainty": ["The malformed source and unsupported script behavior are not verified."],
+      "excluded_source_paths": [".env"],
+      "inert_source_configuration": ["package.json"],
+      "adjudication_status": "pending_human_review"
+    },
+    {
+      "case_id": "held-out-form-and-local-image",
+      "split": "held_out",
+      "files": {
+        "index.html": "<!doctype html><html><head><title>Private evaluation</title></head><body><form><label>Code<input name='code'></label><button>Continue</button></form><img src='assets/held-out.svg' alt='Evaluation image'></body></html>",
+        "assets/held-out.svg": "<svg xmlns='http://www.w3.org/2000/svg'><rect width='2' height='2'/></svg>"
+      },
+      "adjudication_status": "pending_independent_review"
+    }
+  ]
+}
