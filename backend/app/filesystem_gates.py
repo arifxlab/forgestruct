@@ -11,7 +11,7 @@ from collections.abc import AsyncIterator, Callable, Iterable, Iterator
 from contextlib import asynccontextmanager, contextmanager, suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
+from typing import Any, Protocol, cast
 
 
 @dataclass(slots=True)
@@ -24,6 +24,13 @@ _LOCAL_LOCKS: dict[str, _LocalLockEntry] = {}
 _LOCAL_LOCKS_GUARD = threading.Lock()
 _ACTIVE_DESCRIPTORS: set[int] = set()
 _ACTIVE_DESCRIPTORS_GUARD = threading.Lock()
+
+
+class _MsvcrtModule(Protocol):
+    LK_NBLCK: int
+    LK_UNLCK: int
+
+    def locking(self, descriptor: int, mode: int, nbytes: int, /) -> None: ...
 
 
 def _reset_after_fork() -> None:
@@ -109,9 +116,10 @@ class FileSystemGate:
         if os.name == "nt":
             import msvcrt
 
+            windows_locking = cast(_MsvcrtModule, msvcrt)
             os.lseek(descriptor, 0, os.SEEK_SET)
             try:
-                msvcrt.locking(descriptor, msvcrt.LK_NBLCK, 1)
+                windows_locking.locking(descriptor, windows_locking.LK_NBLCK, 1)
             except OSError as exc:
                 if exc.errno in (errno.EACCES, errno.EAGAIN, errno.EDEADLK) or getattr(
                     exc,
@@ -138,8 +146,9 @@ class FileSystemGate:
         if os.name == "nt":
             import msvcrt
 
+            windows_locking = cast(_MsvcrtModule, msvcrt)
             os.lseek(descriptor, 0, os.SEEK_SET)
-            msvcrt.locking(descriptor, msvcrt.LK_UNLCK, 1)
+            windows_locking.locking(descriptor, windows_locking.LK_UNLCK, 1)
         elif os.name == "posix":
             fcntl = cast(Any, __import__("fcntl"))
 
