@@ -59,7 +59,7 @@ def _approved_reason_category(test_id: str, reason: str) -> str | None:
     return None
 
 
-def check_junit_report(path: Path) -> AccountabilityResult:
+def check_junit_report(path: Path, *, require_all_passed: bool = False) -> AccountabilityResult:
     try:
         root = ET.parse(path).getroot()
     except (OSError, ET.ParseError) as error:
@@ -110,6 +110,16 @@ def check_junit_report(path: Path) -> AccountabilityResult:
         else:
             approved_categories.append((test_id, category))
 
+    if require_all_passed and (
+        passed_count != len(EXPECTED_INFRASTRUCTURE_TEST_IDS)
+        or skipped_count != 0
+        or failed_count != 0
+    ):
+        errors.append(
+            "Dedicated-environment acceptance requires 6 passed, 0 skipped, and 0 failed; "
+            f"observed {passed_count} passed, {skipped_count} skipped, and {failed_count} failed."
+        )
+
     return AccountabilityResult(
         skipped=skipped_count,
         passed=passed_count,
@@ -119,18 +129,32 @@ def check_junit_report(path: Path) -> AccountabilityResult:
     )
 
 
-def render_summary(result: AccountabilityResult) -> str:
+def render_summary(result: AccountabilityResult, *, require_all_passed: bool = False) -> str:
     status = "FAIL" if result.errors else "PASS"
+    if not require_all_passed:
+        acceptance_status = "PENDING"
+        passed_note = "not dedicated-environment acceptance"
+    elif result.errors:
+        acceptance_status = "NOT ACCEPTED"
+        passed_note = "must equal six for dedicated-environment acceptance"
+    else:
+        acceptance_status = "PASS (6 passed, 0 skipped, 0 failed)"
+        passed_note = "dedicated-environment acceptance criteria met"
+    heading = (
+        "## Dedicated validation acceptance"
+        if require_all_passed
+        else "## Backend skip accountability"
+    )
     lines = [
-        "## Backend skip accountability",
+        heading,
         "",
         "- Docker/broker infrastructure-dependent tests: **6**",
         f"- Infrastructure-dependent tests skipped: **{result.skipped} of 6**",
         f"- Approved skip reasons: **{len(result.approved_skip_categories)} of 6**",
-        f"- Passed outcomes: **{result.passed} of 6** (not dedicated-environment acceptance)",
+        f"- Passed outcomes: **{result.passed} of 6** ({passed_note})",
         f"- Failed outcomes: **{result.failed} of 6**",
         "- Skipped outcomes counted as passes: **0**",
-        "- Dedicated-environment acceptance: **PENDING**",
+        f"- Dedicated-environment acceptance: **{acceptance_status}**",
         f"- Skip accountability check: **{status}**",
     ]
     if result.approved_skip_categories:
@@ -147,10 +171,15 @@ def render_summary(result: AccountabilityResult) -> str:
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="Validate backend pytest JUnit skip outcomes.")
     parser.add_argument("junit_report", type=Path)
+    parser.add_argument(
+        "--require-all-passed",
+        action="store_true",
+        help="Fail unless all six infrastructure-dependent tests passed without skips or failures.",
+    )
     args = parser.parse_args(argv)
 
-    result = check_junit_report(args.junit_report)
-    summary = render_summary(result)
+    result = check_junit_report(args.junit_report, require_all_passed=args.require_all_passed)
+    summary = render_summary(result, require_all_passed=args.require_all_passed)
     summary_path = os.environ.get("GITHUB_STEP_SUMMARY")
     if summary_path:
         try:
