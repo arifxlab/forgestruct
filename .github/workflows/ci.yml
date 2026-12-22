@@ -423,3 +423,218 @@ jobs:
           name: python-dependency-security
           path: artifacts/security/
           if-no-files-found: warn
+
+  authenticated-browser-e2e:
+    name: Authenticated browser E2E
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    env:
+      APP_ENV: testing
+      POSTGRES_DB: forgestruct_browser_e2e
+      POSTGRES_USER: forgestruct_browser_e2e
+      REDIS_URL: redis://redis:6379/0
+      CELERY_BROKER_URL: redis://redis:6379/1
+      CELERY_RESULT_BACKEND: redis://redis:6379/2
+      BROWSER_E2E_EMAIL: browser-e2e@example.test
+      BROWSER_E2E_WORKSPACE_NAME: Browser E2E Workspace
+      BROWSER_E2E_PROJECT_NAME: Browser E2E Project
+      BROWSER_E2E_BASE_URL: http://127.0.0.1:18080
+      BROWSER_E2E_JUNIT: artifacts/test-reports/browser-e2e/junit.xml
+      DOCKER_HOST: unix:///var/run/docker.sock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install locked web dependencies
+        run: npm ci --prefix apps/web
+      - name: Install Playwright Chromium and system dependencies
+        run: npm exec --prefix apps/web -- playwright install --with-deps chromium
+      - name: Prepare disposable browser E2E environment
+        id: prepare_environment
+        run: |
+          set -euo pipefail
+          umask 077
+          report_dir=apps/web/artifacts/test-reports/browser-e2e
+          mkdir -p "$report_dir"
+          compose_env="$RUNNER_TEMP/browser-e2e-compose.env"
+          touch "$compose_env"
+          secret_dir="$RUNNER_TEMP/browser-e2e-secrets"
+          sudo install -d -o 10001 -g 10001 -m 0700 "$secret_dir"
+          secret_file="$secret_dir/validation_broker_token"
+          token="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          printf '%s' "$token" | sudo install -o 10001 -g 10001 -m 0400 /dev/stdin "$secret_file"
+          unset token
+          postgres_password="$(openssl rand -hex 32)"
+          secret_key="$(openssl rand -hex 32)"
+          browser_password="$(openssl rand -hex 32)"
+          database_url="postgresql+asyncpg://forgestruct_browser_e2e:${postgres_password}@postgres:5432/forgestruct_browser_e2e"
+          echo "::add-mask::$postgres_password"
+          echo "::add-mask::$secret_key"
+          echo "::add-mask::$browser_password"
+          echo "::add-mask::$database_url"
+          [[ "$(sudo stat -c '%u:%g' "$secret_dir")" == "10001:10001" ]]
+          [[ "$(sudo stat -c '%a' "$secret_dir")" == "700" ]]
+          [[ "$(sudo stat -c '%u:%g' "$secret_file")" == "10001:10001" ]]
+          [[ "$(sudo stat -c '%a' "$secret_file")" == "400" ]]
+          printf 'secret_owner=10001:10001 secret_directory_mode=0700 secret_file_mode=0400\n' \
+            > "$report_dir/environment.txt"
+          {
+            printf 'FORGESTRUCT_ENV_FILE=%s\n' "$compose_env"
+            printf 'COMPOSE_PROJECT_NAME=forgestruct-browser-e2e-%s-%s\n' "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'VALIDATION_TOKEN_SECRET_DIRECTORY=%s\n' "$secret_dir"
+            printf 'DOCKER_SOCKET_GID=%s\n' "$(stat -c '%g' /var/run/docker.sock)"
+            printf 'POSTGRES_PASSWORD=%s\n' "$postgres_password"
+            printf 'SECRET_KEY=%s\n' "$secret_key"
+            printf 'DATABASE_URL=%s\n' "$database_url"
+            printf 'BROWSER_E2E_PASSWORD=%s\n' "$browser_password"
+            printf 'POSTGRES_PORT=15432\nREDIS_PORT=16379\n'
+            printf 'FORGESTRUCT_HTTP_BIND_ADDRESS=127.0.0.1\nFORGESTRUCT_HTTP_PORT=18080\n'
+          } >> "$GITHUB_ENV"
+          {
+            printf 'runner_os=%s\n' "$(. /etc/os-release && printf '%s %s' "$NAME" "$VERSION_ID")"
+            printf 'node_version=%s\n' "$(node --version)"
+            printf 'npm_version=%s\n' "$(npm --version)"
+          } >> "$report_dir/environment.txt"
+          printf 'project_scope=run-specific Compose project, named volumes, synthetic PostgreSQL database and account\n' \
+            >> "$report_dir/environment.txt"
+      - name: Verify ephemeral runner-local Docker Engine
+        id: docker_preflight
+        run: |
+          set -euo pipefail
+          test -S /var/run/docker.sock
+          if [[ -n "${DOCKER_CONTEXT:-}" || -n "${DOCKER_TLS_VERIFY:-}" || -n "${DOCKER_CERT_PATH:-}" ]]; then
+            echo "Unexpected remote Docker context or TLS configuration is set." >&2
+            exit 1
+          fi
+          docker context show
+          docker info --format 'Docker Engine {{.ServerVersion}}; cgroup {{.CgroupVersion}}' \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
+          docker compose version
+      - name: Build the pinned validation executor image
+        id: build_executor
+        run: |
+          set -euo pipefail
+          docker build --pull --file infrastructure/docker/Dockerfile.validation-executor \
+            --tag forgestruct-validation-executor:browser-e2e .
+          image_id="$(docker image inspect forgestruct-validation-executor:browser-e2e --format '{{.Id}}')"
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'VALIDATION_EXECUTOR_IMAGE=%s\n' "$image_id" >> "$GITHUB_ENV"
+          printf 'executor_image_id=%s\n' "$image_id" \
+            >> apps/web/artifacts/test-reports/browser-e2e/environment.txt
+      - name: Start isolated database and apply migrations
+        id: migrate_database
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" up --detach postgres redis
+          docker compose --file "$compose_file" --profile ops run --rm migrate
+      - name: Build and start the real application services
+        id: start_application
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" up --detach --build \
+            api registration-worker processing-worker validation-broker web
+          for attempt in $(seq 1 120); do
+            if curl --fail --silent --show-error "$BROWSER_E2E_BASE_URL/healthz" >/dev/null \
+              && curl --fail --silent --show-error "$BROWSER_E2E_BASE_URL/api/health/live" >/dev/null; then
+              break
+            fi
+            if [[ "$attempt" -eq 120 ]]; then
+              docker compose --file "$compose_file" ps
+              docker compose --file "$compose_file" logs --no-color --tail=100
+              exit 1
+            fi
+            sleep 3
+          done
+          npm exec --prefix apps/web -- playwright --version \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
+          docker compose --file "$compose_file" exec -T \
+            -e BROWSER_E2E_EMAIL="$BROWSER_E2E_EMAIL" \
+            -e BROWSER_E2E_PASSWORD="$BROWSER_E2E_PASSWORD" \
+            -e BROWSER_E2E_WORKSPACE_NAME="$BROWSER_E2E_WORKSPACE_NAME" \
+            api python -m scripts.provision_browser_e2e_account
+      - name: Type-check browser tests
+        id: typecheck_browser
+        run: npm run typecheck:e2e --prefix apps/web
+      - name: Run authenticated browser workflow against live services
+        id: run_browser_tests
+        run: npm run test:e2e --prefix apps/web
+      - name: Require exactly one fully passed browser journey
+        id: verify_browser_junit
+        if: always()
+        run: |
+          set -euo pipefail
+          junit=apps/web/artifacts/test-reports/browser-e2e/junit.xml
+          test -s "$junit"
+          test_count="$(grep -o '<testcase' "$junit" | wc -l)"
+          [[ "$test_count" -eq 1 ]]
+          if grep -Eq '<(skipped|failure|error)([ >])' "$junit"; then
+            echo "Browser JUnit contains a skipped or failed outcome." >&2
+            exit 1
+          fi
+          grep -Fq 'authenticates, uploads and reconstructs a project, downloads results, and logs out' "$junit"
+          printf 'Verified exactly one passed authenticated browser journey.\n' \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
+      - name: Upload browser E2E reports and failure traces
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: authenticated-browser-e2e
+          path: apps/web/artifacts/test-reports/browser-e2e/
+          if-no-files-found: warn
+      - name: Remove only this run's Compose services, volumes, and credential
+        id: cleanup_environment
+        if: always() && steps.prepare_environment.outcome != 'skipped'
+        env:
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+          SECRET_DIRECTORY: ${{ runner.temp }}/browser-e2e-secrets
+        run: |
+          set -euo pipefail
+          cleanup_status=0
+          if [[ "$DOCKER_PREFLIGHT_OUTCOME" == "success" ]]; then
+            docker compose --file infrastructure/docker/docker-compose.yml down --volumes --remove-orphans \
+              || cleanup_status=$?
+          fi
+          if [[ -d "$SECRET_DIRECTORY" ]]; then
+            sudo rm -f "$SECRET_DIRECTORY/validation_broker_token"
+            sudo rmdir "$SECRET_DIRECTORY"
+          fi
+          rm -f "$RUNNER_TEMP/browser-e2e-compose.env"
+          exit "$cleanup_status"
+      - name: Summarize authenticated browser E2E
+        if: always()
+        env:
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+          MIGRATION_OUTCOME: ${{ steps.migrate_database.outcome }}
+          APPLICATION_OUTCOME: ${{ steps.start_application.outcome }}
+          TYPECHECK_OUTCOME: ${{ steps.typecheck_browser.outcome }}
+          TEST_OUTCOME: ${{ steps.run_browser_tests.outcome }}
+          REPORT_OUTCOME: ${{ steps.verify_browser_junit.outcome }}
+          CLEANUP_OUTCOME: ${{ steps.cleanup_environment.outcome }}
+        run: |
+          {
+            echo '## Authenticated browser E2E'
+            echo '- Browser: Playwright Chromium on ephemeral GitHub-hosted Ubuntu 24.04'
+            echo '- Account: synthetic `browser-e2e@example.test` in a run-scoped PostgreSQL database'
+            echo "- Runner-local Docker preflight: ${DOCKER_PREFLIGHT_OUTCOME}"
+            echo "- Database migrations: ${MIGRATION_OUTCOME}"
+            echo "- Real API, workers, broker, and web application: ${APPLICATION_OUTCOME}"
+            echo "- Browser test type-check: ${TYPECHECK_OUTCOME}"
+            echo "- Authenticated journey: ${TEST_OUTCOME}"
+            echo "- JUnit exactly-one-passed gate: ${REPORT_OUTCOME}"
+            echo "- Scoped teardown: ${CLEANUP_OUTCOME}"
+            if [[ "$TEST_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
+              echo '- Result: **PASS — one genuine browser journey passed; JUnit reports no skip or failure**'
+            else
+              echo '- Result: **NOT ACCEPTED — setup, browser assertions, or cleanup failed; inspect the retained report and traces**'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
