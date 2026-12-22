@@ -78,6 +78,8 @@ class Settings(BaseSettings):
     processing_pdf_max_input_bytes: int = Field(default=104857600, gt=0)
     processing_pdf_max_pages: int = Field(default=1000, gt=0)
     processing_pdf_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_pdf_max_memory_bytes: int = Field(default=536870912, gt=0)
+    processing_pdf_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
     processing_pdf_timeout_seconds: float = Field(
         default=120.0,
         gt=0.0,

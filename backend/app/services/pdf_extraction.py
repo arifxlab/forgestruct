@@ -1,8 +1,12 @@
 import asyncio
+import errno
 import json
 import multiprocessing
+import os
 import shutil
+import signal
 import stat
+import sys
 import tempfile
 import threading
 import time
@@ -23,10 +27,11 @@ from backend.app.services.file_format_detection import (
     FileDetectionError,
     detect_file_format,
 )
+from backend.app.services.parser_sandbox import ParserSandboxError, apply_pdf_parser_sandbox
 
 _PROCESS_CLEANUP_WAIT_SECONDS = 1.0
 _PARSER_CANCELLATION_WAIT_SECONDS = _PROCESS_CLEANUP_WAIT_SECONDS * 2 + 0.5
-_PARSER_EXECUTION_MAX_WORKERS = 4
+_PARSER_EXECUTION_MAX_WORKERS = 2
 _PARSER_EXECUTION_MAX_ADMITTED = 8
 _PARSER_EXECUTION_POLL_SECONDS = 0.01
 _PARSER_CHILD_REAPER_POLL_SECONDS = 0.1
@@ -213,6 +218,8 @@ class _PdfParserExecutions:
         max_input_bytes: int,
         max_pages: int,
         max_output_bytes: int,
+        max_memory_bytes: int = 536870912,
+        cpu_limit_seconds: int = 60,
         timeout_seconds: float,
         input_directory: PdfInputDirectory | None = None,
     ) -> Future[PdfExtractionResult]:
@@ -226,6 +233,8 @@ class _PdfParserExecutions:
                 max_input_bytes=max_input_bytes,
                 max_pages=max_pages,
                 max_output_bytes=max_output_bytes,
+                max_memory_bytes=max_memory_bytes,
+                cpu_limit_seconds=cpu_limit_seconds,
                 timeout_seconds=timeout_seconds,
                 execution=record,
             )
@@ -634,8 +643,25 @@ def _pdf_process_entry(
     max_input_bytes: int,
     max_pages: int,
     max_output_bytes: int,
+    max_memory_bytes: int,
+    cpu_limit_seconds: int = 60,
 ) -> None:
     try:
+        if sys.platform.startswith("linux"):
+            apply_pdf_parser_sandbox(
+                Path(source_path),
+                Path(result_path),
+                memory_bytes=max_memory_bytes,
+                cpu_seconds=cpu_limit_seconds,
+                output_bytes=max_output_bytes * 6 + 65536,
+            )
+        elif get_settings().app_env in {"staging", "production"}:
+            raise ParserSandboxError(
+                "The configured production environment requires Linux isolation."
+            )
+        else:
+            os.environ.clear()
+
         result = _extract_pdf_sync(
             Path(source_path),
             max_input_bytes=max_input_bytes,
@@ -655,7 +681,9 @@ def _pdf_process_entry(
                 {"page_number": page.page_number, "text": page.text} for page in result.pages
             ],
         }
-        Path(result_path).write_text(json.dumps(payload), encoding="utf-8")
+        output_descriptor = os.open(result_path, os.O_WRONLY | os.O_APPEND)
+        with os.fdopen(output_descriptor, "w", encoding="utf-8") as result_file:
+            json.dump(payload, result_file, ensure_ascii=False)
         status_pipe.send("complete")
     except EncryptedPdfError:
         status_pipe.send("encrypted")
@@ -663,6 +691,15 @@ def _pdf_process_entry(
         status_pipe.send("unsupported")
     except PdfResourceLimitError as error:
         status_pipe.send(f"limit:{error.error_code}")
+    except MemoryError:
+        status_pipe.send("limit:PDF_MEMORY_LIMIT_EXCEEDED")
+    except ParserSandboxError:
+        status_pipe.send("sandbox_failed")
+    except OSError as error:
+        if error.errno == errno.EFBIG:
+            status_pipe.send("limit:PDF_OUTPUT_LIMIT_EXCEEDED")
+        else:
+            status_pipe.send("failed")
     except InvalidPdfError:
         status_pipe.send("invalid")
     except Exception:
@@ -677,6 +714,8 @@ def _run_pdf_process(
     max_input_bytes: int,
     max_pages: int,
     max_output_bytes: int,
+    max_memory_bytes: int = 536870912,
+    cpu_limit_seconds: int = 60,
     timeout_seconds: float,
     execution: _ParserExecution | None = None,
 ) -> PdfExtractionResult:
@@ -692,6 +731,7 @@ def _run_pdf_process(
     try:
         result_directory = Path(tempfile.mkdtemp(prefix="forgestruct-pdf-result-"))
         result_path = result_directory / "result.json"
+        result_path.touch(mode=0o600, exist_ok=False)
         process = context.Process(
             target=_pdf_process_entry,
             args=(
@@ -701,6 +741,8 @@ def _run_pdf_process(
                 max_input_bytes,
                 max_pages,
                 max_output_bytes,
+                max_memory_bytes,
+                cpu_limit_seconds,
             ),
         )
         try:
@@ -719,6 +761,17 @@ def _run_pdf_process(
             raise PdfResourceLimitError(
                 "PDF_PROCESSING_TIMEOUT",
                 "PDF processing exceeded the configured time limit.",
+            )
+
+        if hasattr(signal, "SIGXCPU") and process.exitcode == -signal.SIGXCPU:
+            raise PdfResourceLimitError(
+                "PDF_CPU_LIMIT_EXCEEDED",
+                "PDF processing exceeded the configured CPU time limit.",
+            )
+        if hasattr(signal, "SIGXFSZ") and process.exitcode == -signal.SIGXFSZ:
+            raise PdfResourceLimitError(
+                "PDF_OUTPUT_LIMIT_EXCEEDED",
+                "PDF parser output exceeded the configured file-size limit.",
             )
 
         try:
@@ -742,6 +795,10 @@ def _run_pdf_process(
         if isinstance(result_status, str) and result_status.startswith("limit:"):
             error_code = result_status.removeprefix("limit:")
             raise PdfResourceLimitError(error_code, "PDF exceeded a configured processing limit.")
+        if result_status == "sandbox_failed":
+            raise PdfProcessingInfrastructureError(
+                "The Linux PDF parser sandbox could not be established."
+            )
         if result_status != "complete":
             raise PdfProcessingInfrastructureError(
                 "The isolated PDF processor failed to return a result."
@@ -916,6 +973,8 @@ async def extract_pdf(
         max_input_bytes=effective_settings.processing_pdf_max_input_bytes,
         max_pages=effective_settings.processing_pdf_max_pages,
         max_output_bytes=effective_settings.processing_pdf_max_output_bytes,
+        max_memory_bytes=effective_settings.processing_pdf_max_memory_bytes,
+        cpu_limit_seconds=effective_settings.processing_pdf_cpu_limit_seconds,
         timeout_seconds=effective_settings.processing_pdf_timeout_seconds,
         input_directory=input_directory,
     )

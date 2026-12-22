@@ -104,6 +104,8 @@ def _blocked_pdf_child_entry(
     _max_input_bytes: int,
     _max_pages: int,
     _max_output_bytes: int,
+    _max_memory_bytes: int,
+    _cpu_limit_seconds: int,
     child_started: Any,
     release_child: Any,
 ) -> None:
