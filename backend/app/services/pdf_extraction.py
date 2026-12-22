@@ -218,10 +218,10 @@ class _PdfChildProcess:
 
     def read_status(self) -> str:
         if self._process.stdout is None:
-            return "failed"
+            return f"failed:child-exit-{self.exitcode}"
         output = self._process.stdout.read(256)
         lines = output.decode("ascii", errors="replace").splitlines()
-        return lines[0] if lines else "failed"
+        return lines[0] if lines else f"failed:child-exit-{self.exitcode}"
 
     def close(self) -> None:
         if self._process.stdout is not None and not self._process.stdout.closed:
