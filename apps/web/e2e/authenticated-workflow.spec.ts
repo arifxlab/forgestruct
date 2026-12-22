@@ -81,7 +81,9 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
     has: page.getByRole("link", { name: projectName, exact: true }),
   });
   await createdProject.getByRole("link", { name: "Reconstruction", exact: true }).click();
-  await expect(page.getByRole("heading", { name: "Reconstruction", exact: true })).toBeVisible();
+  await expect(
+    page.getByRole("main").getByRole("heading", { name: "Reconstruction", exact: true }),
+  ).toBeVisible();
   await page.getByLabel("New session name").fill("Authenticated browser acceptance");
   await page.getByRole("button", { name: "Create session" }).click();
   await expect(page.getByText("Authenticated browser acceptance", { exact: true }).first()).toBeVisible();
