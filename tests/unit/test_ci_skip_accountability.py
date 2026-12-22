@@ -6,6 +6,7 @@ from pathlib import Path
 from scripts.check_backend_junit_skips import (
     EXPECTED_INFRASTRUCTURE_TEST_IDS,
     check_junit_report,
+    main,
     render_summary,
 )
 
@@ -95,3 +96,85 @@ def test_failed_test_is_not_counted_as_a_skip(tmp_path: Path) -> None:
     assert result.failed == 1
     assert result.passed == 0
     assert "Infrastructure-dependent tests skipped: **5 of 6**" in render_summary(result)
+
+
+def test_dedicated_acceptance_requires_and_accepts_all_six_passes(tmp_path: Path) -> None:
+    outcomes = {test_id: ("passed", None) for test_id in EXPECTED_INFRASTRUCTURE_TEST_IDS}
+
+    result = check_junit_report(
+        _write_junit_report(tmp_path, outcomes),
+        require_all_passed=True,
+    )
+
+    assert result.errors == ()
+    assert result.passed == 6
+    assert result.skipped == 0
+    assert result.failed == 0
+    summary = render_summary(result, require_all_passed=True)
+    assert "## Dedicated validation acceptance" in summary
+    assert "Passed outcomes: **6 of 6** (dedicated-environment acceptance criteria met)" in summary
+    assert "Dedicated-environment acceptance: **PASS (6 passed, 0 skipped, 0 failed)**" in summary
+
+
+def test_dedicated_acceptance_rejects_an_approved_infrastructure_skip(tmp_path: Path) -> None:
+    outcomes = {test_id: ("passed", None) for test_id in EXPECTED_INFRASTRUCTURE_TEST_IDS}
+    compose_test = next(test_id for test_id in outcomes if "compose_broker" in test_id)
+    outcomes[compose_test] = ("skipped", _COMPOSE_REASON)
+
+    result = check_junit_report(
+        _write_junit_report(tmp_path, outcomes),
+        require_all_passed=True,
+    )
+
+    assert result.skipped == 1
+    assert result.passed == 5
+    assert result.failed == 0
+    assert any("requires 6 passed, 0 skipped, and 0 failed" in error for error in result.errors)
+    summary = render_summary(result, require_all_passed=True)
+    assert "Infrastructure-dependent tests skipped: **1 of 6**" in summary
+    assert "Skipped outcomes counted as passes: **0**" in summary
+    assert "Dedicated-environment acceptance: **NOT ACCEPTED**" in summary
+
+
+def test_dedicated_acceptance_rejects_a_failed_test(tmp_path: Path) -> None:
+    outcomes = {test_id: ("passed", None) for test_id in EXPECTED_INFRASTRUCTURE_TEST_IDS}
+    failed_test = next(iter(outcomes))
+    outcomes[failed_test] = ("failure", "assertion failed")
+
+    result = check_junit_report(
+        _write_junit_report(tmp_path, outcomes),
+        require_all_passed=True,
+    )
+
+    assert result.skipped == 0
+    assert result.passed == 5
+    assert result.failed == 1
+    assert any("requires 6 passed, 0 skipped, and 0 failed" in error for error in result.errors)
+
+
+def test_dedicated_acceptance_cli_reports_six_passes(tmp_path: Path, monkeypatch, capsys) -> None:
+    outcomes = {test_id: ("passed", None) for test_id in EXPECTED_INFRASTRUCTURE_TEST_IDS}
+    report = _write_junit_report(tmp_path, outcomes)
+    summary_path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+
+    assert main(["--require-all-passed", str(report)]) == 0
+
+    output = capsys.readouterr().out
+    assert "Dedicated-environment acceptance: **PASS (6 passed, 0 skipped, 0 failed)**" in output
+    assert summary_path.read_text(encoding="utf-8") == output
+
+
+def test_dedicated_acceptance_cli_fails_on_an_approved_skip(tmp_path: Path, monkeypatch) -> None:
+    outcomes = {test_id: ("passed", None) for test_id in EXPECTED_INFRASTRUCTURE_TEST_IDS}
+    compose_test = next(test_id for test_id in outcomes if "compose_broker" in test_id)
+    outcomes[compose_test] = ("skipped", _COMPOSE_REASON)
+    report = _write_junit_report(tmp_path, outcomes)
+    summary_path = tmp_path / "summary.md"
+    monkeypatch.setenv("GITHUB_STEP_SUMMARY", str(summary_path))
+
+    assert main(["--require-all-passed", str(report)]) == 1
+
+    summary = summary_path.read_text(encoding="utf-8")
+    assert "Infrastructure-dependent tests skipped: **1 of 6**" in summary
+    assert "Dedicated-environment acceptance: **NOT ACCEPTED**" in summary

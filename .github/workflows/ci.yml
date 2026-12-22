@@ -114,6 +114,203 @@ jobs:
             artifacts/test-reports/backend/coverage.xml
           if-no-files-found: warn
 
+  validation-runtime-acceptance:
+    name: Dedicated Docker/broker acceptance
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_DB: forgestruct_test
+          POSTGRES_USER: forgestruct_test
+          POSTGRES_PASSWORD: forgestruct-ci-only
+        ports:
+          - 127.0.0.1:5432:5432
+        options: >-
+          --health-cmd "pg_isready -U forgestruct_test -d forgestruct_test"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
+    env:
+      APP_ENV: testing
+      POSTGRES_PASSWORD: forgestruct-ci-only
+      DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/1
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
+      SECRET_KEY: ci-only-secret-key-not-used-outside-tests-0123456789
+      DOCKER_HOST: unix:///var/run/docker.sock
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - name: Install locked Python dependencies
+        id: install_python
+        run: uv sync --locked
+      - name: Prepare ephemeral broker credentials and Compose configuration
+        id: prepare_lab
+        run: |
+          set -euo pipefail
+          report_dir="artifacts/test-reports/validation-runtime"
+          mkdir -p "$report_dir"
+          compose_env="$RUNNER_TEMP/validation-compose.env"
+          touch "$compose_env"
+          secret_dir="$RUNNER_TEMP/validation-broker-secrets"
+          sudo install -d -o 10001 -g 10001 -m 0700 "$secret_dir"
+          secret_file="$secret_dir/validation_broker_token"
+          sudo install -o 10001 -g 10001 -m 0400 /dev/null "$secret_file"
+          openssl rand -hex 32 | tr -d '\n' | sudo tee "$secret_file" >/dev/null
+          sudo chown 10001:10001 "$secret_file"
+          sudo chmod 0400 "$secret_file"
+          printf 'token_dir_owner=%s token_dir_mode=%s token_owner=%s token_mode=%s\n' \
+            "$(stat -c '%u:%g' "$secret_dir")" \
+            "$(stat -c '%a' "$secret_dir")" \
+            "$(stat -c '%u:%g' "$secret_file")" \
+            "$(stat -c '%a' "$secret_file")" \
+            >> "$report_dir/environment.txt"
+          {
+            printf 'FORGESTRUCT_ENV_FILE=%s\n' "$compose_env"
+            printf 'COMPOSE_PROJECT_NAME=forgestruct-validation-%s-%s\n' \
+              "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT"
+            printf 'VALIDATION_TOKEN_SECRET_DIRECTORY=%s\n' "$secret_dir"
+            printf 'DOCKER_SOCKET_GID=%s\n' "$(stat -c '%g' /var/run/docker.sock)"
+          } >> "$GITHUB_ENV"
+          test "$(find "$secret_dir" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 1
+      - name: Verify runner-local Docker Engine
+        id: docker_preflight
+        run: |
+          set -euo pipefail
+          test -S /var/run/docker.sock
+          if [[ -n "${DOCKER_CONTEXT:-}" || -n "${DOCKER_TLS_VERIFY:-}" || -n "${DOCKER_CERT_PATH:-}" ]]; then
+            echo "Unexpected remote Docker context or TLS configuration is set." >&2
+            exit 1
+          fi
+          docker context show
+          docker info --format 'Name={{.Name}} ServerVersion={{.ServerVersion}} OperatingSystem={{.OperatingSystem}} CgroupVersion={{.CgroupVersion}}' \
+            | tee -a artifacts/test-reports/validation-runtime/environment.txt
+          docker compose version
+      - name: Build pinned validation executor image
+        id: build_executor
+        run: |
+          set -euo pipefail
+          docker build --pull \
+            --file infrastructure/docker/Dockerfile.validation-executor \
+            --tag forgestruct-validation-executor:local .
+          image_id="$(docker image inspect forgestruct-validation-executor:local --format '{{.Id}}')"
+          [[ "$image_id" =~ ^sha256:[a-f0-9]{64}$ ]]
+          printf 'executor_image_id=%s\n' "$image_id" \
+            | tee -a artifacts/test-reports/validation-runtime/environment.txt
+          printf 'VALIDATION_EXECUTOR_IMAGE=%s\n' "$image_id" >> "$GITHUB_ENV"
+      - name: Build and start isolated validation broker
+        id: start_broker
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" up --detach --no-deps --build validation-broker
+          broker_id="$(docker compose --file "$compose_file" ps --all --quiet validation-broker)"
+          test -n "$broker_id"
+          for attempt in $(seq 1 30); do
+            health="$(docker inspect --format '{{.State.Health.Status}}' "$broker_id" 2>/dev/null || true)"
+            if [[ "$health" == "healthy" ]]; then
+              break
+            fi
+            if [[ "$health" == "unhealthy" ]]; then
+              echo "Validation broker health check failed." >&2
+              exit 1
+            fi
+            sleep 2
+          done
+          [[ "$health" == "healthy" ]]
+          printf 'broker_container_id=%s\n' "$broker_id" \
+            | tee -a artifacts/test-reports/validation-runtime/environment.txt
+          printf 'FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER=%s\n' \
+            "$broker_id" >> "$GITHUB_ENV"
+      - name: Run the six Docker/broker acceptance tests
+        id: validation_tests
+        run: |
+          uv run pytest -q \
+            tests/integration/test_validation_compose_broker_integration.py::test_live_compose_broker_accepts_authenticated_fixed_profile \
+            tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles \
+            tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_validates_generated_react_project_profiles \
+            tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_isolates_concurrent_workspaces \
+            tests/integration/test_validation_runtime_integration.py::test_real_runtime_through_authenticated_broker_api \
+            tests/integration/test_validation_runtime_integration.py::test_standalone_html_upload_reconstruct_validate_and_download_package \
+            --junitxml=artifacts/test-reports/validation-runtime/junit.xml
+      - name: Require all six acceptance tests to pass
+        id: acceptance_junit
+        if: always()
+        run: >-
+          uv run python scripts/check_backend_junit_skips.py
+          --require-all-passed
+          artifacts/test-reports/validation-runtime/junit.xml
+      - name: Upload dedicated acceptance evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: validation-runtime-acceptance
+          path: |
+            artifacts/test-reports/validation-runtime/junit.xml
+            artifacts/test-reports/validation-runtime/environment.txt
+          if-no-files-found: warn
+      - name: Remove only this job's Compose resources and token
+        id: cleanup_lab
+        if: always() && steps.prepare_lab.outcome == 'success'
+        env:
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+        run: |
+          set -euo pipefail
+          cleanup_status=0
+          if [[ "$DOCKER_PREFLIGHT_OUTCOME" == "success" ]]; then
+            docker compose --file infrastructure/docker/docker-compose.yml down --remove-orphans \
+              || cleanup_status=$?
+          fi
+          sudo rm -f "$VALIDATION_TOKEN_SECRET_DIRECTORY/validation_broker_token"
+          sudo rmdir "$VALIDATION_TOKEN_SECRET_DIRECTORY"
+          exit "$cleanup_status"
+      - name: Summarize dedicated acceptance outcome
+        if: always()
+        env:
+          INSTALL_PYTHON_OUTCOME: ${{ steps.install_python.outcome }}
+          PREPARE_LAB_OUTCOME: ${{ steps.prepare_lab.outcome }}
+          DOCKER_PREFLIGHT_OUTCOME: ${{ steps.docker_preflight.outcome }}
+          BUILD_EXECUTOR_OUTCOME: ${{ steps.build_executor.outcome }}
+          START_BROKER_OUTCOME: ${{ steps.start_broker.outcome }}
+          VALIDATION_TESTS_OUTCOME: ${{ steps.validation_tests.outcome }}
+          ACCEPTANCE_JUNIT_OUTCOME: ${{ steps.acceptance_junit.outcome }}
+          CLEANUP_LAB_OUTCOME: ${{ steps.cleanup_lab.outcome }}
+        run: |
+          {
+            echo '## Dedicated Docker/broker acceptance'
+            echo '- Runner: ephemeral GitHub-hosted Ubuntu 24.04 VM'
+            echo "- Locked Python setup: ${INSTALL_PYTHON_OUTCOME}"
+            echo "- Isolated lab preparation: ${PREPARE_LAB_OUTCOME}"
+            echo "- Local Docker preflight: ${DOCKER_PREFLIGHT_OUTCOME}"
+            echo "- Executor image build: ${BUILD_EXECUTOR_OUTCOME}"
+            echo "- Broker startup/health: ${START_BROKER_OUTCOME}"
+            echo "- Six-test pytest command: ${VALIDATION_TESTS_OUTCOME}"
+            echo "- Strict JUnit acceptance gate: ${ACCEPTANCE_JUNIT_OUTCOME}"
+            echo "- Scoped cleanup: ${CLEANUP_LAB_OUTCOME}"
+            if [[ "$INSTALL_PYTHON_OUTCOME" != "success" || \
+                  "$PREPARE_LAB_OUTCOME" != "success" || \
+                  "$DOCKER_PREFLIGHT_OUTCOME" != "success" || \
+                  "$BUILD_EXECUTOR_OUTCOME" != "success" || \
+                  "$START_BROKER_OUTCOME" != "success" ]]; then
+              echo '- Result: **INFRASTRUCTURE/SETUP FAILURE; acceptance not run or not accepted**'
+            elif [[ "$VALIDATION_TESTS_OUTCOME" != "success" ]]; then
+              echo '- Result: **TEST EXECUTION FAILURE; inspect pytest output and the JUnit artifact**'
+            elif [[ "$ACCEPTANCE_JUNIT_OUTCOME" != "success" ]]; then
+              echo '- Result: **NOT ACCEPTED; skipped, failed, missing, or unapproved test outcomes remain**'
+            elif [[ "$CLEANUP_LAB_OUTCOME" != "success" ]]; then
+              echo '- Result: **TESTS PASSED; scoped cleanup failed, so the job remains failed**'
+            else
+              echo '- Result: **PASS — all six tests passed, with zero skips and failures**'
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
   frontend:
     runs-on: ubuntu-latest
     strategy:
