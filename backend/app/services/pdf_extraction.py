@@ -880,6 +880,13 @@ def _run_pdf_process(
     process_started = False
     primary_error: BaseException | None = None
     try:
+        try:
+            source_stat = path.lstat()
+        except OSError as error:
+            raise InvalidPdfError("The PDF source cannot be inspected.") from error
+        if not stat.S_ISREG(source_stat.st_mode):
+            raise InvalidPdfError("The PDF source must be a regular file.")
+
         result_directory = Path(tempfile.mkdtemp(prefix="forgestruct-pdf-result-"))
         result_path = result_directory / "result.json"
         result_path.touch(mode=0o600, exist_ok=False)

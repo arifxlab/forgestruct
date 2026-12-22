@@ -264,10 +264,12 @@ def test_pdf_process_timeout_terminates_child_without_waiting_for_a_sleep(
         return process
 
     monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(PdfResourceLimitError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
@@ -341,12 +343,14 @@ def test_pdf_process_cleanup_reports_surviving_child_and_retains_result_director
     monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
     monkeypatch.setattr(pdf_extraction.tempfile, "mkdtemp", create_result_directory)
     monkeypatch.setattr(pdf_extraction.shutil, "rmtree", remove_result_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     started_at = time.monotonic()
     try:
         with pytest.raises(PdfResourceLimitError) as error:
             _run_pdf_process(
-                tmp_path / "unused.pdf",
+                source_path,
                 max_input_bytes=1,
                 max_pages=1,
                 max_output_bytes=1,
@@ -395,10 +399,12 @@ def test_pdf_result_directory_failure_does_not_start_child(
         lambda _command: pytest.fail("child startup must follow result directory creation"),
     )
     monkeypatch.setattr(pdf_extraction.tempfile, "mkdtemp", fail_to_create_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(OSError, match="temporary storage unavailable"):
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
@@ -1142,10 +1148,12 @@ def test_process_start_and_missing_status_are_infrastructure_errors(
         return process
 
     monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(PdfProcessingInfrastructureError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
@@ -1203,10 +1211,12 @@ def test_cleanup_failure_does_not_replace_primary_process_error(
 
     monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
     monkeypatch.setattr(pdf_extraction.shutil, "rmtree", remove_result_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(RuntimeError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
