@@ -41,6 +41,7 @@ jobs:
       DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
       TEST_DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
       FORGESTRUCT_DISPOSABLE_DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_lifecycle
+      MIGRATION_TEST_ADMIN_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/postgres
       REDIS_URL: redis://127.0.0.1:6379/0
       CELERY_BROKER_URL: redis://127.0.0.1:6379/1
       CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
