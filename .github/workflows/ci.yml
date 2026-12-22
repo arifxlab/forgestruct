@@ -3,6 +3,8 @@ name: CI
 on:
   push:
   pull_request:
+  schedule:
+    - cron: "30 12 * * 1"
 
 permissions:
   contents: read
@@ -90,7 +92,23 @@ jobs:
         env:
           DATABASE_URL: ${{ env.FORGESTRUCT_DISPOSABLE_DATABASE_URL }}
         run: uv run alembic upgrade head
-      - run: uv run pytest -q
+      - name: Prepare backend test report directory
+        run: mkdir -p artifacts/test-reports/backend
+      - name: Run backend tests with JUnit and coverage reports
+        run: >-
+          uv run pytest -q
+          --junitxml=artifacts/test-reports/backend/junit.xml
+          --cov=backend/app
+          --cov-report=xml:artifacts/test-reports/backend/coverage.xml
+      - name: Upload backend test reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: backend-test-reports
+          path: |
+            artifacts/test-reports/backend/junit.xml
+            artifacts/test-reports/backend/coverage.xml
+          if-no-files-found: warn
 
   frontend:
     runs-on: ubuntu-latest
@@ -120,6 +138,84 @@ jobs:
       - run: uv sync --locked
       - run: npm ci --prefix apps/web
       - run: npm audit --prefix apps/web
-      - run: npm run test --prefix apps/web
+      - name: Prepare frontend test report directory
+        run: mkdir -p "artifacts/test-reports/frontend/node-${{ matrix.node-version }}"
+      - name: Run frontend tests with JUnit report
+        run: >-
+          npm run test --prefix apps/web --
+          --reporter=default
+          --reporter=junit
+          --outputFile=artifacts/test-reports/frontend/node-${{ matrix.node-version }}/junit.xml
       - run: npm run build --prefix apps/web
       - run: npm run check:api --prefix apps/web
+      - name: Upload frontend test report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: frontend-test-reports-node-${{ matrix.node-version }}
+          path: artifacts/test-reports/frontend/node-${{ matrix.node-version }}/junit.xml
+          if-no-files-found: warn
+
+  dependency-security:
+    name: Python dependency security
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepare security report directory
+        run: |
+          mkdir -p artifacts/security
+          printf '{"scanner":"Google OSV-Scanner","version":"v2.8.0","status":"not_started"}\n' > artifacts/security/status.json
+      - name: Download and verify OSV-Scanner v2.8.0
+        id: osv_download
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/osv-scanner"
+          cd "$RUNNER_TEMP/osv-scanner"
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error \
+            --output osv-scanner_SHA256SUMS \
+            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_SHA256SUMS
+          curl --fail --location --retry 3 --retry-all-errors --silent --show-error \
+            --output osv-scanner_linux_amd64 \
+            https://github.com/google/osv-scanner/releases/download/v2.8.0/osv-scanner_linux_amd64
+          printf '%s  %s\n' \
+            'd5b93518d398e6678d53e442c426ca283e0f97c2e444158d6c55c1b84a3c58f9' \
+            osv-scanner_SHA256SUMS | sha256sum --check --strict
+          grep --fixed-strings --line-regexp \
+            '8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494  osv-scanner_linux_amd64' \
+            osv-scanner_SHA256SUMS
+          printf '%s  %s\n' \
+            '8ef2f8645e489d8801cfa658c6e7baca2a51e8972170a09e80bedd4ccb768494' \
+            osv-scanner_linux_amd64 > osv-scanner-checksum.txt
+          sha256sum --check --strict osv-scanner-checksum.txt
+          chmod +x osv-scanner_linux_amd64
+          mv osv-scanner_linux_amd64 osv-scanner
+          "$RUNNER_TEMP/osv-scanner/osv-scanner" --version \
+            | tee "$GITHUB_WORKSPACE/artifacts/security/scanner-version.txt"
+      - name: Record scanner download or verification failure
+        if: always() && steps.osv_download.outcome == 'failure'
+        run: |
+          printf '{"scanner":"Google OSV-Scanner","version":"v2.8.0","status":"failed","stage":"download_or_verification"}\n' \
+            > artifacts/security/status.json
+      - name: Scan committed uv.lock with OSV-Scanner
+        run: |
+          set +e
+          "$RUNNER_TEMP/osv-scanner/osv-scanner" scan source \
+            --lockfile=uv.lock \
+            --all-packages \
+            --format=json \
+            --output-file=artifacts/security/osv-results.json \
+            2>&1 | tee artifacts/security/osv-scanner.log
+          scan_status=${PIPESTATUS[0]}
+          if [ "$scan_status" -eq 0 ]; then
+            printf '{"scanner":"Google OSV-Scanner","version":"v2.8.0","status":"clean","exit_code":0}\n' > artifacts/security/status.json
+          else
+            printf '{"scanner":"Google OSV-Scanner","version":"v2.8.0","status":"failed","exit_code":%d}\n' "$scan_status" > artifacts/security/status.json
+          fi
+          exit "$scan_status"
+      - name: Upload Python dependency scan reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: python-dependency-security
+          path: artifacts/security/
+          if-no-files-found: warn
