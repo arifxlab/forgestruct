@@ -101,6 +101,9 @@ jobs:
           --junitxml=artifacts/test-reports/backend/junit.xml
           --cov=backend/app
           --cov-report=xml:artifacts/test-reports/backend/coverage.xml
+      - name: Check backend skip accountability
+        if: always()
+        run: uv run python scripts/check_backend_junit_skips.py artifacts/test-reports/backend/junit.xml
       - name: Upload backend test reports
         if: always()
         uses: actions/upload-artifact@v4
