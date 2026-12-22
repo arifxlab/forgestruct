@@ -39,7 +39,20 @@ _PARSER_EXECUTION_MAX_ADMITTED = 8
 _PARSER_EXECUTION_POLL_SECONDS = 0.01
 _PARSER_CHILD_REAPER_POLL_SECONDS = 0.1
 _PARSER_SHUTDOWN_DRAIN_SECONDS = 5.0
-_WINDOWS_PARSER_ENVIRONMENT_KEYS = frozenset({"PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"})
+_PARSER_ENVIRONMENT_ALLOWLIST = frozenset(
+    {
+        "LANG",
+        "LC_ALL",
+        "LC_CTYPE",
+        "LC_MESSAGES",
+        "LC_TIME",
+        "PATH",
+        "SYSTEMROOT",
+        "TEMP",
+        "TMP",
+        "WINDIR",
+    }
+)
 logger = get_logger(__name__)
 
 
@@ -773,13 +786,13 @@ class _PdfChildStatusOutput:
 
 def _pdf_process_cli() -> None:
     status_output = _PdfChildStatusOutput()
-    if any(key.upper() not in _WINDOWS_PARSER_ENVIRONMENT_KEYS for key in os.environ):
-        status_output.send("sandbox_failed")
+    if any(key.upper() not in _PARSER_ENVIRONMENT_ALLOWLIST for key in os.environ):
+        status_output.send("sandbox_failed:child-environment")
         return
 
     arguments = sys.argv[1:]
     if len(arguments) != 8:
-        status_output.send("failed")
+        status_output.send(f"failed:argument-count-{len(arguments)}")
         return
     source_path, result_path, max_input, max_pages, max_output, max_memory, cpu_limit, required = (
         arguments
@@ -836,9 +849,11 @@ def _build_pdf_child_command(
 
 
 def _build_pdf_child_environment() -> dict[str, str]:
+    if sys.platform.startswith("linux"):
+        return {"LC_CTYPE": "C.UTF-8"}
     if os.name != "nt":
         return {}
-    return {key: os.environ[key] for key in _WINDOWS_PARSER_ENVIRONMENT_KEYS if key in os.environ}
+    return {key: os.environ[key] for key in _PARSER_ENVIRONMENT_ALLOWLIST if key in os.environ}
 
 
 def _start_pdf_child(command: list[str]) -> _PdfChildProcess:
