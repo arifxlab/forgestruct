@@ -100,10 +100,15 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   await expect.poll(() => reconstructionStatuses.has("succeeded"), { timeout: 30_000 }).toBe(true);
   await expect(page.getByRole("heading", { name: "Analysis report and reconstruction plan" })).toBeVisible();
   await expect(page.getByRole("heading", { name: "Generated revisions and output packages" })).toBeVisible();
-  await expect(page.getByRole("button", { name: "Download output package" })).toBeVisible();
+  const generatedRevision = page.locator("article").filter({
+    has: page.getByRole("heading", { name: "Generated revision 1", exact: true }),
+  });
+  await expect(
+    generatedRevision.getByRole("button", { name: "Download generated revision" }),
+  ).toBeVisible();
 
   const downloadPromise = page.waitForEvent("download");
-  await page.getByRole("button", { name: "Download output package" }).click();
+  await generatedRevision.getByRole("button", { name: "Download generated revision" }).click();
   const download = await downloadPromise;
   expect(download.suggestedFilename()).toMatch(/\.zip$/i);
   const downloadPath = await download.path();
