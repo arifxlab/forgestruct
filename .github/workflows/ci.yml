@@ -166,11 +166,14 @@ jobs:
           openssl rand -hex 32 | tr -d '\n' | sudo tee "$secret_file" >/dev/null
           sudo chown 10001:10001 "$secret_file"
           sudo chmod 0400 "$secret_file"
+          directory_owner="$(sudo stat -c '%u:%g' "$secret_dir")"
+          directory_mode="$(sudo stat -c '%a' "$secret_dir")"
+          token_owner="$(sudo stat -c '%u:%g' "$secret_file")"
+          token_mode="$(sudo stat -c '%a' "$secret_file")"
+          [[ "$directory_owner" == "10001:10001" && "$directory_mode" == "700" ]]
+          [[ "$token_owner" == "10001:10001" && "$token_mode" == "400" ]]
           printf 'token_dir_owner=%s token_dir_mode=%s token_owner=%s token_mode=%s\n' \
-            "$(stat -c '%u:%g' "$secret_dir")" \
-            "$(stat -c '%a' "$secret_dir")" \
-            "$(stat -c '%u:%g' "$secret_file")" \
-            "$(stat -c '%a' "$secret_file")" \
+            "$directory_owner" "$directory_mode" "$token_owner" "$token_mode" \
             >> "$report_dir/environment.txt"
           {
             printf 'FORGESTRUCT_ENV_FILE=%s\n' "$compose_env"
@@ -179,7 +182,7 @@ jobs:
             printf 'VALIDATION_TOKEN_SECRET_DIRECTORY=%s\n' "$secret_dir"
             printf 'DOCKER_SOCKET_GID=%s\n' "$(stat -c '%g' /var/run/docker.sock)"
           } >> "$GITHUB_ENV"
-          test "$(find "$secret_dir" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 1
+          test "$(sudo find "$secret_dir" -mindepth 1 -maxdepth 1 -type f | wc -l)" -eq 1
       - name: Verify runner-local Docker Engine
         id: docker_preflight
         run: |
