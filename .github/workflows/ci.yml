@@ -139,7 +139,7 @@ jobs:
       - run: npm ci --prefix apps/web
       - run: npm audit --prefix apps/web
       - name: Prepare frontend test report directory
-        run: mkdir -p "artifacts/test-reports/frontend/node-${{ matrix.node-version }}"
+        run: mkdir -p "apps/web/artifacts/test-reports/frontend/node-${{ matrix.node-version }}"
       - name: Run frontend tests with JUnit report
         run: >-
           npm run test --prefix apps/web --
@@ -153,7 +153,7 @@ jobs:
         uses: actions/upload-artifact@v4
         with:
           name: frontend-test-reports-node-${{ matrix.node-version }}
-          path: artifacts/test-reports/frontend/node-${{ matrix.node-version }}/junit.xml
+          path: apps/web/artifacts/test-reports/frontend/node-${{ matrix.node-version }}/junit.xml
           if-no-files-found: warn
 
   dependency-security:
