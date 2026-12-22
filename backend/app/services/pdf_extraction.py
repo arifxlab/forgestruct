@@ -747,8 +747,8 @@ def _pdf_process_entry(
         status_pipe.send(f"limit:{error.error_code}")
     except MemoryError:
         status_pipe.send("limit:PDF_MEMORY_LIMIT_EXCEEDED")
-    except ParserSandboxError:
-        status_pipe.send("sandbox_failed")
+    except ParserSandboxError as error:
+        status_pipe.send(f"sandbox_failed:{error}")
     except OSError as error:
         if error.errno == errno.EFBIG:
             status_pipe.send("limit:PDF_OUTPUT_LIMIT_EXCEEDED")
@@ -930,10 +930,11 @@ def _run_pdf_process(
         if isinstance(result_status, str) and result_status.startswith("limit:"):
             error_code = result_status.removeprefix("limit:")
             raise PdfResourceLimitError(error_code, "PDF exceeded a configured processing limit.")
-        if result_status == "sandbox_failed":
+        if result_status.startswith("sandbox_failed:"):
+            sandbox_reason = result_status.partition(":")[2]
             raise PdfProcessingInfrastructureError(
                 "The Linux PDF parser sandbox could not be established."
-            )
+            ) from RuntimeError(sandbox_reason)
         if result_status.startswith(("failed:", "bootstrap_failed:")):
             failure_type = result_status.partition(":")[2]
             raise PdfProcessingInfrastructureError(
