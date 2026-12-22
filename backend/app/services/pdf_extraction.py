@@ -1,11 +1,11 @@
 import asyncio
 import errno
 import json
-import multiprocessing
 import os
 import shutil
 import signal
 import stat
+import subprocess
 import sys
 import tempfile
 import threading
@@ -13,7 +13,6 @@ import time
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
 from dataclasses import dataclass
-from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
@@ -27,7 +26,11 @@ from backend.app.services.file_format_detection import (
     FileDetectionError,
     detect_file_format,
 )
-from backend.app.services.parser_sandbox import ParserSandboxError, apply_pdf_parser_sandbox
+from backend.app.services.parser_sandbox import (
+    ParserSandboxError,
+    apply_pdf_parser_sandbox,
+    prevent_parent_process_inspection,
+)
 
 _PROCESS_CLEANUP_WAIT_SECONDS = 1.0
 _PARSER_CANCELLATION_WAIT_SECONDS = _PROCESS_CLEANUP_WAIT_SECONDS * 2 + 0.5
@@ -36,6 +39,7 @@ _PARSER_EXECUTION_MAX_ADMITTED = 8
 _PARSER_EXECUTION_POLL_SECONDS = 0.01
 _PARSER_CHILD_REAPER_POLL_SECONDS = 0.1
 _PARSER_SHUTDOWN_DRAIN_SECONDS = 5.0
+_WINDOWS_PARSER_ENVIRONMENT_KEYS = frozenset({"PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"})
 logger = get_logger(__name__)
 
 
@@ -180,6 +184,50 @@ class _ParserExecution:
     cleanup_failure_logged: bool = False
 
 
+class _PdfChildProcess:
+    def __init__(self, command: list[str]) -> None:
+        self._process = subprocess.Popen(
+            command,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.DEVNULL,
+            env=_build_pdf_child_environment(),
+            close_fds=True,
+        )
+
+    @property
+    def pid(self) -> int | None:
+        return self._process.pid
+
+    @property
+    def exitcode(self) -> int | None:
+        return self._process.poll()
+
+    def is_alive(self) -> bool:
+        return self._process.poll() is None
+
+    def join(self, timeout: float | None = None) -> None:
+        with suppress(subprocess.TimeoutExpired):
+            self._process.wait(timeout=timeout)
+
+    def terminate(self) -> None:
+        self._process.terminate()
+
+    def kill(self) -> None:
+        self._process.kill()
+
+    def read_status(self) -> str:
+        if self._process.stdout is None:
+            return "failed"
+        output = self._process.stdout.read(256)
+        lines = output.decode("ascii", errors="replace").splitlines()
+        return lines[0] if lines else "failed"
+
+    def close(self) -> None:
+        if self._process.stdout is not None and not self._process.stdout.closed:
+            self._process.stdout.close()
+
+
 def _log_parser_execution_failure() -> None:
     logger.warning(
         "PDF parser execution failed",
@@ -220,6 +268,7 @@ class _PdfParserExecutions:
         max_output_bytes: int,
         max_memory_bytes: int = 536870912,
         cpu_limit_seconds: int = 60,
+        sandbox_required: bool = False,
         timeout_seconds: float,
         input_directory: PdfInputDirectory | None = None,
     ) -> Future[PdfExtractionResult]:
@@ -235,6 +284,7 @@ class _PdfParserExecutions:
                 max_output_bytes=max_output_bytes,
                 max_memory_bytes=max_memory_bytes,
                 cpu_limit_seconds=cpu_limit_seconds,
+                sandbox_required=sandbox_required,
                 timeout_seconds=timeout_seconds,
                 execution=record,
             )
@@ -637,15 +687,17 @@ def _extract_pdf_sync(
 
 
 def _pdf_process_entry(
-    status_pipe: Connection,
+    status_pipe: Any,
     source_path: str,
     result_path: str,
     max_input_bytes: int,
     max_pages: int,
     max_output_bytes: int,
     max_memory_bytes: int,
-    cpu_limit_seconds: int = 60,
+    cpu_limit_seconds: int,
+    sandbox_required: bool,
 ) -> None:
+    phase = "sandbox"
     try:
         if sys.platform.startswith("linux"):
             apply_pdf_parser_sandbox(
@@ -655,13 +707,14 @@ def _pdf_process_entry(
                 cpu_seconds=cpu_limit_seconds,
                 output_bytes=max_output_bytes * 6 + 65536,
             )
-        elif get_settings().app_env in {"staging", "production"}:
+        elif sandbox_required:
             raise ParserSandboxError(
                 "The configured production environment requires Linux isolation."
             )
         else:
             os.environ.clear()
 
+        phase = "parse"
         result = _extract_pdf_sync(
             Path(source_path),
             max_input_bytes=max_input_bytes,
@@ -681,6 +734,7 @@ def _pdf_process_entry(
                 {"page_number": page.page_number, "text": page.text} for page in result.pages
             ],
         }
+        phase = "write_result"
         output_descriptor = os.open(result_path, os.O_WRONLY | os.O_APPEND)
         with os.fdopen(output_descriptor, "w", encoding="utf-8") as result_file:
             json.dump(payload, result_file, ensure_ascii=False)
@@ -699,13 +753,96 @@ def _pdf_process_entry(
         if error.errno == errno.EFBIG:
             status_pipe.send("limit:PDF_OUTPUT_LIMIT_EXCEEDED")
         else:
-            status_pipe.send("failed")
+            status_pipe.send(f"failed:OSError:{error.errno}:{phase}")
     except InvalidPdfError:
         status_pipe.send("invalid")
-    except Exception:
-        status_pipe.send("failed")
+    except Exception as error:
+        status_pipe.send(f"failed:{type(error).__name__}")
     finally:
         status_pipe.close()
+
+
+class _PdfChildStatusOutput:
+    def send(self, message: str) -> None:
+        sys.stdout.write(f"{message}\n")
+        sys.stdout.flush()
+
+    def close(self) -> None:
+        return None
+
+
+def _pdf_process_cli() -> None:
+    status_output = _PdfChildStatusOutput()
+    if any(key.upper() not in _WINDOWS_PARSER_ENVIRONMENT_KEYS for key in os.environ):
+        status_output.send("sandbox_failed")
+        return
+
+    arguments = sys.argv[1:]
+    if len(arguments) != 8:
+        status_output.send("failed")
+        return
+    source_path, result_path, max_input, max_pages, max_output, max_memory, cpu_limit, required = (
+        arguments
+    )
+    _pdf_process_entry(
+        status_output,
+        source_path,
+        result_path,
+        int(max_input),
+        int(max_pages),
+        int(max_output),
+        int(max_memory),
+        int(cpu_limit),
+        required == "1",
+    )
+
+
+def _build_pdf_child_command(
+    source_path: Path,
+    result_path: Path,
+    *,
+    max_input_bytes: int,
+    max_pages: int,
+    max_output_bytes: int,
+    max_memory_bytes: int,
+    cpu_limit_seconds: int,
+    sandbox_required: bool,
+) -> list[str]:
+    project_root = Path(__file__).resolve().parents[3]
+    bootstrap = (
+        "import sys\n"
+        f"sys.path.insert(0, {str(project_root)!r})\n"
+        "try:\n"
+        " from backend.app.services.pdf_extraction import _pdf_process_cli\n"
+        " _pdf_process_cli()\n"
+        "except BaseException as error:\n"
+        " sys.stdout.write('bootstrap_failed:' + type(error).__name__ + '\\n')\n"
+        " sys.stdout.flush()"
+    )
+    return [
+        sys.executable,
+        "-I",
+        "-c",
+        bootstrap,
+        str(source_path),
+        str(result_path),
+        str(max_input_bytes),
+        str(max_pages),
+        str(max_output_bytes),
+        str(max_memory_bytes),
+        str(cpu_limit_seconds),
+        "1" if sandbox_required else "0",
+    ]
+
+
+def _build_pdf_child_environment() -> dict[str, str]:
+    if os.name != "nt":
+        return {}
+    return {key: os.environ[key] for key in _WINDOWS_PARSER_ENVIRONMENT_KEYS if key in os.environ}
+
+
+def _start_pdf_child(command: list[str]) -> _PdfChildProcess:
+    return _PdfChildProcess(command)
 
 
 def _run_pdf_process(
@@ -716,14 +853,13 @@ def _run_pdf_process(
     max_output_bytes: int,
     max_memory_bytes: int = 536870912,
     cpu_limit_seconds: int = 60,
+    sandbox_required: bool = False,
     timeout_seconds: float,
     execution: _ParserExecution | None = None,
 ) -> PdfExtractionResult:
     """Run untrusted PDF parsing in a child that can be terminated on timeout."""
 
     started_at = time.monotonic()
-    context = multiprocessing.get_context("spawn")
-    receive_pipe, send_pipe = context.Pipe(duplex=False)
     result_directory: Path | None = None
     process: Any | None = None
     process_started = False
@@ -732,29 +868,31 @@ def _run_pdf_process(
         result_directory = Path(tempfile.mkdtemp(prefix="forgestruct-pdf-result-"))
         result_path = result_directory / "result.json"
         result_path.touch(mode=0o600, exist_ok=False)
-        process = context.Process(
-            target=_pdf_process_entry,
-            args=(
-                send_pipe,
-                str(path),
-                str(result_path),
-                max_input_bytes,
-                max_pages,
-                max_output_bytes,
-                max_memory_bytes,
-                cpu_limit_seconds,
-            ),
+        command = _build_pdf_child_command(
+            path,
+            result_path,
+            max_input_bytes=max_input_bytes,
+            max_pages=max_pages,
+            max_output_bytes=max_output_bytes,
+            max_memory_bytes=max_memory_bytes,
+            cpu_limit_seconds=cpu_limit_seconds,
+            sandbox_required=sandbox_required,
         )
+        if sys.platform.startswith("linux"):
+            try:
+                prevent_parent_process_inspection()
+            except ParserSandboxError:
+                raise PdfProcessingInfrastructureError(
+                    "The service process could not be isolated from the PDF parser."
+                ) from None
         try:
-            process.start()
+            process = _start_pdf_child(command)
             process_started = True
         except Exception:
-            process_started = getattr(process, "pid", None) is not None
             raise PdfProcessingInfrastructureError(
                 "The isolated PDF processor could not be started."
             ) from None
 
-        send_pipe.close()
         remaining_timeout = max(0.0, timeout_seconds - (time.monotonic() - started_at))
         process.join(remaining_timeout)
         if process.is_alive():
@@ -774,10 +912,7 @@ def _run_pdf_process(
                 "PDF parser output exceeded the configured file-size limit.",
             )
 
-        try:
-            result_status = receive_pipe.recv() if receive_pipe.poll() else "failed"
-        except (EOFError, OSError):
-            result_status = "failed"
+        result_status = process.read_status()
 
         if time.monotonic() - started_at > timeout_seconds:
             raise PdfResourceLimitError(
@@ -798,6 +933,11 @@ def _run_pdf_process(
         if result_status == "sandbox_failed":
             raise PdfProcessingInfrastructureError(
                 "The Linux PDF parser sandbox could not be established."
+            )
+        if result_status.startswith(("failed:", "bootstrap_failed:")):
+            failure_type = result_status.partition(":")[2]
+            raise PdfProcessingInfrastructureError(
+                f"The isolated PDF processor failed safely ({failure_type})."
             )
         if result_status != "complete":
             raise PdfProcessingInfrastructureError(
@@ -829,15 +969,9 @@ def _run_pdf_process(
             cleanup_error, child_alive, process_handle_closed = _cleanup_pdf_process(
                 process,
                 process_started,
-                receive_pipe,
-                send_pipe,
             )
         else:
-            for pipe in (receive_pipe, send_pipe):
-                try:
-                    pipe.close()
-                except Exception as error:
-                    cleanup_error = cleanup_error or error
+            cleanup_error = None
         if child_alive:
             if execution is None:
                 _PARSER_EXECUTIONS.adopt_unowned_child(process, result_directory)
@@ -891,8 +1025,6 @@ def _run_pdf_process(
 def _cleanup_pdf_process(
     process: Any,
     process_started: bool,
-    receive_pipe: Any,
-    send_pipe: Any,
 ) -> tuple[Exception | None, bool, bool]:
     cleanup_errors: list[Exception] = []
     child_alive = False
@@ -944,12 +1076,6 @@ def _cleanup_pdf_process(
             except Exception as error:
                 cleanup_errors.append(error)
 
-    for pipe in (receive_pipe, send_pipe):
-        try:
-            pipe.close()
-        except Exception as error:
-            cleanup_errors.append(error)
-
     if not child_alive:
         try:
             process.close()
@@ -975,6 +1101,7 @@ async def extract_pdf(
         max_output_bytes=effective_settings.processing_pdf_max_output_bytes,
         max_memory_bytes=effective_settings.processing_pdf_max_memory_bytes,
         cpu_limit_seconds=effective_settings.processing_pdf_cpu_limit_seconds,
+        sandbox_required=effective_settings.app_env in {"staging", "production"},
         timeout_seconds=effective_settings.processing_pdf_timeout_seconds,
         input_directory=input_directory,
     )

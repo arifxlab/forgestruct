@@ -21,10 +21,10 @@ _LANDLOCK_RULE_PATH_BENEATH = 1
 _LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
 _LANDLOCK_ACCESS_FS_READ_FILE = 1 << 2
 _LANDLOCK_ACCESS_FS_READ_DIR = 1 << 3
-_LANDLOCK_ACCESS_FS_MAKE_REG = 1 << 8
 _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
 _PR_SET_NO_NEW_PRIVS = 38
+_PR_SET_DUMPABLE = 4
 _SCMP_ACT_ALLOW = 0x7FFF0000
 _SCMP_ACT_ERRNO = 0x00050000
 _SCMP_FLTATR_CTL_NNP = 2
@@ -55,6 +55,16 @@ def _landlock_syscall(libc: Any, number: int, *arguments: Any) -> int:
     if result < 0:
         _raise_errno("apply filesystem restrictions")
     return int(result)
+
+
+def prevent_parent_process_inspection() -> None:
+    """Prevent same-UID parser children from reading the service process via procfs."""
+
+    if not sys.platform.startswith("linux"):
+        raise ParserSandboxError("Parent process isolation requires Linux.")
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
+        _raise_errno("disable parent process inspection")
 
 
 def _set_resource_limits(
