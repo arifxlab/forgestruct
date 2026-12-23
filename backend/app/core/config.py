@@ -98,6 +98,8 @@ class Settings(BaseSettings):
     processing_docx_max_output_bytes: int = Field(default=20971520, gt=0)
     processing_docx_max_blocks: int = Field(default=100000, gt=0)
     processing_docx_max_table_cells: int = Field(default=100000, gt=0)
+    processing_docx_max_memory_bytes: int = Field(default=536870912, gt=0)
+    processing_docx_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
     processing_docx_timeout_seconds: float = Field(
         default=120.0,
         gt=0.0,
@@ -120,6 +122,8 @@ class Settings(BaseSettings):
     processing_xlsx_max_xml_depth: int = Field(default=128, gt=0, le=512)
     processing_xlsx_max_row: int = Field(default=100000, gt=0, le=1048576)
     processing_xlsx_max_column: int = Field(default=16384, gt=0, le=16384)
+    processing_xlsx_max_memory_bytes: int = Field(default=536870912, gt=0)
+    processing_xlsx_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
     processing_xlsx_timeout_seconds: float = Field(
         default=120.0,
         gt=0.0,

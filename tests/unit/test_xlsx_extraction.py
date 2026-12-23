@@ -1,5 +1,6 @@
 import asyncio
 import struct
+import sys
 import threading
 import warnings
 from datetime import datetime
@@ -809,35 +810,29 @@ def test_parser_rejects_duplicate_zip_entries(tmp_path: Path) -> None:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("wait_exit", ["cancel", "timeout"])
-async def test_wait_exit_keeps_parser_slot_and_temporary_directory_until_thread_exits(
+async def test_cancel_or_timeout_reaps_parser_process_before_releasing_resources(
     monkeypatch: pytest.MonkeyPatch,
     wait_exit: str,
 ) -> None:
-    started = threading.Event()
-    release = threading.Event()
     monkeypatch.setattr(xlsx_extraction_module, "_PARSER_ADMISSION", threading.BoundedSemaphore(1))
-
-    def blocked_parser(path: Path, *, settings: Settings) -> XlsxExtractionResult:
-        del path, settings
-        started.set()
-        release.wait(timeout=5)
-        return XlsxExtractionResult(
-            metadata=xlsx_extraction_module.XlsxWorkbookMetadata(
-                title=None,
-                creator=None,
-                created=None,
-                modified=None,
-                date_system="1900",
-            ),
-            worksheets=(),
-        )
-
-    monkeypatch.setattr(xlsx_extraction_module, "_extract_xlsx_sync", blocked_parser)
     input_directory = XlsxInputDirectory()
     xlsx_path = input_directory.path / "asset.xlsx"
     xlsx_path.write_bytes(b"not parsed by this controlled test")
+    marker = input_directory.path / "parser-started"
+    command = [
+        sys.executable,
+        "-c",
+        "import sys,time; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text('started'); time.sleep(30)",
+        str(marker),
+    ]
+    monkeypatch.setattr(
+        xlsx_extraction_module,
+        "build_parser_command",
+        lambda *_args, **_kwargs: command,
+    )
     parser_settings = settings(
-        processing_xlsx_timeout_seconds=0.01 if wait_exit == "timeout" else 120.0
+        processing_xlsx_timeout_seconds=0.5 if wait_exit == "timeout" else 120.0
     )
     task = asyncio.create_task(
         extract_xlsx(
@@ -846,19 +841,19 @@ async def test_wait_exit_keeps_parser_slot_and_temporary_directory_until_thread_
             input_directory=input_directory,
         )
     )
-    try:
-        assert await asyncio.to_thread(started.wait, 2)
-        if wait_exit == "cancel":
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-        else:
-            with pytest.raises(XlsxResourceLimitError, match="time limit"):
-                await task
-        assert input_directory.path.exists()
-        assert not xlsx_extraction_module._PARSER_ADMISSION.acquire(blocking=False)
-    finally:
-        release.set()
+    for _ in range(100):
+        if marker.is_file():
+            break
+        await asyncio.sleep(0.01)
+    assert marker.is_file()
+    assert input_directory.path.exists()
+    if wait_exit == "cancel":
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    else:
+        with pytest.raises(XlsxResourceLimitError, match="time limit"):
+            await task
 
     for _ in range(100):
         if not input_directory.path.exists():

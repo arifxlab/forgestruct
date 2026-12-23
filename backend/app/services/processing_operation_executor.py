@@ -49,6 +49,7 @@ from backend.app.services.docx_asset_extraction import extract_file_asset_docx
 from backend.app.services.docx_extraction import (
     DocxExtractionResult,
     DocxParserOverloadedError,
+    DocxProcessingInfrastructureError,
     DocxResourceLimitError,
     InvalidDocxError,
     UnsupportedDocxError,
@@ -202,6 +203,7 @@ from backend.app.services.xlsx_extraction import (
     UnsupportedXlsxError,
     XlsxExtractionResult,
     XlsxParserOverloadedError,
+    XlsxProcessingInfrastructureError,
     XlsxResourceLimitError,
 )
 from backend.app.validation.client import ValidationBrokerClientError
@@ -671,6 +673,12 @@ def _classify_failure(
                 "XLSX_PARSER_OVERLOADED",
                 "XLSX parser capacity is temporarily unavailable.",
             )
+        if isinstance(error, XlsxProcessingInfrastructureError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "XLSX_PROCESSING_INFRASTRUCTURE_ERROR",
+                "XLSX parser isolation failed temporarily.",
+            )
         if isinstance(error, XlsxResourceLimitError):
             return (
                 ProcessingFailureDisposition.PERMANENT,
@@ -722,6 +730,12 @@ def _classify_failure(
                 ProcessingFailureDisposition.RETRYABLE,
                 "DOCX_PARSER_OVERLOADED",
                 "DOCX parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, DocxProcessingInfrastructureError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "DOCX_PROCESSING_INFRASTRUCTURE_ERROR",
+                "DOCX parser isolation failed temporarily.",
             )
         if isinstance(error, DocxResourceLimitError):
             return (

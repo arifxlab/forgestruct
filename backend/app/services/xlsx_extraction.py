@@ -1,14 +1,17 @@
 import asyncio
 import json
+import os
 import posixpath
 import re
+import signal
 import stat
+import sys
 import tempfile
 import threading
 import zlib
 from concurrent.futures import Future, ThreadPoolExecutor
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from datetime import date, datetime, time
 from decimal import Decimal, InvalidOperation
 from io import BytesIO
@@ -32,6 +35,20 @@ from openpyxl.utils.datetime import (  # type: ignore[import-untyped]
 )
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.services.parser_process import (
+    ParserProcessCancelled,
+    ParserProcessError,
+    ParserProcessTimeout,
+    build_parser_command,
+    read_parser_result,
+    run_parser_process,
+    write_parser_result,
+)
+from backend.app.services.parser_sandbox import (
+    ParserSandboxError,
+    apply_office_parser_sandbox,
+    prevent_parent_process_inspection,
+)
 from backend.app.services.zip_archive_safety import (
     ZipArchiveDuplicateEntryError,
     ZipArchiveEncryptedError,
@@ -46,6 +63,9 @@ _PARSER_EXECUTOR = ThreadPoolExecutor(
     thread_name_prefix="forgestruct-xlsx-parser",
 )
 _PARSER_ADMISSION = threading.BoundedSemaphore(_PARSER_MAX_CONCURRENT)
+_PARSER_STATE_LOCK = threading.Lock()
+_PARSER_ACTIVE: dict[Future[Any], threading.Event] = {}
+_PARSER_ACCEPTING = True
 _MAIN_NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 _REL_NS = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 _PACKAGE_REL_NS = "http://schemas.openxmlformats.org/package/2006/relationships"
@@ -102,6 +122,14 @@ class XlsxParserOverloadedError(XlsxExtractionError):
     """Raised when all bounded XLSX parser slots are in use."""
 
 
+class XlsxParserAdmissionClosedError(XlsxExtractionError):
+    """Raised when XLSX parser admission is closed for worker shutdown."""
+
+
+class XlsxProcessingInfrastructureError(XlsxExtractionError):
+    """Raised when isolated XLSX parsing cannot start, finish, or clean up safely."""
+
+
 @dataclass(frozen=True, slots=True)
 class XlsxCell:
     row_index: int
@@ -139,6 +167,25 @@ class XlsxWorkbookMetadata:
 class XlsxExtractionResult:
     metadata: XlsxWorkbookMetadata
     worksheets: tuple[XlsxWorksheet, ...]
+
+
+@dataclass(frozen=True, slots=True)
+class _XlsxParserSettings:
+    processing_xlsx_max_input_bytes: int
+    processing_xlsx_max_archive_entries: int
+    processing_xlsx_max_archive_uncompressed_bytes: int
+    processing_xlsx_max_archive_member_bytes: int
+    processing_xlsx_max_worksheets: int
+    processing_xlsx_max_shared_strings_bytes: int
+    processing_xlsx_max_defined_names: int
+    processing_xlsx_max_xml_depth: int
+    processing_xlsx_max_styles: int
+    processing_xlsx_max_shared_strings: int
+    processing_xlsx_max_cells: int
+    processing_xlsx_max_output_bytes: int
+    processing_xlsx_max_row: int
+    processing_xlsx_max_column: int
+    processing_xlsx_max_cell_content_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -1217,7 +1264,7 @@ def _read_worksheet_cells(
 def _extract_xlsx_sync(
     path: Path,
     *,
-    settings: Settings,
+    settings: _XlsxParserSettings,
 ) -> XlsxExtractionResult:
     package = _validate_archive(
         path,
@@ -1348,6 +1395,306 @@ def _extract_xlsx_sync(
             workbook.close()
 
 
+def _xlsx_result_from_payload(
+    result: Any,
+    *,
+    settings: _XlsxParserSettings,
+) -> XlsxExtractionResult:
+    if not isinstance(result, dict) or set(result) != {"metadata", "worksheets"}:
+        raise ValueError("Invalid XLSX result fields.")
+    raw_metadata = result["metadata"]
+    metadata_fields = set(XlsxWorkbookMetadata.__dataclass_fields__)
+    if not isinstance(raw_metadata, dict) or set(raw_metadata) != metadata_fields:
+        raise ValueError("Invalid XLSX metadata.")
+    if any(
+        value is not None and not isinstance(value, str)
+        for name, value in raw_metadata.items()
+        if name != "date_system"
+    ) or raw_metadata["date_system"] not in {"1900", "1904"}:
+        raise ValueError("Invalid XLSX metadata values.")
+    metadata = XlsxWorkbookMetadata(**raw_metadata)
+
+    raw_worksheets = result["worksheets"]
+    if (
+        not isinstance(raw_worksheets, list)
+        or len(raw_worksheets) > settings.processing_xlsx_max_worksheets
+    ):
+        raise ValueError("Invalid XLSX worksheet list.")
+    worksheets: list[XlsxWorksheet] = []
+    total_cells = 0
+    worksheet_fields = set(XlsxWorksheet.__dataclass_fields__)
+    cell_fields = set(XlsxCell.__dataclass_fields__)
+    for ordinal, worksheet in enumerate(raw_worksheets):
+        if not isinstance(worksheet, dict) or set(worksheet) != worksheet_fields:
+            raise ValueError("Invalid XLSX worksheet.")
+        if (
+            type(worksheet["ordinal"]) is not int
+            or worksheet["ordinal"] != ordinal
+            or not isinstance(worksheet["name"], str)
+            or worksheet["visibility"] not in {"visible", "hidden", "veryHidden"}
+        ):
+            raise ValueError("Invalid XLSX worksheet values.")
+        for bound in ("min_row", "max_row", "min_column", "max_column"):
+            value = worksheet[bound]
+            if value is not None and type(value) is not int:
+                raise ValueError("Invalid XLSX worksheet bounds.")
+        for minimum, maximum, configured_maximum in (
+            (worksheet["min_row"], worksheet["max_row"], settings.processing_xlsx_max_row),
+            (
+                worksheet["min_column"],
+                worksheet["max_column"],
+                settings.processing_xlsx_max_column,
+            ),
+        ):
+            if (minimum is None) != (maximum is None):
+                raise ValueError("Invalid XLSX worksheet bounds.")
+            if minimum is not None and (
+                minimum < 1 or maximum is None or maximum < minimum or maximum > configured_maximum
+            ):
+                raise ValueError("XLSX worksheet bounds exceed their configured limits.")
+        raw_cells = worksheet["cells"]
+        if not isinstance(raw_cells, list):
+            raise ValueError("Invalid XLSX worksheet cells.")
+        total_cells += len(raw_cells)
+        if total_cells > settings.processing_xlsx_max_cells:
+            raise ValueError("XLSX result exceeds its cell limit.")
+        cells: list[XlsxCell] = []
+        for cell in raw_cells:
+            if not isinstance(cell, dict) or set(cell) != cell_fields:
+                raise ValueError("Invalid XLSX cell.")
+            if (
+                type(cell["row_index"]) is not int
+                or type(cell["column_index"]) is not int
+                or not 1 <= cell["row_index"] <= settings.processing_xlsx_max_row
+                or not 1 <= cell["column_index"] <= settings.processing_xlsx_max_column
+                or not isinstance(cell["coordinate"], str)
+                or cell["coordinate"]
+                != f"{get_column_letter(cell['column_index'])}{cell['row_index']}"
+                or not isinstance(cell["value_type"], str)
+                or (cell["formula"] is not None and not isinstance(cell["formula"], str))
+                or (
+                    cell["cached_value_type"] is not None
+                    and not isinstance(cell["cached_value_type"], str)
+                )
+            ):
+                raise ValueError("Invalid XLSX cell values.")
+            for value_name in ("value", "cached_value"):
+                value = cell[value_name]
+                if value is not None and not isinstance(value, (str, bool)):
+                    raise ValueError("Invalid XLSX cell content.")
+            cells.append(XlsxCell(**cell))
+        worksheets.append(
+            XlsxWorksheet(
+                ordinal=worksheet["ordinal"],
+                name=worksheet["name"],
+                visibility=worksheet["visibility"],
+                min_row=worksheet["min_row"],
+                max_row=worksheet["max_row"],
+                min_column=worksheet["min_column"],
+                max_column=worksheet["max_column"],
+                cells=tuple(cells),
+            )
+        )
+    return XlsxExtractionResult(metadata=metadata, worksheets=tuple(worksheets))
+
+
+def _xlsx_result_file_limit(settings: Settings) -> int:
+    return int(
+        settings.processing_xlsx_max_output_bytes * 6
+        + settings.processing_xlsx_max_cells * 192
+        + settings.processing_xlsx_max_worksheets * 256
+        + 65536
+    )
+
+
+def _run_xlsx_process(
+    path: Path,
+    *,
+    settings: Settings,
+    cancellation: threading.Event,
+) -> XlsxExtractionResult:
+    try:
+        source_stat = path.lstat()
+    except OSError as error:
+        raise InvalidXlsxError("The XLSX source cannot be inspected.") from error
+    if not stat.S_ISREG(source_stat.st_mode):
+        raise InvalidXlsxError("The XLSX source must be a regular file.")
+
+    result_path = path.parent / "parser-result.json"
+    try:
+        result_path.touch(mode=0o600, exist_ok=False)
+    except OSError:
+        raise XlsxProcessingInfrastructureError(
+            "The isolated XLSX result file could not be prepared."
+        ) from None
+
+    parser_settings = _XlsxParserSettings(
+        **{field.name: getattr(settings, field.name) for field in fields(_XlsxParserSettings)}
+    )
+    limits = {
+        field.name: getattr(parser_settings, field.name) for field in fields(_XlsxParserSettings)
+    }
+    result_file_limit = _xlsx_result_file_limit(settings)
+    required = settings.app_env in {"staging", "production"}
+    if sys.platform.startswith("linux"):
+        try:
+            prevent_parent_process_inspection()
+        except ParserSandboxError:
+            raise XlsxProcessingInfrastructureError(
+                "The service process could not be isolated from the XLSX parser."
+            ) from None
+
+    command = build_parser_command(
+        "backend.app.services.xlsx_extraction",
+        "_xlsx_process_cli",
+        [
+            str(path),
+            str(result_path),
+            json.dumps(limits, separators=(",", ":")),
+            "1" if required else "0",
+            str(settings.processing_xlsx_max_memory_bytes),
+            str(settings.processing_xlsx_cpu_limit_seconds),
+            str(result_file_limit),
+        ],
+    )
+    try:
+        exit_code = run_parser_process(
+            command,
+            timeout_seconds=settings.processing_xlsx_timeout_seconds,
+            cancellation=cancellation,
+        )
+    except ParserProcessTimeout as error:
+        raise XlsxResourceLimitError(
+            "XLSX_PROCESSING_TIMEOUT",
+            "XLSX parsing exceeded the configured time limit.",
+        ) from error
+    except ParserProcessCancelled as error:
+        raise XlsxProcessingInfrastructureError(
+            "The XLSX parser was stopped during worker shutdown."
+        ) from error
+    except ParserProcessError as error:
+        raise XlsxProcessingInfrastructureError(
+            "The isolated XLSX processor could not start or finish safely."
+        ) from error
+
+    if exit_code == -getattr(signal, "SIGXCPU", -1):
+        raise XlsxResourceLimitError(
+            "XLSX_CPU_LIMIT_EXCEEDED",
+            "XLSX parsing exceeded the configured CPU time limit.",
+        )
+    if exit_code == -getattr(signal, "SIGXFSZ", -1):
+        raise XlsxResourceLimitError(
+            "XLSX_RESULT_LIMIT_EXCEEDED",
+            "XLSX parser result exceeded its file-size limit.",
+        )
+    if exit_code == -getattr(signal, "SIGKILL", -1):
+        raise XlsxResourceLimitError(
+            "XLSX_MEMORY_LIMIT_EXCEEDED",
+            "XLSX parsing exceeded its operating-system memory limit.",
+        )
+
+    try:
+        payload = read_parser_result(result_path, max_bytes=result_file_limit)
+        status = payload.get("status")
+        if status == "resource_limit":
+            error_code = payload.get("error_code")
+            message = payload.get("message")
+            if (
+                not isinstance(error_code, str)
+                or not re.fullmatch(r"[A-Z0-9_]{1,80}", error_code)
+                or not isinstance(message, str)
+                or len(message) > 512
+            ):
+                raise ValueError("Invalid XLSX resource-limit code.")
+            raise XlsxResourceLimitError(error_code, message)
+        if status == "unsupported":
+            message = payload.get("message")
+            if not isinstance(message, str) or len(message) > 512:
+                raise ValueError("Invalid XLSX unsupported-result message.")
+            raise UnsupportedXlsxError(message)
+        if status == "invalid":
+            message = payload.get("message")
+            if not isinstance(message, str) or len(message) > 512:
+                raise ValueError("Invalid XLSX error message.")
+            raise InvalidXlsxError(message)
+        if status == "sandbox_failed":
+            raise XlsxProcessingInfrastructureError(
+                "The required XLSX parser sandbox could not be established."
+            )
+        if status != "complete" or exit_code != 0:
+            raise XlsxProcessingInfrastructureError(
+                "The isolated XLSX processor failed to return a valid result."
+            )
+        return _xlsx_result_from_payload(payload.get("result"), settings=parser_settings)
+    except (OSError, ValueError, TypeError, KeyError, ParserProcessError):
+        raise XlsxProcessingInfrastructureError(
+            "The isolated XLSX processor returned an invalid result."
+        ) from None
+    finally:
+        with suppress(OSError):
+            result_path.unlink()
+
+
+def _xlsx_process_cli() -> None:
+    arguments = sys.argv[1:]
+    if len(arguments) != 7:
+        return
+    source_path, result_path, limits_json, required, memory_bytes, cpu_seconds, result_limit = (
+        arguments
+    )
+    result_file = Path(result_path)
+    try:
+        limits = json.loads(limits_json)
+        if not isinstance(limits, dict):
+            raise ValueError("Invalid parser limits.")
+        parser_settings = _XlsxParserSettings(**limits)
+        if sys.platform.startswith("linux"):
+            apply_office_parser_sandbox(
+                Path(source_path),
+                result_file,
+                memory_bytes=int(memory_bytes),
+                cpu_seconds=int(cpu_seconds),
+                output_bytes=int(result_limit),
+            )
+        elif required == "1":
+            raise ParserSandboxError("The configured environment requires Linux isolation.")
+        result = _extract_xlsx_sync(Path(source_path), settings=parser_settings)
+        write_parser_result(result_file, {"status": "complete", "result": result})
+    except XlsxResourceLimitError as error:
+        write_parser_result(
+            result_file,
+            {
+                "status": "resource_limit",
+                "error_code": error.error_code,
+                "message": str(error)[:512],
+            },
+        )
+    except UnsupportedXlsxError as error:
+        write_parser_result(
+            result_file,
+            {"status": "unsupported", "message": str(error)[:512]},
+        )
+    except InvalidXlsxError as error:
+        write_parser_result(result_file, {"status": "invalid", "message": str(error)[:512]})
+    except MemoryError:
+        write_parser_result(
+            result_file,
+            {"status": "resource_limit", "error_code": "XLSX_MEMORY_LIMIT_EXCEEDED"},
+        )
+    except ParserSandboxError:
+        write_parser_result(result_file, {"status": "sandbox_failed"})
+    except OSError as error:
+        if error.errno == getattr(os, "EFBIG", 27):
+            write_parser_result(
+                result_file,
+                {"status": "resource_limit", "error_code": "XLSX_RESULT_LIMIT_EXCEEDED"},
+            )
+        else:
+            write_parser_result(result_file, {"status": "failed"})
+    except Exception:
+        write_parser_result(result_file, {"status": "failed"})
+
+
 def _bridge_parser_future(
     future: Future[XlsxExtractionResult],
 ) -> asyncio.Future[XlsxExtractionResult]:
@@ -1386,19 +1733,27 @@ async def extract_xlsx(
     *,
     input_directory: XlsxInputDirectory,
 ) -> XlsxExtractionResult:
-    """Parse an XLSX on a bounded thread without blocking the async worker."""
+    """Parse an XLSX in a killable child without blocking the async worker."""
 
     effective_settings = settings or get_settings()
     if not _PARSER_ADMISSION.acquire(blocking=False):
         raise XlsxParserOverloadedError("All XLSX parser slots are currently occupied.")
 
+    cancellation = threading.Event()
     try:
         input_directory.transfer_to_parser()
-        future: Future[XlsxExtractionResult] = _PARSER_EXECUTOR.submit(
-            _extract_xlsx_sync,
-            path,
-            settings=effective_settings,
-        )
+        with _PARSER_STATE_LOCK:
+            if not _PARSER_ACCEPTING:
+                raise XlsxParserAdmissionClosedError(
+                    "XLSX parser admission is closed for worker shutdown."
+                )
+            future: Future[XlsxExtractionResult] = _PARSER_EXECUTOR.submit(
+                _run_xlsx_process,
+                path,
+                settings=effective_settings,
+                cancellation=cancellation,
+            )
+            _PARSER_ACTIVE[future] = cancellation
     except BaseException:
         _PARSER_ADMISSION.release()
         input_directory.cleanup_after_parser()
@@ -1408,6 +1763,8 @@ async def extract_xlsx(
         try:
             input_directory.cleanup_after_parser()
         finally:
+            with _PARSER_STATE_LOCK:
+                _PARSER_ACTIVE.pop(_future, None)
             _PARSER_ADMISSION.release()
 
     future.add_done_callback(release_parser_resources)
@@ -1418,7 +1775,38 @@ async def extract_xlsx(
             timeout=effective_settings.processing_xlsx_timeout_seconds,
         )
     except TimeoutError as exc:
+        cancellation.set()
         raise XlsxResourceLimitError(
             "XLSX_PROCESSING_TIMEOUT",
             "XLSX processing exceeded the configured time limit.",
         ) from exc
+    except asyncio.CancelledError:
+        cancellation.set()
+        raise
+    except XlsxExtractionError:
+        raise
+    except Exception as exc:
+        raise InvalidXlsxError("XLSX parsing failed.") from exc
+
+
+async def shutdown_xlsx_parser_executions(timeout_seconds: float = 5.0) -> int:
+    """Stop parser admission, terminate active children, and wait for their reaping."""
+
+    global _PARSER_ACCEPTING
+    with _PARSER_STATE_LOCK:
+        _PARSER_ACCEPTING = False
+        active = tuple(_PARSER_ACTIVE.items())
+    for _future, cancellation in active:
+        cancellation.set()
+    if not active:
+        return 0
+    wrapped = [asyncio.wrap_future(future) for future, _event in active]
+    try:
+        await asyncio.wait_for(
+            asyncio.gather(*wrapped, return_exceptions=True),
+            timeout=max(0.0, timeout_seconds),
+        )
+    except TimeoutError:
+        with _PARSER_STATE_LOCK:
+            return len(_PARSER_ACTIVE)
+    return 0
