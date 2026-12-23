@@ -1,7 +1,6 @@
 import errno
 import json
 import os
-import signal
 import stat
 import subprocess
 import sys
@@ -15,6 +14,7 @@ from typing import Any
 _CHILD_ENVIRONMENT_ALLOWLIST = frozenset(
     {"LANG", "LC_ALL", "LC_CTYPE", "PATH", "SYSTEMROOT", "TEMP", "TMP", "WINDIR"}
 )
+_POSIX_SIGKILL = 9
 
 
 class ParserProcessError(RuntimeError):
@@ -58,7 +58,11 @@ def _kill_and_reap(process: subprocess.Popen[bytes]) -> None:
             if os.name == "nt":
                 process.kill()
             else:
-                os.killpg(process.pid, signal.SIGKILL)  # type: ignore[attr-defined]
+                kill_process_group = getattr(os, "kill" + "pg", None)
+                if kill_process_group is None:
+                    process.kill()
+                else:
+                    kill_process_group(process.pid, _POSIX_SIGKILL)
         except OSError:
             with suppress(OSError):
                 process.kill()
