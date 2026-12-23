@@ -77,15 +77,16 @@ Verification for the earlier PDF/request-boundary increment (historical):
 | Backend unit suite | **PASS** — 943 passed, 19 skipped, 0 failed; 15 skips require Windows symlink privileges, and four Linux-only sandbox probes are intentionally skipped here |
 | Ruff lint and formatting | **PASS** — all checks passed; 325 files already formatted |
 | Mypy (`backend`) | **PASS** — no issues in 188 source files |
-| Linux Landlock/seccomp probes | **PENDING Linux CI** — Windows cannot demonstrate kernel policy enforcement |
+| Linux backend CI | **PASS** — run [51330563806](https://github.com/arifxlab/forgestruct/actions/runs/51330563806): 1,333 passed, 6 approved infrastructure skips, 0 failures/errors |
+| Linux Landlock/seccomp probes | **PASS** — all four PDF/Office adversarial cases executed, with 0 skips, failures, or errors in `backend-test-reports` |
 
 ### Parser sandbox implementation evidence
 
 The current M10 increments add `backend/app/services/parser_sandbox.py` and `backend/app/services/parser_process.py`. The shared Linux sandbox is applied inside PDF, DOCX, and XLSX parser children before they read untrusted documents. Compose drops Linux capabilities and sets PID limits for the API and parser-running workers; the API memory ceiling and parser-service `/tmp` tmpfs bounds accommodate the bounded parser input/output budget. The API image installs the `libseccomp2` runtime.
 
-Linux-only adversarial tests apply the same probes to PDF and Office parser policies: access to an unapproved staged file, `/etc/passwd`, `/proc/self/environ`, network socket creation, process creation, output beyond the file-size limit, memory beyond the address-space limit, and sustained CPU work. Cancellation/timeout tests verify that DOCX/XLSX children exit before their temporary input and admission slot are released. These kernel tests must execute on Linux; Windows skips are not evidence of enforcement. Linux CI execution remains the required proof for this increment. This is per-process containment, not a separate user namespace/container or certification against kernel/container escapes.
+Linux-only adversarial tests apply the same probes to PDF and Office parser policies: access to an unapproved staged file, `/etc/passwd`, `/proc/self/environ`, network socket creation, process creation, output beyond the file-size limit, memory beyond the address-space limit, and sustained CPU work. Cancellation/timeout tests verify that DOCX/XLSX children exit before their temporary input and admission slot are released. PR #11 backend CI run `51330563806` executed all four PDF/Office adversarial probe cases without skips or failures. This is per-process containment, not a separate user namespace/container or certification against kernel/container escapes.
 
-DOCX/XLSX regression tests exercise existing valid and invalid document cases through the new child-process boundary. The local Windows run confirms the parser API and lifecycle behavior but cannot demonstrate Landlock/seccomp enforcement; that evidence must come from the Linux backend CI job, which installs the `libseccomp2` runtime before running tests.
+DOCX/XLSX regression tests exercise existing valid and invalid document cases through the new child-process boundary. The local Windows run confirms the parser API and lifecycle behavior but cannot demonstrate Landlock/seccomp enforcement; the Linux backend CI job installs the `libseccomp2` runtime and supplies the kernel-policy evidence cited above.
 
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 
@@ -131,4 +132,4 @@ Severity reflects the current bounded local application design, not a production
 - **Medium:** The Linux parser sandbox covers PDF, DOCX, and XLSX, but transformation processes remain outside it. Automated staging-retention/reconciliation and general storage quotas are not implemented, and no malware scanning is provided.
 - **Low:** No global per-user/API rate limiter beyond existing authentication/admission controls; no representative performance/load benchmark.
 
-These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. The PDF and Office kernel controls still require Linux CI execution evidence and deployment verification. Deployments processing hostile files at scale must extend OS-level isolation to remaining parser/transformation processes and establish storage quotas plus operational malware/retention policies before production exposure.
+These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF and Office per-process kernel controls; production-host behavior, aggregate-capacity limits, and deployment configuration remain unverified. Deployments processing hostile files at scale must extend OS-level isolation to remaining parser/transformation processes and establish storage quotas plus operational malware/retention policies before production exposure.
