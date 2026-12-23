@@ -57,6 +57,8 @@ jobs:
           cache-dependency-glob: uv.lock
       - run: uv lock --check
       - run: uv sync --locked
+      - name: Install Linux parser sandbox runtime
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libseccomp2
       - uses: actions/setup-node@v4
         with:
           node-version: 22.12.0

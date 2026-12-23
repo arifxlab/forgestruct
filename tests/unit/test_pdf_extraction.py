@@ -1,11 +1,10 @@
 import asyncio
-import multiprocessing
 import shutil
+import sys
 import threading
 import time
 from concurrent.futures import Future
 from io import BytesIO
-from multiprocessing.connection import Connection
 from pathlib import Path
 from typing import Any
 
@@ -97,21 +96,6 @@ def create_extraction_result() -> PdfExtractionResult:
     )
 
 
-def _blocked_pdf_child_entry(
-    status_pipe: Connection,
-    _source_path: str,
-    _result_path: str,
-    _max_input_bytes: int,
-    _max_pages: int,
-    _max_output_bytes: int,
-    child_started: Any,
-    release_child: Any,
-) -> None:
-    child_started.set()
-    release_child.wait()
-    status_pipe.close()
-
-
 @pytest.mark.asyncio
 async def test_extract_pdf_metadata_page_count_and_text(
     tmp_path: Path,
@@ -127,6 +111,21 @@ async def test_extract_pdf_metadata_page_count_and_text(
     assert result.metadata.subject == "PDF extraction test"
     assert len(result.pages) == 1
     assert result.pages[0].page_number == 1
+    assert "Hello ForgeStruct PDF" in result.pages[0].text
+
+
+@pytest.mark.asyncio
+async def test_pdf_child_does_not_inherit_application_environment(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    pdf_path = tmp_path / "environment.pdf"
+    create_pdf(pdf_path)
+    monkeypatch.setenv("FORGESTRUCT_PARSER_SECRET_SENTINEL", "not-for-the-child")
+
+    result = await extract_pdf(pdf_path)
+
+    assert result.page_count == 1
     assert "Hello ForgeStruct PDF" in result.pages[0].text
 
 
@@ -256,24 +255,21 @@ def test_pdf_process_timeout_terminates_child_without_waiting_for_a_sleep(
         def close(self) -> None:
             assert not self.alive
 
-    real_pipe = multiprocessing.get_context("spawn").Pipe
     processes: list[FakeProcess] = []
 
-    class FakeContext:
-        def Pipe(self, *, duplex: bool) -> tuple[object, object]:
-            return real_pipe(duplex=duplex)
+    def start_fake_child(_command: list[str]) -> FakeProcess:
+        process = FakeProcess()
+        process.start()
+        processes.append(process)
+        return process
 
-        def Process(self, **_kwargs: object) -> FakeProcess:
-            process = FakeProcess()
-            processes.append(process)
-            return process
-
-    context = FakeContext()
-    monkeypatch.setattr(multiprocessing, "get_context", lambda _method: context)
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(PdfResourceLimitError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
@@ -315,7 +311,6 @@ def test_pdf_process_cleanup_reports_surviving_child_and_retains_result_director
             assert not self.alive
             self.closed = True
 
-    real_pipe = multiprocessing.get_context("spawn").Pipe
     original_mkdtemp = pdf_extraction.tempfile.mkdtemp
     result_paths: list[Path] = []
     processes: list[FakeProcess] = []
@@ -339,24 +334,23 @@ def test_pdf_process_cleanup_reports_surviving_child_and_retains_result_director
         if Path(path) in result_paths:
             cleanup_finished.set()
 
-    class FakeContext:
-        def Pipe(self, *, duplex: bool) -> tuple[object, object]:
-            return real_pipe(duplex=duplex)
+    def start_fake_child(_command: list[str]) -> FakeProcess:
+        process = FakeProcess()
+        process.start()
+        processes.append(process)
+        return process
 
-        def Process(self, **_kwargs: object) -> FakeProcess:
-            process = FakeProcess()
-            processes.append(process)
-            return process
-
-    monkeypatch.setattr(multiprocessing, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
     monkeypatch.setattr(pdf_extraction.tempfile, "mkdtemp", create_result_directory)
     monkeypatch.setattr(pdf_extraction.shutil, "rmtree", remove_result_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     started_at = time.monotonic()
     try:
         with pytest.raises(PdfResourceLimitError) as error:
             _run_pdf_process(
-                tmp_path / "unused.pdf",
+                source_path,
                 max_input_bytes=1,
                 max_pages=1,
                 max_output_bytes=1,
@@ -392,45 +386,30 @@ def test_pdf_process_cleanup_reports_surviving_child_and_retains_result_director
             shutil.rmtree(result_path, ignore_errors=True)
 
 
-def test_pdf_result_directory_failure_closes_both_pipes(
+def test_pdf_result_directory_failure_does_not_start_child(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    class FakePipe:
-        def __init__(self) -> None:
-            self.closed = False
-
-        def close(self) -> None:
-            self.closed = True
-
-    receive_pipe = FakePipe()
-    send_pipe = FakePipe()
-
-    class FakeContext:
-        def Pipe(self, *, duplex: bool) -> tuple[FakePipe, FakePipe]:
-            assert not duplex
-            return receive_pipe, send_pipe
-
-        def Process(self, **_kwargs: object) -> None:
-            raise AssertionError("process creation must follow result directory creation")
-
     def fail_to_create_directory(**_kwargs: object) -> str:
         raise OSError("temporary storage unavailable")
 
-    monkeypatch.setattr(multiprocessing, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(
+        pdf_extraction,
+        "_start_pdf_child",
+        lambda _command: pytest.fail("child startup must follow result directory creation"),
+    )
     monkeypatch.setattr(pdf_extraction.tempfile, "mkdtemp", fail_to_create_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(OSError, match="temporary storage unavailable"):
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
             timeout_seconds=1.0,
         )
-
-    assert receive_pipe.closed
-    assert send_pipe.closed
 
 
 def _track_result_directories(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
@@ -450,6 +429,19 @@ def _track_result_directories(monkeypatch: pytest.MonkeyPatch) -> list[Path]:
     return result_paths
 
 
+def _track_pdf_children(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    original_start = pdf_extraction._start_pdf_child
+    children: list[Any] = []
+
+    def start_child(command: list[str]) -> Any:
+        child = original_start(command)
+        children.append(child)
+        return child
+
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_child)
+    return children
+
+
 def test_real_pdf_child_timeout_is_reaped_and_result_directory_removed(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
@@ -457,7 +449,7 @@ def test_real_pdf_child_timeout_is_reaped_and_result_directory_removed(
     path = tmp_path / "timeout.pdf"
     create_pdf(path)
     result_paths = _track_result_directories(monkeypatch)
-    active_before = {process.pid for process in multiprocessing.active_children()}
+    child_processes = _track_pdf_children(monkeypatch)
 
     with pytest.raises(PdfResourceLimitError) as error:
         _run_pdf_process(
@@ -471,8 +463,8 @@ def test_real_pdf_child_timeout_is_reaped_and_result_directory_removed(
     assert error.value.error_code == "PDF_PROCESSING_TIMEOUT"
     assert result_paths
     assert all(not result_path.exists() for result_path in result_paths)
-    active_after = {process.pid for process in multiprocessing.active_children()}
-    assert active_after <= active_before
+    assert len(child_processes) == 1
+    assert all(not child.is_alive() and child.exitcode is not None for child in child_processes)
 
 
 @pytest.mark.asyncio
@@ -483,7 +475,7 @@ async def test_cancellation_waits_for_real_child_cleanup(
     path = tmp_path / "cancel.pdf"
     create_pdf(path)
     result_paths = _track_result_directories(monkeypatch)
-    active_before = {process.pid for process in multiprocessing.active_children()}
+    child_processes = _track_pdf_children(monkeypatch)
     settings = get_settings().model_copy(update={"processing_pdf_timeout_seconds": 0.000001})
     extraction = asyncio.create_task(extract_pdf(path, settings))
     await asyncio.sleep(0)
@@ -494,8 +486,8 @@ async def test_cancellation_waits_for_real_child_cleanup(
 
     assert result_paths
     assert all(not result_path.exists() for result_path in result_paths)
-    active_after = {process.pid for process in multiprocessing.active_children()}
-    assert active_after <= active_before
+    assert len(child_processes) == 1
+    assert all(not child.is_alive() and child.exitcode is not None for child in child_processes)
 
 
 @pytest.mark.asyncio
@@ -939,32 +931,18 @@ async def test_real_surviving_child_transfers_handle_and_directory_to_reaper(
     tmp_path: Path,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    context = multiprocessing.get_context("spawn")
-    child_started = context.Event()
-    release_child = context.Event()
+    child_started = tmp_path / "child-started"
+    release_child = tmp_path / "release-child"
     result_directories = _track_result_directories(monkeypatch)
     monkeypatch.setattr(pdf_extraction, "_PARSER_EXECUTION_MAX_WORKERS", 1)
     monkeypatch.setattr(pdf_extraction, "_PROCESS_CLEANUP_WAIT_SECONDS", 0.05)
     registry = pdf_extraction._PdfParserExecutions(max_workers=1, max_admitted=1)
     monkeypatch.setattr(pdf_extraction, "_PARSER_EXECUTIONS", registry)
 
-    class NonTerminatingProcess:
-        def __init__(self, process: Any) -> None:
-            self._process = process
+    class NonTerminatingProcess(pdf_extraction._PdfChildProcess):
+        def __init__(self, command: list[str]) -> None:
+            super().__init__(command)
             self.closed = False
-
-        @property
-        def pid(self) -> int | None:
-            return self._process.pid
-
-        def start(self) -> None:
-            self._process.start()
-
-        def join(self, timeout: float | None = None) -> None:
-            self._process.join(timeout=timeout)
-
-        def is_alive(self) -> bool:
-            return self._process.is_alive()
 
         def terminate(self) -> None:
             return None
@@ -973,34 +951,29 @@ async def test_real_surviving_child_transfers_handle_and_directory_to_reaper(
             return None
 
         def close(self) -> None:
-            self._process.close()
+            super().close()
             self.closed = True
 
     processes: list[NonTerminatingProcess] = []
-
-    class NonTerminatingContext:
-        def Pipe(self, *, duplex: bool) -> tuple[Any, Any]:
-            return context.Pipe(duplex=duplex)
-
-        def Process(self, *, target: Any, args: tuple[Any, ...]) -> NonTerminatingProcess:
-            process = context.Process(
-                target=target,
-                args=(*args, child_started, release_child),
-            )
-            wrapper = NonTerminatingProcess(process)
-            processes.append(wrapper)
-            return wrapper
-
+    script = (
+        "import pathlib,sys,time; "
+        "pathlib.Path(sys.argv[1]).touch(); "
+        "release=pathlib.Path(sys.argv[2]); "
+        "exec('while not release.exists(): time.sleep(0.01)')"
+    )
+    command = [sys.executable, "-I", "-c", script, str(child_started), str(release_child)]
     monkeypatch.setattr(
         pdf_extraction,
-        "_pdf_process_entry",
-        _blocked_pdf_child_entry,
+        "_build_pdf_child_command",
+        lambda *_args, **_kwargs: command,
     )
-    monkeypatch.setattr(
-        pdf_extraction.multiprocessing,
-        "get_context",
-        lambda _method: NonTerminatingContext(),
-    )
+
+    def start_nonterminating_child(_command: list[str]) -> NonTerminatingProcess:
+        process = NonTerminatingProcess(command)
+        processes.append(process)
+        return process
+
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_nonterminating_child)
 
     source = tmp_path / "surviving-child.pdf"
     create_pdf(source)
@@ -1008,7 +981,10 @@ async def test_real_surviving_child_transfers_handle_and_directory_to_reaper(
     extraction = asyncio.create_task(extract_pdf(source, settings))
 
     try:
-        assert await asyncio.to_thread(child_started.wait, 3.0)
+        deadline = time.monotonic() + 3.0
+        while not child_started.exists() and time.monotonic() < deadline:
+            await asyncio.sleep(0.01)
+        assert child_started.exists()
         with pytest.raises(PdfResourceLimitError) as error:
             await asyncio.wait_for(extraction, timeout=3.0)
         assert error.value.error_code == "PDF_PROCESSING_TIMEOUT"
@@ -1029,14 +1005,14 @@ async def test_real_surviving_child_transfers_handle_and_directory_to_reaper(
         )
         assert shutdown_record.__dict__["unresolved_child_survivor_count"] == 1
 
-        release_child.set()
+        release_child.touch()
         assert await pdf_extraction.drain_pdf_parser_executions(3.0) == 0
         assert child.closed
         assert result_directories and not result_directories[0].exists()
         assert registry.active_count() == 0
         assert registry.surviving_child_count() == 0
     finally:
-        release_child.set()
+        release_child.touch()
         await asyncio.gather(extraction, return_exceptions=True)
         await pdf_extraction.drain_pdf_parser_executions(3.0)
 
@@ -1133,21 +1109,18 @@ def test_parser_execution_completes_after_asyncio_run_closes_its_loop(
         asyncio.run(pdf_extraction.drain_pdf_parser_executions(1.0))
 
 
-@pytest.mark.parametrize("failure", ["startup", "ipc"])
-def test_process_start_and_ipc_failures_are_infrastructure_errors(
+@pytest.mark.parametrize("failure", ["startup", "missing_status"])
+def test_process_start_and_missing_status_are_infrastructure_errors(
     failure: str,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    real_pipe = multiprocessing.get_context("spawn").Pipe
-
     class FakeProcess:
         pid: int | None = None
 
-        def start(self) -> None:
-            if failure == "startup":
-                raise OSError("private operating system detail")
-            self.pid = 1
+        @property
+        def exitcode(self) -> int | None:
+            return 0 if self.pid is None else None
 
         def join(self, timeout: float | None = None) -> None:
             self.pid = None
@@ -1164,18 +1137,23 @@ def test_process_start_and_ipc_failures_are_infrastructure_errors(
         def close(self) -> None:
             return None
 
-    class FakeContext:
-        def Pipe(self, *, duplex: bool) -> tuple[object, object]:
-            return real_pipe(duplex=duplex)
+        def read_status(self) -> str:
+            return "failed"
 
-        def Process(self, **_kwargs: object) -> FakeProcess:
-            return FakeProcess()
+    def start_fake_child(_command: list[str]) -> FakeProcess:
+        if failure == "startup":
+            raise OSError("private operating system detail")
+        process = FakeProcess()
+        process.pid = 1
+        return process
 
-    monkeypatch.setattr(multiprocessing, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(PdfProcessingInfrastructureError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
@@ -1189,7 +1167,6 @@ def test_cleanup_failure_does_not_replace_primary_process_error(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
-    real_pipe = multiprocessing.get_context("spawn").Pipe
     primary_error = RuntimeError("primary join failure")
     registry = pdf_extraction._PdfParserExecutions(max_workers=1, max_admitted=1)
     monkeypatch.setattr(pdf_extraction, "_PARSER_EXECUTIONS", registry)
@@ -1199,8 +1176,9 @@ def test_cleanup_failure_does_not_replace_primary_process_error(
     class FakeProcess:
         pid: int | None = None
 
-        def start(self) -> None:
-            self.pid = 1
+        @property
+        def exitcode(self) -> int | None:
+            return 0 if self.pid is None else None
 
         def join(self, timeout: float | None = None) -> None:
             if self.pid is not None:
@@ -1225,21 +1203,20 @@ def test_cleanup_failure_does_not_replace_primary_process_error(
         original_rmtree(path, *args, **kwargs)
         directory_removed.set()
 
-    class FakeContext:
-        def Pipe(self, *, duplex: bool) -> tuple[object, object]:
-            return real_pipe(duplex=duplex)
+    def start_fake_child(_command: list[str]) -> FakeProcess:
+        process = FakeProcess()
+        process.pid = 1
+        processes.append(process)
+        return process
 
-        def Process(self, **_kwargs: object) -> FakeProcess:
-            process = FakeProcess()
-            processes.append(process)
-            return process
-
-    monkeypatch.setattr(multiprocessing, "get_context", lambda _method: FakeContext())
+    monkeypatch.setattr(pdf_extraction, "_start_pdf_child", start_fake_child)
     monkeypatch.setattr(pdf_extraction.shutil, "rmtree", remove_result_directory)
+    source_path = tmp_path / "unused.pdf"
+    source_path.write_bytes(b"synthetic PDF input")
 
     with pytest.raises(RuntimeError) as error:
         _run_pdf_process(
-            tmp_path / "unused.pdf",
+            source_path,
             max_input_bytes=1,
             max_pages=1,
             max_output_bytes=1,
