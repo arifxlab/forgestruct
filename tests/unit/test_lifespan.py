@@ -20,15 +20,21 @@ def build_settings() -> Settings:
 
 
 @pytest.mark.asyncio
-async def test_application_lifespan_drains_pdf_parser_before_closing_services(
+async def test_application_lifespan_restarts_and_drains_parsers_before_closing_services(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     settings = build_settings()
     events: list[str] = []
 
-    async def shutdown_parser_executions(timeout_seconds: float) -> int:
+    def start_docx_parser_executions() -> None:
+        events.append("start-docx")
+
+    def start_xlsx_parser_executions() -> None:
+        events.append("start-xlsx")
+
+    async def shutdown_parser_executions(parser_name: str, timeout_seconds: float) -> int:
         assert timeout_seconds == settings.processing_pdf_shutdown_drain_seconds
-        events.append("drain")
+        events.append(f"drain-{parser_name}")
         return 0
 
     async def close_redis() -> None:
@@ -41,8 +47,28 @@ async def test_application_lifespan_drains_pdf_parser_before_closing_services(
     monkeypatch.setattr(lifespan_module, "configure_logging", Mock())
     monkeypatch.setattr(
         lifespan_module,
+        "start_docx_parser_executions",
+        start_docx_parser_executions,
+    )
+    monkeypatch.setattr(
+        lifespan_module,
+        "start_xlsx_parser_executions",
+        start_xlsx_parser_executions,
+    )
+    monkeypatch.setattr(
+        lifespan_module,
         "shutdown_pdf_parser_executions",
-        shutdown_parser_executions,
+        lambda timeout: shutdown_parser_executions("pdf", timeout),
+    )
+    monkeypatch.setattr(
+        lifespan_module,
+        "shutdown_docx_parser_executions",
+        lambda timeout: shutdown_parser_executions("docx", timeout),
+    )
+    monkeypatch.setattr(
+        lifespan_module,
+        "shutdown_xlsx_parser_executions",
+        lambda timeout: shutdown_parser_executions("xlsx", timeout),
     )
     monkeypatch.setattr(lifespan_module, "close_redis_connection", close_redis)
     monkeypatch.setattr(lifespan_module, "dispose_database_engine", dispose_database)
@@ -50,4 +76,13 @@ async def test_application_lifespan_drains_pdf_parser_before_closing_services(
     async with lifespan_module.lifespan(FastAPI()):
         events.append("running")
 
-    assert events == ["running", "drain", "redis", "database"]
+    assert events == [
+        "start-docx",
+        "start-xlsx",
+        "running",
+        "drain-pdf",
+        "drain-docx",
+        "drain-xlsx",
+        "redis",
+        "database",
+    ]

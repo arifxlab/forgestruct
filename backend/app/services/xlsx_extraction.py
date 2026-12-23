@@ -1507,6 +1507,16 @@ def _xlsx_result_file_limit(settings: Settings) -> int:
     )
 
 
+def start_xlsx_parser_executions() -> None:
+    """Reopen parser admission after a clean service restart."""
+
+    global _PARSER_ACCEPTING
+    with _PARSER_STATE_LOCK:
+        if not _PARSER_ACCEPTING and _PARSER_ACTIVE:
+            raise RuntimeError("XLSX parser children remain active after shutdown.")
+        _PARSER_ACCEPTING = True
+
+
 def _run_xlsx_process(
     path: Path,
     *,

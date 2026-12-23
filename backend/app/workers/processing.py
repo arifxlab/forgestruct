@@ -10,7 +10,10 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import WorkerState, WorkerType
-from backend.app.services.docx_extraction import shutdown_docx_parser_executions
+from backend.app.services.docx_extraction import (
+    shutdown_docx_parser_executions,
+    start_docx_parser_executions,
+)
 from backend.app.services.pdf_extraction import shutdown_pdf_parser_executions
 from backend.app.services.processing_operation_executor import ProcessingExecutionResult
 from backend.app.services.processing_operation_worker import (
@@ -22,7 +25,10 @@ from backend.app.services.processing_worker_registry import (
     register_worker,
     set_worker_state,
 )
-from backend.app.services.xlsx_extraction import shutdown_xlsx_parser_executions
+from backend.app.services.xlsx_extraction import (
+    shutdown_xlsx_parser_executions,
+    start_xlsx_parser_executions,
+)
 
 logger = logging.getLogger("forgestruct.processing_worker")
 
@@ -110,6 +116,8 @@ async def run_worker() -> None:
     """Run the processing worker until SIGINT or SIGTERM requests shutdown."""
 
     settings = get_settings()
+    start_docx_parser_executions()
+    start_xlsx_parser_executions()
     configure_logging(settings.app_log_level)
     worker_id = str(uuid4())
     shutdown_event = asyncio.Event()

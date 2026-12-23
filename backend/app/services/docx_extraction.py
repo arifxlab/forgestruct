@@ -475,6 +475,16 @@ def _docx_result_file_limit(settings: Settings) -> int:
     )
 
 
+def start_docx_parser_executions() -> None:
+    """Reopen parser admission after a clean service restart."""
+
+    global _DOCX_PARSER_ACCEPTING
+    with _DOCX_PARSER_STATE_LOCK:
+        if not _DOCX_PARSER_ACCEPTING and _DOCX_PARSER_ACTIVE:
+            raise RuntimeError("DOCX parser children remain active after shutdown.")
+        _DOCX_PARSER_ACCEPTING = True
+
+
 def _run_docx_process(
     path: Path,
     *,
