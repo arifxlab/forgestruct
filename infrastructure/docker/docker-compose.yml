@@ -377,5 +377,3 @@ networks:
     driver: bridge
     internal: true
 # Validation executor containers use network_mode=none, not this broker bridge.
-
-
