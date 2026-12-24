@@ -105,6 +105,16 @@ def test_supports_custom_max_upload_size() -> None:
     assert settings.max_upload_size_bytes == 52428800
 
 
+def test_project_storage_quota_has_a_safe_default_and_bounded_override() -> None:
+    defaults = build_settings()
+    custom = build_settings(storage_project_quota_bytes=52428800)
+
+    assert defaults.storage_project_quota_bytes == 10737418240
+    assert custom.storage_project_quota_bytes == 52428800
+    with pytest.raises(ValidationError):
+        build_settings(storage_project_quota_bytes=1099511627777)
+
+
 def test_default_api_request_body_limit_is_one_mib() -> None:
     settings = build_settings()
 

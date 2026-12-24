@@ -15,6 +15,8 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
@@ -67,7 +69,7 @@ def create_worker_session_factory(
 
 
 @pytest.mark.asyncio
-async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
+async def test_xlsx_csv_request_recovers_serves_and_enforces_project_storage_quota(
     db_session: AsyncSession,
     tmp_path: Path,
 ) -> None:
@@ -375,6 +377,17 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
                 operation.lease_generation = 1
                 operation.lease_owner = "expired-worker"
                 operation.lease_expires_at = datetime.now(UTC) - timedelta(seconds=1)
+                recovered_intent = await session.scalar(
+                    select(StorageWriteIntent).where(
+                        StorageWriteIntent.transformation_id == transformation_id,
+                        StorageWriteIntent.object_kind
+                        == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    )
+                )
+                assert recovered_intent is not None
+                recovered_intent.state = StorageWriteIntentState.WRITING
+                recovered_intent.size_bytes = None
+                recovered_intent.write_started_at = datetime.now(UTC)
                 await session.commit()
 
             recovered_work = await worker.run_once()
@@ -409,6 +422,35 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
             assert replay_after_completion.status_code == 202
             assert replay_after_completion.json()["output_file_asset_id"] == str(output_asset_id)
 
+            settings.storage_project_quota_bytes = len(content) + 3 + len(expected_csv)
+            quota_limited_submission = await client.post(
+                f"/files/{source_asset_id}/xlsx-csv-transformations",
+                json=request_payload,
+                headers={"Idempotency-Key": "project-storage-quota"},
+            )
+            assert quota_limited_submission.status_code == 202
+            quota_transformation_id = UUID(quota_limited_submission.json()["id"])
+            quota_operation_id = UUID(quota_limited_submission.json()["processing_operation_id"])
+            quota_work = await worker.run_once()
+            assert quota_work is not None
+            assert quota_work.operation_id == quota_operation_id
+            assert quota_work.outcome == ProcessingExecutionOutcome.FAILED
+
+            async with session_factory() as session:
+                quota_operation = await session.get(ProcessingOperation, quota_operation_id)
+                quota_intent = await session.scalar(
+                    select(StorageWriteIntent).where(
+                        StorageWriteIntent.transformation_id == quota_transformation_id,
+                        StorageWriteIntent.object_kind
+                        == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    )
+                )
+                assert quota_operation is not None
+                assert quota_intent is not None
+                assert quota_operation.last_error_code == "PROJECT_STORAGE_QUOTA_EXCEEDED"
+                assert quota_intent.size_bytes == 0
+                assert quota_intent.state.value == "reserved"
+
             other_project_submission = await client.post(
                 f"/files/{other_asset_id}/xlsx-csv-transformations",
                 json={"worksheet_id": str(other_worksheet_id)},
@@ -440,6 +482,13 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
             output_asset = await session.get(FileAsset, output_asset_id)
             transformation = await session.get(XlsxCsvTransformation, transformation_id)
             operation = await session.get(ProcessingOperation, operation_id)
+            output_intent = await session.scalar(
+                select(StorageWriteIntent).where(
+                    StorageWriteIntent.transformation_id == transformation_id,
+                    StorageWriteIntent.object_kind
+                    == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                )
+            )
             cells = list(
                 await session.scalars(
                     select(XlsxExtractionCell)
@@ -451,6 +500,7 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
             assert output_asset is not None
             assert transformation is not None
             assert operation is not None
+            assert output_intent is not None
             assert transformation.project_id == project.id
             assert source_after.project_id == project.id
             assert source_after.original_filename == "report.xlsx"
@@ -462,6 +512,7 @@ async def test_xlsx_csv_request_recovers_and_serves_derived_asset(
             assert output_asset.original_extension == ".csv"
             assert output_asset.declared_media_type == "text/csv"
             assert output_asset.size_bytes == len(expected_csv)
+            assert output_intent.size_bytes == len(expected_csv)
             assert output_asset.sha256 == hashlib.sha256(expected_csv).hexdigest()
             assert output_asset.storage_key == str(transformation_id)
             assert transformation.source_file_asset_id == source_asset_id

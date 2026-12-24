@@ -25,6 +25,7 @@ from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.file_staging import StagedFile
+from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.storage.protocols import StorageBackend
 
 logger = get_logger(__name__)
@@ -225,6 +226,7 @@ async def register_staged_file(
     storage_backend: str,
     ingestion_batch_id: UUID | None = None,
     declared_media_type: str | None = None,
+    storage_project_quota_bytes: int = 10737418240,
 ) -> FileAsset:
     """Persist a staged file with compensating storage cleanup.
 
@@ -257,6 +259,12 @@ async def register_staged_file(
             raise ProjectNotFoundError("The requested project does not exist.")
         if project.status != ProjectStatus.ACTIVE:
             raise ProjectArchivedError("Files cannot be registered in an archived project.")
+        await ensure_project_storage_capacity(
+            session,
+            project_id=project_id,
+            additional_bytes=staged_file.size_bytes,
+            quota_bytes=storage_project_quota_bytes,
+        )
         if ingestion_batch_id is not None:
             batch = await session.scalar(
                 select(IngestionBatch)
@@ -279,6 +287,7 @@ async def register_staged_file(
                 backend=backend,
                 object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
                 object_key=storage_key,
+                size_bytes=staged_file.size_bytes,
                 project_id=project_id,
                 is_orphan_cleanup=True,
             )

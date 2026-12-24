@@ -321,6 +321,8 @@ async def complete_xlsx_csv_transformation(
                 transformation_id=result.transformation_id,
                 storage_backend=storage_backend_name,
                 storage_key=storage_key,
+                size_bytes=size_bytes,
+                quota_bytes=settings.storage_project_quota_bytes,
             )
 
         async def mark_intent_published() -> None:

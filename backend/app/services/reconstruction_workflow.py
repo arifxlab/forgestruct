@@ -46,6 +46,7 @@ from backend.app.models.reconstruction import (
 )
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.reconstruction_artifact_hashing import (
     DEFAULT_CANONICALIZATION_VERSION,
     DEFAULT_PAYLOAD_SCHEMA_VERSION,
@@ -2630,12 +2631,17 @@ async def reserve_generated_project_storage_intents(
     storage_backend: str,
     archive_intent_id: UUID,
     archive_storage_key: str,
+    archive_size_bytes: int,
     manifest_intent_id: UUID,
     manifest_storage_key: str,
+    manifest_size_bytes: int,
+    quota_bytes: int,
 ) -> tuple[StorageWriteIntent, StorageWriteIntent]:
     """Reserve deterministic project-owned storage identities for one fenced attempt."""
 
     _ensure_inactive_transaction(session, "Generated project storage reservation")
+    if archive_size_bytes <= 0 or manifest_size_bytes <= 0:
+        raise ReconstructionGenerationArtifactError("Generated output sizes must be positive.")
     async with session.begin():
         job = await _locked_job(session, job_id)
         checkpoint = await _checkpoint(session, job_id, ReconstructionStage.GENERATION)
@@ -2684,7 +2690,8 @@ async def reserve_generated_project_storage_intents(
         existing_intents = list(
             (
                 await session.scalars(
-                    select(StorageWriteIntent).where(
+                    select(StorageWriteIntent)
+                    .where(
                         or_(
                             StorageWriteIntent.id.in_((archive_intent_id, manifest_intent_id)),
                             and_(
@@ -2697,6 +2704,8 @@ async def reserve_generated_project_storage_intents(
                             ),
                         )
                     )
+                    .order_by(StorageWriteIntent.id)
+                    .with_for_update()
                 )
             ).all()
         )
@@ -2730,6 +2739,25 @@ async def reserve_generated_project_storage_intents(
                 raise ReconstructionGenerationArtifactError(
                     "Existing generated storage identities cannot be safely resumed."
                 )
+            for intent, expected_size in (
+                (archive_intent, archive_size_bytes),
+                (manifest_intent, manifest_size_bytes),
+            ):
+                if intent.size_bytes is None or (
+                    intent.state == StorageWriteIntentState.RESERVED and intent.size_bytes == 0
+                ):
+                    intent.size_bytes = expected_size
+                elif intent.size_bytes != expected_size:
+                    raise ReconstructionGenerationArtifactError(
+                        "Existing generated storage size does not match the output."
+                    )
+            await session.flush()
+            await ensure_project_storage_capacity(
+                session,
+                project_id=parent_project_id,
+                additional_bytes=0,
+                quota_bytes=quota_bytes,
+            )
             return archive_intent, manifest_intent
 
         archive_intent = StorageWriteIntent(
@@ -2737,6 +2765,7 @@ async def reserve_generated_project_storage_intents(
             backend=storage_backend,
             object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
             object_key=archive_storage_key,
+            size_bytes=archive_size_bytes,
             project_id=parent_project_id,
             reconstruction_job_id=job_id,
             state=StorageWriteIntentState.RESERVED,
@@ -2746,6 +2775,7 @@ async def reserve_generated_project_storage_intents(
             backend=storage_backend,
             object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
             object_key=manifest_storage_key,
+            size_bytes=manifest_size_bytes,
             project_id=parent_project_id,
             reconstruction_job_id=job_id,
             state=StorageWriteIntentState.RESERVED,
@@ -2758,6 +2788,12 @@ async def reserve_generated_project_storage_intents(
             raise ReconstructionGenerationArtifactError("Generated storage identities collide.")
         session.add_all((archive_intent, manifest_intent))
         await session.flush()
+        await ensure_project_storage_capacity(
+            session,
+            project_id=parent_project_id,
+            additional_bytes=0,
+            quota_bytes=quota_bytes,
+        )
         return archive_intent, manifest_intent
 
 
@@ -2842,10 +2878,14 @@ async def reserve_output_package_storage_intent(
     storage_backend: str,
     intent_id: UUID,
     storage_key: str,
+    size_bytes: int,
+    quota_bytes: int,
 ) -> StorageWriteIntent:
     """Reserve one immutable package object for the active package checkpoint."""
 
     _ensure_inactive_transaction(session, "Output package storage reservation")
+    if size_bytes <= 0:
+        raise ReconstructionGenerationArtifactError("Output package size must be positive.")
     async with session.begin():
         job = await _locked_job(session, job_id)
         checkpoint = await _checkpoint(session, job_id, ReconstructionStage.PACKAGING)
@@ -2928,18 +2968,41 @@ async def reserve_output_package_storage_intent(
                 raise ReconstructionGenerationArtifactError(
                     "Existing package storage identity cannot be safely resumed."
                 )
+            if existing_intent.size_bytes is None or (
+                existing_intent.state == StorageWriteIntentState.RESERVED
+                and existing_intent.size_bytes == 0
+            ):
+                existing_intent.size_bytes = size_bytes
+            elif existing_intent.size_bytes != size_bytes:
+                raise ReconstructionGenerationArtifactError(
+                    "Existing package storage size does not match the output."
+                )
+            await session.flush()
+            await ensure_project_storage_capacity(
+                session,
+                project_id=parent_project_id,
+                additional_bytes=0,
+                quota_bytes=quota_bytes,
+            )
             return existing_intent
         intent = StorageWriteIntent(
             id=intent_id,
             backend=storage_backend,
             object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
             object_key=storage_key,
+            size_bytes=size_bytes,
             project_id=parent_project_id,
             reconstruction_job_id=job_id,
             state=StorageWriteIntentState.RESERVED,
         )
         session.add(intent)
         await session.flush()
+        await ensure_project_storage_capacity(
+            session,
+            project_id=parent_project_id,
+            additional_bytes=0,
+            quota_bytes=quota_bytes,
+        )
         return intent
 
 

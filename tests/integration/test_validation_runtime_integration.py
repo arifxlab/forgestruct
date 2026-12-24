@@ -18,6 +18,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
+from backend.app.api import file_registration as file_registration_api
 from backend.app.api import reconstruction as reconstruction_api
 from backend.app.api.file_registration import get_staging_backend
 from backend.app.core.auth import create_access_token, get_auth_db_session, hash_password
@@ -30,6 +31,8 @@ from backend.app.models.enums import (
     ReconstructionMode,
     ReconstructionStage,
     ReconstructionStrategy,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
     WorkspaceRole,
 )
 from backend.app.models.file_asset import FileAsset
@@ -42,6 +45,7 @@ from backend.app.models.reconstruction import (
     ReconstructionRepairAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
@@ -576,6 +580,19 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
     runtime, _ = _configured_runtime(tmp_path / "docker-runtime")
     original_overrides = app.dependency_overrides.copy()
     schema: str | None = None
+    quota_error_types: list[str] = []
+    original_warning = file_registration_api.logger.warning
+
+    def capture_quota_warning(message: str, *args: object, **kwargs: object) -> None:
+        extra = kwargs.get("extra")
+        if isinstance(extra, dict) and extra.get("event") == "project_storage_quota_rejected":
+            quota_error_type = extra.get("quota_error_type")
+            if isinstance(quota_error_type, str):
+                quota_error_types.append(quota_error_type)
+            return
+        original_warning(message, *args, **kwargs)
+
+    monkeypatch.setattr(file_registration_api.logger, "warning", capture_quota_warning)
     database_engine: AsyncEngine | None = None
     database_url: str | None = None
     try:
@@ -589,6 +606,7 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                 "validation_broker_token": runtime.settings.broker_token,
             }
         )
+        default_storage_project_quota_bytes = settings.storage_project_quota_bytes
         database_url = settings.database_url.get_secret_value()
         schema, database_engine, session_factory = await _create_test_schema(settings)
         staging = LocalDurableStaging(Path(settings.staging_local_path))
@@ -965,6 +983,51 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             assert package_manifest["outcome"] == "partial"
             assert package_manifest["production_readiness_claim"] is False
 
+            async with session_factory() as session:
+                revision_record = await session.get(
+                    GeneratedProjectRevision,
+                    UUID(revision["id"]),
+                )
+                package_record = await session.get(OutputPackage, UUID(package["id"]))
+                assert revision_record is not None
+                assert package_record is not None
+                archive_intent = await session.get(
+                    StorageWriteIntent,
+                    revision_record.archive_write_intent_id,
+                )
+                manifest_intent = await session.get(
+                    StorageWriteIntent,
+                    revision_record.manifest_write_intent_id,
+                )
+                package_intent = await session.get(
+                    StorageWriteIntent,
+                    package_record.package_write_intent_id,
+                )
+                assert archive_intent is not None
+                assert manifest_intent is not None
+                assert package_intent is not None
+                assert archive_intent.size_bytes == revision_record.archive_size_bytes
+                assert manifest_intent.size_bytes == revision_record.manifest_size_bytes
+                assert package_intent.size_bytes == package_record.package_size_bytes
+
+            async with session_factory() as session:
+                active_storage_bytes = await session.scalar(
+                    select(func.coalesce(func.sum(FileAsset.size_bytes), 0)).where(
+                        FileAsset.project_id == project.id,
+                        FileAsset.status != FileAssetStatus.DELETED,
+                    )
+                )
+            settings.storage_project_quota_bytes = int(active_storage_bytes) + 1
+            probe_quota_log_start = len(quota_error_types)
+            probe_quota_response = await client.post(
+                f"/projects/{project.id}/files",
+                files={"upload": ("quota-probe.txt", b"x", "text/plain")},
+                headers={"Idempotency-Key": f"m12.9-quota-probe-{uuid4()}"},
+            )
+            assert probe_quota_response.status_code == 507
+            assert quota_error_types[probe_quota_log_start:] == ["ProjectStorageQuotaExceededError"]
+            settings.storage_project_quota_bytes = default_storage_project_quota_bytes
+
             analysis_only_response = await client.post(
                 f"/projects/{project.id}/reconstruction-projects/{reconstruction_project_id}/jobs",
                 json={
@@ -1087,12 +1150,58 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                     ".svg": "image/svg+xml",
                     ".woff2": "font/woff2",
                 }.get(extension, "application/octet-stream")
+                quota_log_start = len(quota_error_types)
                 upload_response = await client.post(
                     f"/projects/{project.id}/files",
                     files={"upload": (Path(source_path).name, content_bytes, content_type)},
                     headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
                 )
-                assert upload_response.status_code == 202, upload_response.text
+                unknown_intent_shapes: list[tuple[str, bool, bool, bool, bool, bool, bool]] = []
+                if upload_response.status_code != 202:
+                    async with session_factory() as session:
+                        unknown_intent_rows = (
+                            await session.execute(
+                                select(
+                                    StorageWriteIntent.state,
+                                    StorageWriteIntent.is_orphan_cleanup,
+                                    StorageWriteIntent.project_id,
+                                    StorageWriteIntent.file_asset_id,
+                                    StorageWriteIntent.registration_operation_id,
+                                    StorageWriteIntent.transformation_id,
+                                    StorageWriteIntent.reconstruction_job_id,
+                                ).where(
+                                    StorageWriteIntent.object_kind
+                                    == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                                    StorageWriteIntent.state != StorageWriteIntentState.PURGED,
+                                    StorageWriteIntent.size_bytes.is_(None),
+                                )
+                            )
+                        ).all()
+                    unknown_intent_shapes = [
+                        (
+                            state.value,
+                            is_orphan_cleanup,
+                            project_id is not None,
+                            file_asset_id is not None,
+                            registration_operation_id is not None,
+                            transformation_id is not None,
+                            reconstruction_job_id is not None,
+                        )
+                        for (
+                            state,
+                            is_orphan_cleanup,
+                            project_id,
+                            file_asset_id,
+                            registration_operation_id,
+                            transformation_id,
+                            reconstruction_job_id,
+                        ) in unknown_intent_rows
+                    ]
+                assert upload_response.status_code == 202, (
+                    f"{upload_response.text}; quota error types: "
+                    f"{quota_error_types[quota_log_start:]}; "
+                    f"unknown intent shapes: {unknown_intent_shapes}"
+                )
                 registration_id = UUID(upload_response.json()["id"])
                 registration_result = await registration_worker.run_once()
                 assert registration_result is not None

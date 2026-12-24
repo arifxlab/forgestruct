@@ -34,6 +34,7 @@ from backend.app.services.file_registration_admission import (
     StagingObjectAlreadyClaimedError,
     admit_file_registration,
 )
+from backend.app.services.project_storage_quota import ProjectStorageQuotaError
 from backend.app.services.storage_write_intents import (
     mark_registration_staging_published,
     mark_registration_staging_writing,
@@ -171,6 +172,7 @@ async def register_project_file_endpoint(
             storage_backend=settings.storage_backend,
             ingestion_batch_id=ingestion_batch_id,
             declared_media_type=upload.content_type,
+            storage_project_quota_bytes=settings.storage_project_quota_bytes,
         )
         # A matching idempotency replay returns the original operation.
         # Its original staged object must remain untouched.
@@ -180,6 +182,18 @@ async def register_project_file_endpoint(
         raise HTTPException(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Upload exceeds the configured maximum file size.",
+        ) from None
+    except ProjectStorageQuotaError as error:
+        logger.warning(
+            "File registration rejected by project storage quota",
+            extra={
+                "event": "project_storage_quota_rejected",
+                "quota_error_type": type(error).__name__,
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
+            detail="The project storage quota is unavailable or has been reached.",
         ) from None
     except ProjectNotFoundError:
         raise HTTPException(

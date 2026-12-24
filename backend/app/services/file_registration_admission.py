@@ -23,6 +23,7 @@ from backend.app.services.file_registration import (
     ProjectNotFoundError,
     _validate_metadata,
 )
+from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.registration_fingerprint import (
     build_registration_fingerprint,
 )
@@ -58,6 +59,7 @@ async def admit_file_registration(
     storage_backend: str,
     ingestion_batch_id: UUID | None = None,
     declared_media_type: str | None = None,
+    storage_project_quota_bytes: int = 10737418240,
 ) -> FileRegistrationOperation:
     """Persist a durable registration intent for an already-staged object.
 
@@ -238,6 +240,13 @@ async def admit_file_registration(
                 "Staged object content does not match its supplied metadata."
             )
 
+        await ensure_project_storage_capacity(
+            session,
+            project_id=project_id,
+            additional_bytes=actual_metadata.size_bytes,
+            quota_bytes=storage_project_quota_bytes,
+        )
+
         staging_intents = (
             await session.scalars(
                 select(StorageWriteIntent)
@@ -301,6 +310,7 @@ async def admit_file_registration(
                 backend=backend,
                 object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
                 object_key=operation.storage_key,
+                size_bytes=actual_metadata.size_bytes,
                 registration_operation_id=operation.id,
             )
         )

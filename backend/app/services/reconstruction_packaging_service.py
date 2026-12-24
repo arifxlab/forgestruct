@@ -27,6 +27,7 @@ from backend.app.models.reconstruction import (
 )
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.project_storage_quota import ProjectStorageQuotaExceededError
 from backend.app.services.reconstruction_generation_service import (
     _cleanup_old_unpublished_intents,
     _cleanup_unpublished_intent,
@@ -118,14 +119,22 @@ async def _record_package_failure(
                 stage=ReconstructionStage.PACKAGING,
                 attempt_number=attempt_number,
                 error_code=(
-                    "OUTPUT_PACKAGE_INPUT_INVALID"
-                    if isinstance(error, ReconstructionPackagingError)
-                    else "OUTPUT_PACKAGE_FAILED"
+                    "PROJECT_STORAGE_QUOTA_EXCEEDED"
+                    if isinstance(error, ProjectStorageQuotaExceededError)
+                    else (
+                        "OUTPUT_PACKAGE_INPUT_INVALID"
+                        if isinstance(error, ReconstructionPackagingError)
+                        else "OUTPUT_PACKAGE_FAILED"
+                    )
                 ),
                 error="Output package creation failed; no package was published.",
             )
-            if isinstance(error, ReconstructionPackagingError) or (
-                checkpoint.attempt_count >= checkpoint.max_attempts
+            if (
+                isinstance(
+                    error,
+                    (ProjectStorageQuotaExceededError, ReconstructionPackagingError),
+                )
+                or checkpoint.attempt_count >= checkpoint.max_attempts
             ):
                 await fail_reconstruction_job_after_stage(
                     session,
@@ -256,6 +265,8 @@ async def create_reconstruction_output_package(
                 storage_backend=effective_settings.storage_backend,
                 intent_id=intent_id,
                 storage_key=storage_key,
+                size_bytes=len(package_build.archive_bytes),
+                quota_bytes=effective_settings.storage_project_quota_bytes,
             )
         with TemporaryDirectory(prefix="forgestruct-package-") as temporary_directory:
             package_path = Path(temporary_directory) / "output-package.zip"

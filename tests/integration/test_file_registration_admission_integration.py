@@ -7,20 +7,30 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from backend.app.api.file_registration import get_staging_backend
+from backend.app.core.auth import create_access_token, get_auth_db_session, hash_password
 from backend.app.core.config import get_settings
-from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.db.session import AsyncSessionFactory, dispose_database_engine, get_db_session
+from backend.app.main import app
 from backend.app.models.enums import (
+    FileAssetStatus,
     FileRegistrationStatus,
     IngestionSourceType,
     IngestionStatus,
     ProjectStatus,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
+    WorkspaceRole,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
+from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.file_deletion import request_file_deletion
 from backend.app.services.file_registration_admission import (
     IdempotencyConflictError,
     IngestionBatchNotFoundError,
@@ -30,12 +40,19 @@ from backend.app.services.file_registration_admission import (
     StagingObjectAlreadyClaimedError,
     admit_file_registration,
 )
+from backend.app.services.project_storage_quota import (
+    ProjectStorageQuotaExceededError,
+    ProjectStorageUsageUnknownError,
+    ensure_project_storage_capacity,
+)
 from backend.app.services.storage_write_intents import (
     mark_registration_staging_published,
     mark_registration_staging_writing,
     reserve_registration_staging_intents,
 )
 from backend.app.staging.local import LocalDurableStaging
+from backend.app.staging.types import StagedObject
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -168,6 +185,9 @@ async def cleanup_committed_projects(
             )
         )
         await session.execute(
+            delete(StorageWriteIntent).where(StorageWriteIntent.project_id.in_(project_ids))
+        )
+        await session.execute(
             delete(FileRegistrationOperation).where(
                 FileRegistrationOperation.project_id.in_(project_ids)
             )
@@ -176,12 +196,30 @@ async def cleanup_committed_projects(
         await session.execute(delete(Workspace).where(Workspace.id == workspace_id))
 
 
+async def cleanup_staging_intents(staging_keys: set[str]) -> None:
+    if not staging_keys:
+        return
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            delete(StorageWriteIntent).where(
+                StorageWriteIntent.object_key.in_(staging_keys),
+                StorageWriteIntent.object_kind.in_(
+                    (
+                        StorageWriteIntentObjectKind.STAGING_INCOMING,
+                        StorageWriteIntentObjectKind.STAGING_READY,
+                    )
+                ),
+            )
+        )
+
+
 async def admit_with_independent_session(
     staging: LocalDurableStaging,
     *,
     project_id: UUID,
     staged_object,
     idempotency_key: str,
+    storage_project_quota_bytes: int = 10737418240,
 ) -> FileRegistrationOperation:
     async with AsyncSessionFactory() as session:
         return await admit_file_registration(
@@ -193,6 +231,7 @@ async def admit_with_independent_session(
             original_filename="concurrent.pdf",
             storage_backend="local",
             declared_media_type="application/pdf",
+            storage_project_quota_bytes=storage_project_quota_bytes,
         )
 
 
@@ -238,6 +277,14 @@ async def test_admission_persists_pending_operation_without_creating_asset(
 
     assert persisted_operation is not None
     assert persisted_operation.status == FileRegistrationStatus.PENDING
+    persistent_intent = await db_session.scalar(
+        select(StorageWriteIntent).where(
+            StorageWriteIntent.registration_operation_id == operation.id,
+            StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        )
+    )
+    assert persistent_intent is not None
+    assert persistent_intent.size_bytes == len(content)
 
     asset_count = await db_session.scalar(
         select(func.count()).select_from(FileAsset).where(FileAsset.project_id == project.id)
@@ -519,6 +566,93 @@ async def test_archived_project_rejects_new_registration_admission(
 
 
 @pytest.mark.asyncio(loop_scope="module")
+async def test_unknown_persistent_object_size_blocks_storage_admission(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(1)
+    project_id = project_ids[0]
+    staging_key: str | None = None
+    try:
+        async with AsyncSessionFactory() as session, session.begin():
+            session.add(
+                StorageWriteIntent(
+                    backend="local",
+                    object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                    object_key=str(uuid4()),
+                    project_id=project_id,
+                    is_orphan_cleanup=True,
+                    state=StorageWriteIntentState.WRITING,
+                    size_bytes=None,
+                )
+            )
+        staging = LocalDurableStaging(tmp_path / "staging")
+        staged_object = await make_staged_object(staging, b"quota cannot be verified")
+        staging_key = staged_object.staging_key
+
+        with pytest.raises(ProjectStorageUsageUnknownError):
+            await admit_with_independent_session(
+                staging,
+                project_id=project_id,
+                staged_object=staged_object,
+                idempotency_key="admission-unknown-storage-size",
+                storage_project_quota_bytes=1024,
+            )
+    finally:
+        await cleanup_committed_projects(workspace_id, project_ids)
+        if staging_key is not None:
+            await cleanup_staging_intents({staging_key})
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_deleted_asset_keeps_quota_reserved_until_storage_purge(
+    db_session: AsyncSession,
+) -> None:
+    project = await create_project(db_session)
+    asset = FileAsset(
+        project_id=project.id,
+        original_filename="deleted.pdf",
+        sha256="a" * 64,
+        size_bytes=9,
+        storage_backend="local",
+        storage_key=f"deleted/{uuid4()}",
+        status=FileAssetStatus.AVAILABLE,
+    )
+    db_session.add(asset)
+    await db_session.flush()
+    db_session.add(
+        StorageWriteIntent(
+            backend="local",
+            object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+            object_key=asset.storage_key,
+            file_asset_id=asset.id,
+            state=StorageWriteIntentState.PUBLISHED,
+            published_at=datetime.now(UTC),
+            size_bytes=asset.size_bytes,
+        )
+    )
+    await db_session.flush()
+
+    deletion_session = AsyncSession(
+        bind=db_session.bind,
+        expire_on_commit=False,
+        autoflush=False,
+        join_transaction_mode="create_savepoint",
+    )
+    try:
+        await request_file_deletion(deletion_session, asset.id)
+    finally:
+        await deletion_session.close()
+
+    with pytest.raises(ProjectStorageQuotaExceededError):
+        await ensure_project_storage_capacity(
+            db_session,
+            project_id=project.id,
+            additional_bytes=2,
+            quota_bytes=10,
+        )
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_concurrent_admission_with_same_idempotency_key_creates_one_operation(
     tmp_path: Path,
 ) -> None:
@@ -601,3 +735,127 @@ async def test_concurrent_admission_cannot_claim_staging_object_twice(
         assert operation_count == 1
     finally:
         await cleanup_committed_projects(workspace_id, project_ids)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_concurrent_admissions_cannot_exceed_project_storage_quota(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(1)
+    project_id = project_ids[0]
+    staging_keys: set[str] = set()
+    try:
+        staging = LocalDurableStaging(tmp_path / "staging")
+        staged_objects = [
+            await make_staged_object(staging, b"123456"),
+            await make_staged_object(staging, b"abcdef"),
+        ]
+        staging_keys = {staged.staging_key for staged in staged_objects}
+        results = await asyncio.gather(
+            *(
+                admit_with_independent_session(
+                    staging,
+                    project_id=project_id,
+                    staged_object=staged_object,
+                    idempotency_key=f"quota-concurrent-{index}",
+                    storage_project_quota_bytes=10,
+                )
+                for index, staged_object in enumerate(staged_objects)
+            ),
+            return_exceptions=True,
+        )
+
+        successful_operations = [
+            result for result in results if isinstance(result, FileRegistrationOperation)
+        ]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        assert len(successful_operations) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], ProjectStorageQuotaExceededError)
+    finally:
+        await cleanup_committed_projects(workspace_id, project_ids)
+        await cleanup_staging_intents(staging_keys)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_authenticated_empty_project_accepts_upload_through_registration_api(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(1)
+    project_id = project_ids[0]
+    settings = get_settings().model_copy(
+        update={
+            "storage_local_path": str(tmp_path / "storage"),
+            "staging_local_path": str(tmp_path / "staging"),
+        }
+    )
+    user = User(
+        email=f"quota-api-{uuid4()}@example.test",
+        password_hash=hash_password("quota-api-test-password"),
+    )
+    async with AsyncSessionFactory() as session:
+        session.add(user)
+        await session.flush()
+        user_id = user.id
+        session.add(
+            WorkspaceMembership(
+                workspace_id=workspace_id,
+                user_id=user_id,
+                role=WorkspaceRole.OWNER,
+            )
+        )
+        await session.commit()
+    authorization = {"Authorization": f"Bearer {create_access_token(user_id, settings)}"}
+
+    class RecordingStaging(LocalDurableStaging):
+        def __init__(self, path: Path) -> None:
+            super().__init__(path)
+            self.staging_keys: list[str] = []
+
+        async def stage(
+            self,
+            chunks: AsyncIterable[bytes],
+            staging_key: str,
+            max_size_bytes: int,
+        ) -> StagedObject:
+            self.staging_keys.append(staging_key)
+            return await super().stage(chunks, staging_key, max_size_bytes)
+
+    staging = RecordingStaging(Path(settings.staging_local_path))
+    original_overrides = app.dependency_overrides.copy()
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        async with AsyncSessionFactory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_auth_db_session] = override_session
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_staging_backend] = lambda: staging
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers=authorization,
+        ) as client:
+            response = await client.post(
+                f"/projects/{project_id}/files",
+                files={"upload": ("index.html", b"<html>ok</html>", "text/html")},
+                headers={"Idempotency-Key": "empty-project-quota-admission"},
+            )
+
+        assert response.status_code == 202, response.text
+    finally:
+        try:
+            async with AsyncSessionFactory() as session, session.begin():
+                await session.execute(
+                    delete(WorkspaceMembership).where(WorkspaceMembership.user_id == user_id)
+                )
+                await session.execute(delete(User).where(User.id == user_id))
+            await cleanup_committed_projects(workspace_id, project_ids)
+        finally:
+            try:
+                await cleanup_staging_intents(set(staging.staging_keys))
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(original_overrides)
