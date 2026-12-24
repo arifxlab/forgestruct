@@ -661,6 +661,12 @@ jobs:
       FORGESTRUCT_BACKUP_SET_RESTORE_TEST: "1"
       VALIDATION_TOKEN_SECRET_DIRECTORY: ${{ github.workspace }}/.backup-validation-${{ github.run_id }}-${{ github.run_attempt }}
       VALIDATION_EXECUTOR_IMAGE: forgestruct-validation-executor:backup-unused
+      AWS_ACCESS_KEY_ID: forgestruct_backup_test
+      AWS_SECRET_ACCESS_KEY: ci-only-minio-secret-0123456789
+      AWS_DEFAULT_REGION: us-east-1
+      S3_BACKUP_ENDPOINT_URL: http://127.0.0.1:19000
+      S3_BACKUP_BUCKET: forgestruct-backup-${{ github.run_id }}-${{ github.run_attempt }}
+      MINIO_CONTAINER_NAME: forgestruct-backup-minio-${{ github.run_id }}-${{ github.run_attempt }}
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -668,23 +674,30 @@ jobs:
           enable-cache: true
           cache-dependency-glob: uv.lock
       - run: uv lock --check
-      - run: uv sync --locked
+      - run: uv sync --locked --group ops
       - name: Lint, format, and type-check backup tooling
         run: |
           uv run ruff check \
             scripts/database_backup.py \
+            scripts/backup_set_s3.py \
             scripts/check_backend_junit_skips.py \
             tests/unit/test_database_backup.py \
+            tests/unit/test_backup_set_s3.py \
+            tests/unit/test_storage_write_intent_inventory.py \
             tests/unit/test_backend_skip_accountability.py \
             tests/integration/test_database_backup_restore_integration.py
           uv run ruff format --check \
             scripts/database_backup.py \
+            scripts/backup_set_s3.py \
             scripts/check_backend_junit_skips.py \
             tests/unit/test_database_backup.py \
+            tests/unit/test_backup_set_s3.py \
+            tests/unit/test_storage_write_intent_inventory.py \
             tests/unit/test_backend_skip_accountability.py \
             tests/integration/test_database_backup_restore_integration.py
           uv run mypy --follow-imports=silent \
             scripts/database_backup.py \
+            scripts/backup_set_s3.py \
             scripts/check_backend_junit_skips.py \
             scripts/storage_write_intent_inventory.py
       - name: Verify runner-local Docker and Compose
@@ -711,6 +724,26 @@ jobs:
           openssl rand -hex 32 | tr -d '\n' | sudo tee "$secret_file" >/dev/null
           sudo chown 10001:10001 "$secret_file"
           sudo chmod 0400 "$secret_file"
+      - name: Start run-scoped S3-compatible test service
+        run: |
+          set -euo pipefail
+          echo "::add-mask::$AWS_ACCESS_KEY_ID"
+          echo "::add-mask::$AWS_SECRET_ACCESS_KEY"
+          docker run --detach --rm \
+            --name "$MINIO_CONTAINER_NAME" \
+            --publish 127.0.0.1:19000:9000 \
+            --env "MINIO_ROOT_USER=$AWS_ACCESS_KEY_ID" \
+            --env "MINIO_ROOT_PASSWORD=$AWS_SECRET_ACCESS_KEY" \
+            'minio/minio:RELEASE.2025-02-07T23-21-09Z@sha256:640c22768ed5dbc92eacc14502a1b06a1c708fa60431345c78dfc22917062e93' \
+            server /data --console-address :9001
+          for attempt in $(seq 1 60); do
+            if curl --fail --silent http://127.0.0.1:19000/minio/health/ready; then
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "S3-compatible test service did not become ready." >&2
+          exit 1
       - name: Validate isolated Compose configuration
         run: >-
           docker compose
@@ -739,6 +772,8 @@ jobs:
         run: >-
           uv run pytest -q
           tests/unit/test_database_backup.py
+          tests/unit/test_backup_set_s3.py
+          tests/unit/test_storage_write_intent_inventory.py
           tests/integration/test_database_backup_restore_integration.py
           --junitxml=artifacts/test-reports/backup-restore/junit.xml
       - name: Require the database-and-volume restore test actually passed
@@ -784,5 +819,8 @@ jobs:
             sudo rm -f "$VALIDATION_TOKEN_SECRET_DIRECTORY/validation_broker_token" \
               || cleanup_status=$?
             sudo rmdir "$VALIDATION_TOKEN_SECRET_DIRECTORY" || cleanup_status=$?
+          fi
+          if docker inspect "$MINIO_CONTAINER_NAME" >/dev/null 2>&1; then
+            docker rm -f "$MINIO_CONTAINER_NAME" || cleanup_status=$?
           fi
           exit "$cleanup_status"

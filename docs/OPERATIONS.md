@@ -109,6 +109,14 @@ docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
 
 The set contains `database.dump`, `storage.tar.gz`, `staging.tar.gz`, and a checksum manifest. It is assembled while writers are stopped; a read-only `--require-known-sizes` inventory gate checks database/file references before snapshotting, the database dump is checked with `pg_restore --list`, and archive paths/types are validated. Copy verified sets to access-controlled, encrypted off-host storage and enforce retention externally; this repository does not schedule backups or provide off-host credentials.
 
+For an S3-compatible destination, the backup utility uses boto3's normal credential-provider chain (such as an instance role or protected `AWS_PROFILE`). The completion manifest is uploaded last; a partial prefix is not a valid set. Configure bucket encryption, versioning, lifecycle, and access policy externally:
+
+```powershell
+uv run --group ops python scripts/database_backup.py publish-s3-set D:\forgestruct-backups\backup-20261224 --bucket <bucket-name> --prefix forgestruct/production --region us-east-1 --server-side-encryption aws:kms --kms-key-id <kms-key-id>
+uv run --group ops python scripts/database_backup.py download-s3-set --bucket <bucket-name> --prefix forgestruct/production --set-id <backup-set-id> --region us-east-1 --output-directory D:\forgestruct-restore\downloaded-set
+uv run python scripts/database_backup.py verify-set D:\forgestruct-restore\downloaded-set
+```
+
 Retention is an explicit, dry-run-first operation. Run it with the same Compose project and protected environment file as the backup sets; verification uses the running PostgreSQL service. Application writers do not need to be running. The tool verifies complete bundles, refuses to prune if a recognized bundle is corrupt, and keeps at least the configured minimum:
 
 ```powershell

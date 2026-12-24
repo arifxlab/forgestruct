@@ -135,7 +135,17 @@ uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\forge
 docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
 ```
 
-`verify-set` checks the manifest, artifact sizes and SHA-256, safe tar member types/paths, and runs `pg_restore --list` on the database dump. Transfer the verified directory to an approved off-host destination using the organization's encryption/access-control mechanism; this repository does not configure off-host storage, retention, or scheduling. The individual `backup`/`verify` commands remain available for database-only operations but are not a coordinated file recovery point.
+`verify-set` checks the manifest, artifact sizes and SHA-256, safe tar member types/paths, and runs `pg_restore --list` on the database dump. The S3-compatible transport can publish/download verified sets, but this repository does not provision the bucket, credentials, KMS policy, object versioning, off-host retention, or scheduling. The individual `backup`/`verify` commands remain available for database-only operations but are not a coordinated file recovery point.
+
+For an S3-compatible off-host bucket, `publish-s3-set` uses the normal boto3 credential-provider chain (for example an instance role or protected `AWS_PROFILE`), uploads the three artifacts first, and writes the completion manifest last. Do not pass access keys on the command line. SHA-256 detects accidental corruption but is not a digital signature; protect write/delete access with the bucket policy and use provider versioning/retention appropriate to the recovery objective. Configure bucket encryption and lifecycle retention in the storage provider; the client-side server-side-encryption option can be specified explicitly:
+
+```powershell
+uv run --group ops python scripts/database_backup.py publish-s3-set D:\forgestruct-backups\forgestruct-20261224 --bucket <bucket-name> --prefix forgestruct/production --region us-east-1 --server-side-encryption aws:kms --kms-key-id <kms-key-id>
+uv run --group ops python scripts/database_backup.py download-s3-set --bucket <bucket-name> --prefix forgestruct/production --set-id <backup-set-id> --region us-east-1 --output-directory D:\forgestruct-restore\downloaded-set
+uv run python scripts/database_backup.py verify-set D:\forgestruct-restore\downloaded-set
+```
+
+The S3 transport refuses an existing set prefix. If publication fails before the manifest is written, treat the prefix as incomplete; inspect it and remove only that unique prefix after deliberate confirmation before retrying. `prune-backup-sets` manages verified local directories only; use the provider's reviewed lifecycle policy for S3 object retention.
 
 Retention is an explicit operator action, not a scheduler. The command verifies every complete backup set before planning deletions, aborts without pruning if any set is corrupt, enforces a minimum number of retained sets, and defaults to dry-run:
 
@@ -250,16 +260,18 @@ See §15 for the actual runtime evidence and explicit non-verification. Repeat d
 
 **PASS —** HTTP Nginx configuration passed `nginx -t`; both base and HTTPS Compose configurations parsed. **NOT VERIFIED —** Public HTTPS with real DNS/certificate/firewall reachability; the TLS override is operator-configured and no real domain or certificate was available. See limitations below.
 
-**PENDING CI —** `database_backup.py backup-set`/`verify-set` and `restore-set` now cover the PostgreSQL dump plus `storage_data` and `staging_data`. `tests/integration/test_database_backup_restore_integration.py` seeds a database asset and published storage/staging intents, creates the volume files, restores into a new database and directory tree, and checks file metadata plus bytes/SHA-256. The dedicated Linux Compose job must pass before this restore drill is marked PASS.
+**PASS — coordinated database/storage/staging restore:** PR #17 run `51615398012` and PR #22 main run `51646714002` passed the dedicated Compose drill. It seeded a synthetic database asset and published storage/staging intents, created matching volume files, restored into a unique `forgestruct_restore_*` database and separate directories, then verified the restored row, file metadata/bytes/SHA-256, staging intent/file, and unchanged source database. This is a repeatable synthetic CI drill, not an off-host or production restore.
+
+**PENDING CI — S3-compatible off-host transport candidate:** the current PR adds boto3 publication/download with the manifest committed last and an isolated MinIO round trip before the disposable restore. Do not treat this as verified until the dedicated S3 integration job passes. It does not configure production bucket credentials, KMS policy, object versioning, lifecycle retention, or an external off-host destination.
 
 ## 16. Limitations and findings
 
 - This repository provides a deployment foundation, not a hosted service. Public DNS, HTTPS certificate issuance/renewal, firewalling, secret custody, off-host backups, retention, and on-call ownership require real operator infrastructure.
 - Public HTTPS cannot be verified without a real domain/certificate and external reachability. Local HTTP/TLS configuration validation is not that evidence.
-- Coordinated database/storage/staging backup creation and restore are scripted, but scheduling, encryption, off-site replication, and retention enforcement are operator-managed. The new restore drill remains CI-pending; full restores must also be exercised periodically in a disposable target.
-- Project and aggregate storage quotas are logical caps over database-known persistent objects; they do not enforce staging/tmp or physical-volume capacity. File-volume snapshot capacity and backup storage remain operator responsibilities.
+- Coordinated database/storage/staging backup creation and disposable restore are CI-verified. Scheduling, encryption/KMS, off-site replication, and retention scheduling remain operator-managed; full restores must also be exercised periodically in the actual deployment environment.
+- Project, aggregate persistent, and staging quotas are logical caps over database-known bytes/reservations; they do not enforce multipart/tmp or physical-volume capacity. File-volume sizing, S3 lifecycle, and backup storage remain operator responsibilities.
 - Pool sizes/timeouts are bounded but are currently code defaults rather than environment overrides; additional API/worker replicas require explicit pool and PostgreSQL `max_connections` capacity tuning.
-- Automated staging retention, managed certificate renewal, CI/CD release automation, high-availability deployment, aggregate physical-volume enforcement, and production-scale load certification are outside M11. M10's Linux parser sandbox is per-process enforcement, not host/container-escape certification.
+- Automated staging cleanup, managed certificate renewal, CI/CD release automation, high-availability deployment, aggregate physical-volume enforcement, and production-scale load certification are outside M11. M10's Linux parser sandbox is per-process enforcement, not host/container-escape certification.
 - Optional AI processing requires separately approved provider credentials and outbound access; deterministic processing remains independent of AI.
 
 M11 must not be interpreted as a claim that a public production deployment has been provisioned or certified. See the final M11 verification report for exact PASS, FAIL, and NOT VERIFIED items.

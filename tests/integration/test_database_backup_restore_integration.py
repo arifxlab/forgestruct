@@ -21,6 +21,7 @@ from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from scripts import database_backup
+from scripts.backup_set_s3 import S3BackupSetRepository
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -56,6 +57,9 @@ async def test_database_and_file_volumes_restore_as_one_backup_set(tmp_path: Pat
         pytest.skip(
             "Set FORGESTRUCT_BACKUP_SET_RESTORE_TEST=1 for the dedicated Compose restore drill."
         )
+    import boto3
+    from botocore.config import Config
+
     settings = get_settings()
     payload = b"coordinated database and storage recovery drill"
     storage_key = str(uuid4())
@@ -113,9 +117,37 @@ async def test_database_and_file_volumes_restore_as_one_backup_set(tmp_path: Pat
 
     backup_set = tmp_path / "backup-set"
     database_backup.create_backup_set(backup_set)
+    endpoint_url = os.environ.get("S3_BACKUP_ENDPOINT_URL")
+    bucket = os.environ.get("S3_BACKUP_BUCKET")
+    if not endpoint_url or not bucket:
+        raise RuntimeError(
+            "The dedicated restore drill requires its isolated S3-compatible endpoint."
+        )
+
+    s3_client = boto3.client(
+        "s3",
+        endpoint_url=endpoint_url,
+        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        aws_access_key_id=os.environ["AWS_ACCESS_KEY_ID"],
+        aws_secret_access_key=os.environ["AWS_SECRET_ACCESS_KEY"],
+        config=Config(s3={"addressing_style": "path"}),
+    )
+    s3_client.create_bucket(Bucket=bucket)
+    set_id = f"drill-{uuid4().hex}"
+    s3_repository = S3BackupSetRepository(
+        bucket=bucket,
+        prefix="ci/backup-restore",
+        region_name=os.environ.get("AWS_DEFAULT_REGION", "us-east-1"),
+        endpoint_url=endpoint_url,
+        client=s3_client,
+    )
+    assert s3_repository.publish(backup_set, set_id=set_id) == (
+        f"s3://{bucket}/ci/backup-restore/{set_id}"
+    )
+    downloaded_backup_set = s3_repository.download(set_id, tmp_path / "off-host-download")
     target_database = f"forgestruct_restore_{uuid4().hex[:16]}"
     restored_root = tmp_path / "restored"
-    database_backup.restore_backup_set(backup_set, target_database, restored_root)
+    database_backup.restore_backup_set(downloaded_backup_set, target_database, restored_root)
 
     database_url = make_url(settings.database_url.get_secret_value()).set(
         drivername="postgresql+asyncpg",
