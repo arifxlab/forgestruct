@@ -4,10 +4,12 @@ import { expect, test } from "@playwright/test";
 
 const email = process.env.BROWSER_E2E_EMAIL;
 const password = process.env.BROWSER_E2E_PASSWORD;
+const secondEmail = process.env.BROWSER_E2E_SECOND_EMAIL;
+const secondPassword = process.env.BROWSER_E2E_SECOND_PASSWORD;
 const workspaceName = process.env.BROWSER_E2E_WORKSPACE_NAME;
 const projectName = process.env.BROWSER_E2E_PROJECT_NAME;
 
-if (!email || !password || !workspaceName || !projectName) {
+if (!email || !password || !secondEmail || !secondPassword || !workspaceName || !projectName) {
   throw new Error("Synthetic browser E2E account and project environment are required.");
 }
 
@@ -49,7 +51,13 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
 
   await page.getByRole("link", { name: "Projects", exact: true }).click();
   await expect(page.getByRole("heading", { name: "Projects", exact: true }).first()).toBeVisible();
-  await page.getByRole("link", { name: workspaceName, exact: true }).click();
+  const workspaceLink = page.getByRole("link", { name: workspaceName, exact: true });
+  const workspaceHref = await workspaceLink.getAttribute("href");
+  const workspaceId = workspaceHref?.match(/^\/workspaces\/([0-9a-f-]+)\/projects$/i)?.[1];
+  if (!workspaceId) {
+    throw new Error("The synthetic owner's workspace route did not contain an ID.");
+  }
+  await workspaceLink.click();
   await page.getByLabel("Project name").fill(projectName);
   await page.getByLabel("Description").fill("Disposable authenticated browser E2E project.");
   await page.getByRole("button", { name: "Create project" }).click();
@@ -118,6 +126,41 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByRole("heading", { name: "Sign in to ForgeStruct" })).toBeVisible();
+
+  await page.getByLabel("Email").fill(secondEmail);
+  await page.getByLabel("Password").fill(secondPassword);
+  const secondLoginResponsePromise = page.waitForResponse((response) => {
+    const request = response.request();
+    return new URL(response.url()).pathname === "/api/auth/login" && request.method() === "POST";
+  });
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const secondLoginResponse = await secondLoginResponsePromise;
+  expect(secondLoginResponse.status()).toBe(200);
+  const secondLoginPayload = (await secondLoginResponse.json()) as { access_token?: unknown };
+  if (typeof secondLoginPayload.access_token !== "string") {
+    throw new Error("The isolated second synthetic user did not receive an access token.");
+  }
+  await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
+
+  const crossTenantStatuses = await page.evaluate(
+    async ({ workspaceId: ownerWorkspaceId, accessToken }) => {
+      const request = async (targetWorkspaceId: string): Promise<number> => {
+        const response = await fetch(`/api/workspaces/${targetWorkspaceId}/projects`, {
+          headers: { Authorization: `Bearer ${accessToken}` },
+        });
+        return response.status;
+      };
+      return Promise.all([
+        request(ownerWorkspaceId),
+        request("00000000-0000-4000-8000-000000000001"),
+      ]);
+    },
+    { workspaceId, accessToken: secondLoginPayload.access_token },
+  );
+  expect(crossTenantStatuses).toEqual([404, 404]);
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
   const unauthorizedResponse = await page.evaluate(async () => {
     const response = await fetch("/api/workspaces");
     return response.status;
