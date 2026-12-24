@@ -1,6 +1,6 @@
 # ForgeStruct M10 — Security, Reliability and Scale
 
-**Status:** In progress — Linux PDF, DOCX, XLSX parser and registered transformation containment implemented; project-scoped persistent-storage quotas implemented; broader M10 acceptance remains open
+**Status:** In progress — Linux parser/transformation containment and project/aggregate logical storage quotas are implemented and CI verified; broader M10 acceptance remains open
 
 **Baseline:** M9 at `5b8beb5e2fe965b66ff3293b035c0ea3b5a79a8a`
 **Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
@@ -10,13 +10,13 @@
 | Area | M9 baseline | M10 result |
 |---|---|---|
 | Authentication and tenant isolation | Signed/expiring JWTs, active-user checks, reusable workspace membership and role authorization, same 404 for absent and cross-tenant resources | Retained; regression suite passes. No authorization model rewrite was needed. |
-| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit before FastAPI parsing, Linux kernel containment for PDF, DOCX, XLSX, and deterministic registered transformation children, and project-scoped persistent-storage quota checks. |
+| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit before FastAPI parsing, Linux kernel containment for PDF, DOCX, XLSX, and deterministic registered transformation children, plus project and aggregate logical persistent-storage quota checks. |
 | Search and lifecycle | PostgreSQL full-text search with project predicates, bounded pages, tombstone exclusion, and extraction purge | Retained; the full database-backed regression suite passes. No separate search state was introduced. |
 | Worker/database reliability | PostgreSQL-backed durable operations, idempotency, leases, fencing, retries, recovery, foreign keys, and uniqueness constraints | Retained; the only new schema data is persistent-object byte accounting for quota decisions. Redis remains execution/health infrastructure, not the source of truth. |
 | Observability | Request IDs, allowlisted structured logs, sanitized API errors, separate liveness/readiness, authenticated aggregate metrics | Retained; no sensitive fields were added to responses or logs. |
 | Request-body size | No pre-parser ASGI bound; endpoint file-size checks could occur after multipart spooling | Fixed with declared-length rejection and streamed-byte counting. |
 
-No additional API rate limiter or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. The additive storage-intent migration supports application-level project quotas; it does not cap aggregate staging or host-volume usage. This does not claim complete application isolation or container-escape resistance.
+No additional API rate limiter or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. The additive storage-intent migration supports logical persistent-storage quotas; it does not cap aggregate staging or host-volume usage. This does not claim complete application isolation or container-escape resistance.
 
 ## Security boundaries and configuration
 
@@ -100,27 +100,27 @@ DOCX/XLSX regression tests exercise existing valid and invalid document cases th
 | CI evidence retention | **PASS** — backend JUnit/coverage and runtime, browser, frontend, and dependency-security artifacts were retained through `2027-03-24T08:49:29Z` |
 The paired push run `51549146078` also passed all six CI jobs. GitHub emitted non-blocking Node.js 20 deprecation warnings for Actions running on Node.js 24. Neither CI run validates a production host, aggregate disk quota, container-escape resistance, or representative capacity.
 
-### Project persistent-storage quota increment — isolated branch
+### Project-scoped persistent-storage quota increment — PR #13
 
 `STORAGE_PROJECT_QUOTA_BYTES` configures a per-project durable-storage limit (10 GiB by default, bounded to 1 TiB). File registration, XLSX/CSV transformation publication, and reconstruction archive/manifest/output-package publication serialize admission on the project row and account for active assets plus outstanding persistent-write intents. The intent's byte reservation is retained across retries and failed writes, and is released from accounting only after physical purge is recorded. Legacy in-progress transformations and reconstruction stages with unknown intent size reserve their recomputed output bytes and recheck project capacity before publication. Existing persistent objects with unknown sizes fail closed until reconciled. For local storage, `scripts/storage_write_intent_inventory.py --reconcile-sizes` can recover sizes from matching regular files under their object gates; missing or non-regular objects remain unresolved and produce a nonzero result. Non-local unknown intents are reported but cannot be reconciled by this local-only command. Registration quota errors return HTTP 507 and log only the quota error class; processing workers record `PROJECT_STORAGE_QUOTA_EXCEEDED` as a permanent failure.
 
-This is a logical per-project application quota. It does not bound uploads before registration, temporary staging files, aggregate storage across projects, filesystem/container volume usage, or objects outside these three persistent-write paths. It is not production-volume enforcement or a storage-capacity benchmark.
+The per-project and total limits apply to logical, database-known persistent objects. They do not bound uploads before registration, temporary staging files, untracked/out-of-band objects, filesystem allocation, object-store versions, backups, replicas, or production host capacity. They are not physical-volume enforcement or a storage-capacity benchmark.
 
 | Check | Result |
 |---|---|
-| PostgreSQL and ASGI registration/transformation integration | **PASS** — 18 tests, including an authenticated empty-project HTTP upload, concurrent quota admission, unknown-size rejection, tombstone reservation, transformed-output byte accounting, and over-quota worker failure |
+| PostgreSQL and ASGI registration/transformation integration | **PASS** — 19 tests, including authenticated upload, concurrent project/global quota admission, unknown-size rejection, tombstone reservation, transformed-output accounting, and over-quota worker failure |
 | Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
 | Ruff on changed Python files | **PASS** — all checks passed |
-| Targeted mypy on changed source files | **PASS** — 14 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
-| Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; the isolated downgrade test and populated legacy replay were blocked locally by the loopback test-database guard and remain CI requirements |
-| Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
-| Dedicated Docker/broker runtime acceptance | **FAIL on pre-fix PR commits** — paired runs `51578467772` and `51578475619` failed a post-reconstruction upload with `ProjectStorageUsageUnknownError`; the current fix accounts for all three reconstruction artifacts and asserts both exact sizes and quota rejection, but still needs a fresh CI run |
+| Targeted mypy on changed source files | **PASS locally** — 14 files, no issues; full-project typing passed in PR #15 CI |
+| Alembic state and model check | **PASS** — local head/check passed; PR #15 backend CI passed migration regression and `alembic check`; isolated downgrade testing remains unavailable locally due the loopback database guard |
+| Full backend suite | **PASS in PR #15 CI** — runs `51589233550` and `51589203126`; local full collection was unavailable because the configured interpreter lacked `docker` and `requests` |
+| Dedicated Docker/broker runtime acceptance | **PASS in PR #15 CI** — runs `51589233550` and `51589203126`; runtime JUnit reports 6 passed, 0 skipped, 0 failures, including the reconstruction aggregate-quota probe |
 
-### Aggregate logical storage quota increment — isolated worktree
+### Aggregate logical storage quota increment — PR #15
 
 `STORAGE_TOTAL_QUOTA_BYTES` defaults to 1 TiB and is bounded to 1 PiB. Each persistent-object reservation first checks the existing per-project limit, then acquires a PostgreSQL transaction advisory lock and checks aggregate active asset sizes plus outstanding persistent-write reservations across projects. Registration, XLSX/CSV transformation, and reconstruction archive/manifest/package writers pass the configured limit; unknown persistent sizes fail closed until reconciled. The API returns HTTP 507 and records only the quota error class; workers mark quota exhaustion as permanent and unknown usage as retryable.
 
-The focused local suite passed **117 tests**, including two simultaneous 6-byte registrations against separate projects and a 10-byte total quota; one succeeds and one is rejected. Ruff lint/format and targeted mypy also passed. The Docker/reconstruction runtime case now lowers only the aggregate limit after generating all three artifacts and asserts a later upload is rejected as `GlobalStorageQuotaExceededError`; it remains unexecuted locally and requires the next isolated CI run.
+The focused local suite passed **117 tests**, including two simultaneous 6-byte registrations against separate projects and a 10-byte total quota; one succeeds and one is rejected. Ruff lint/format and targeted mypy also passed. PR/push CI runs [51589233550](https://github.com/arifxlab/forgestruct/actions/runs/51589233550) and [51589203126](https://github.com/arifxlab/forgestruct/actions/runs/51589203126) passed all six checks. The retained `validation-runtime-acceptance` JUnit reports **6 tests, 0 skipped, 0 failures, 0 errors**; `test_standalone_html_upload_reconstruct_validate_and_download_package` verifies all three reconstruction sizes and rejects a later upload with `GlobalStorageQuotaExceededError` after the aggregate limit is lowered.
 
 This remains a logical quota over database-known persistent objects. It does not account for untracked/out-of-band files, staging and temporary objects, filesystem allocation/overhead, retained object-store versions, backups, replicas, or production host capacity. Operations must reconcile unknown objects and separately enforce physical-volume and backup limits.
 
