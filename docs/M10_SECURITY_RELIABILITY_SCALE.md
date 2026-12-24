@@ -112,7 +112,7 @@ This is a logical per-project application quota. It does not bound uploads befor
 | Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
 | Ruff on changed Python files | **PASS** — all checks passed |
 | Targeted mypy on changed source files | **PASS** — 11 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
-| Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; a fresh/populated migration replay is still required in branch CI because the local database already had this revision before the deleted-asset backfill was corrected |
+| Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; the isolated downgrade test and populated legacy replay were blocked locally by the loopback test-database guard and remain CI requirements |
 | Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
 
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
