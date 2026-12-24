@@ -2,8 +2,10 @@ import io
 import json
 import sys
 import tarfile
+from datetime import UTC, datetime
 from pathlib import Path
 from unittest.mock import Mock
+from uuid import uuid4
 
 import pytest
 from scripts import database_backup
@@ -33,6 +35,19 @@ def _prepare_backup_set(monkeypatch: pytest.MonkeyPatch) -> None:
 
     monkeypatch.setattr(database_backup, "create_backup", create_database_backup)
     monkeypatch.setattr(database_backup, "_archive_volume", create_volume_archive)
+
+
+def _make_retention_candidate(root: Path, name: str) -> Path:
+    candidate = root / name
+    candidate.mkdir()
+    for artifact in (
+        database_backup.DATABASE_BACKUP_NAME,
+        database_backup.STORAGE_ARCHIVE_NAME,
+        database_backup.STAGING_ARCHIVE_NAME,
+    ):
+        (candidate / artifact).write_bytes(b"stub")
+    (candidate / database_backup.BACKUP_MANIFEST_NAME).write_text("{}", encoding="utf-8")
+    return candidate
 
 
 def test_restore_requires_an_explicitly_named_disposable_target(
@@ -263,6 +278,126 @@ def test_backup_set_detects_artifact_corruption(
         database_backup.verify_backup_set(backup_set)
 
 
+def test_backup_retention_dry_run_preserves_minimum_and_deletes_nothing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "off-host-backups"
+    root.mkdir()
+    created_at = {
+        "newest": datetime(2025, 12, 22, tzinfo=UTC),
+        "expired-newer": datetime(2025, 9, 23, tzinfo=UTC),
+        "expired-older": datetime(2025, 6, 25, tzinfo=UTC),
+        "expired-oldest": datetime(2025, 3, 27, tzinfo=UTC),
+    }
+    for name in created_at:
+        _make_retention_candidate(root, name)
+    monkeypatch.setattr(
+        database_backup,
+        "verify_backup_set",
+        lambda path: {"created_at": created_at[path.name].isoformat()},
+    )
+
+    result = database_backup.prune_backup_sets(
+        root,
+        retention_days=90,
+        minimum_keep=2,
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    assert [path.name for path in result.eligible] == ["expired-oldest", "expired-older"]
+    assert result.deleted == ()
+    assert len(result.verified_sets) == 4
+    assert all((root / name).is_dir() for name in created_at)
+
+
+def test_backup_retention_apply_removes_only_verified_expired_sets(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "off-host-backups"
+    root.mkdir()
+    created_at = {
+        "newest": datetime(2025, 12, 22, tzinfo=UTC),
+        "expired-newer": datetime(2025, 9, 23, tzinfo=UTC),
+        "expired-older": datetime(2025, 6, 25, tzinfo=UTC),
+        "expired-oldest": datetime(2025, 3, 27, tzinfo=UTC),
+    }
+    for name in created_at:
+        _make_retention_candidate(root, name)
+    monkeypatch.setattr(
+        database_backup,
+        "verify_backup_set",
+        lambda path: {"created_at": created_at[path.name].isoformat()},
+    )
+
+    result = database_backup.prune_backup_sets(
+        root,
+        retention_days=90,
+        minimum_keep=2,
+        apply=True,
+        now=datetime(2026, 1, 1, tzinfo=UTC),
+    )
+
+    assert [path.name for path in result.deleted] == ["expired-oldest", "expired-older"]
+    assert (root / "newest").is_dir()
+    assert (root / "expired-newer").is_dir()
+    assert not (root / "expired-older").exists()
+    assert not (root / "expired-oldest").exists()
+
+
+def test_backup_retention_aborts_without_deleting_when_a_bundle_is_invalid(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    root = tmp_path / "off-host-backups"
+    root.mkdir()
+    for name in ("old", "corrupt"):
+        _make_retention_candidate(root, name)
+
+    def verify(path: Path) -> dict[str, object]:
+        if path.name == "corrupt":
+            raise ValueError("checksum mismatch")
+        return {"created_at": datetime(2025, 1, 1, tzinfo=UTC).isoformat()}
+
+    monkeypatch.setattr(database_backup, "verify_backup_set", verify)
+    with pytest.raises(RuntimeError, match="failed verification"):
+        database_backup.prune_backup_sets(
+            root,
+            retention_days=90,
+            minimum_keep=1,
+            apply=True,
+            now=datetime(2026, 1, 1, tzinfo=UTC),
+        )
+
+    assert (root / "old").is_dir()
+    assert (root / "corrupt").is_dir()
+
+
+def test_backup_retention_rejects_source_checkout_paths() -> None:
+    with pytest.raises(ValueError, match="outside the source checkout"):
+        database_backup.prune_backup_sets(
+            database_backup.REPOSITORY_ROOT / "backups",
+            retention_days=90,
+            minimum_keep=3,
+        )
+
+
+def test_backup_and_restore_outputs_must_be_outside_source_checkout(
+    tmp_path: Path,
+) -> None:
+    checkout_path = database_backup.REPOSITORY_ROOT / "backups" / f"drill-{uuid4()}"
+
+    with pytest.raises(ValueError, match="outside the source checkout"):
+        database_backup.create_backup_set(checkout_path)
+    with pytest.raises(ValueError, match="outside the source checkout"):
+        database_backup.restore_backup_set(
+            tmp_path / "unused-backup-set",
+            "forgestruct_restore_path_guard",
+            checkout_path,
+        )
+
+
 def test_backup_set_cli_dispatches_to_coordinated_operation(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
@@ -279,6 +414,29 @@ def test_backup_set_cli_dispatches_to_coordinated_operation(
     database_backup.main()
 
     create_backup_set.assert_called_once_with(destination)
+
+
+def test_backup_retention_cli_defaults_to_dry_run(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    prune_backup_sets = Mock()
+    monkeypatch.setattr(database_backup, "prune_backup_sets", prune_backup_sets)
+    backup_root = tmp_path / "off-host-backups"
+    monkeypatch.setattr(
+        sys,
+        "argv",
+        ["database_backup.py", "prune-backup-sets", "--root", str(backup_root)],
+    )
+
+    database_backup.main()
+
+    prune_backup_sets.assert_called_once_with(
+        backup_root,
+        retention_days=90,
+        minimum_keep=3,
+        apply=False,
+    )
 
 
 def test_verify_set_cli_dispatches_to_bundle_verifier(

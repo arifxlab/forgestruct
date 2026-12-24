@@ -137,6 +137,22 @@ docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
 
 `verify-set` checks the manifest, artifact sizes and SHA-256, safe tar member types/paths, and runs `pg_restore --list` on the database dump. Transfer the verified directory to an approved off-host destination using the organization's encryption/access-control mechanism; this repository does not configure off-host storage, retention, or scheduling. The individual `backup`/`verify` commands remain available for database-only operations but are not a coordinated file recovery point.
 
+Retention is an explicit operator action, not a scheduler. The command verifies every complete backup set before planning deletions, aborts without pruning if any set is corrupt, enforces a minimum number of retained sets, and defaults to dry-run:
+
+Run retention with the same Compose project and protected environment file as the backup sets; bundle verification uses that project's running PostgreSQL service. Application writers do not need to be running for retention verification.
+
+```powershell
+uv run python scripts/database_backup.py prune-backup-sets --root D:\forgestruct-backups --retention-days 90 --minimum-keep 3
+```
+
+Review the listed eligible sets and verify an independent recovery point before applying:
+
+```powershell
+uv run python scripts/database_backup.py prune-backup-sets --root D:\forgestruct-backups --retention-days 90 --minimum-keep 3 --apply
+```
+
+The retention root must be outside the source checkout. Incomplete/unrecognized directories are preserved; an invalid recognized backup set aborts the prune operation.
+
 Exercise a full restore into a fresh disposable database and separate directories. The command requires explicit confirmation, accepts only a new `forgestruct_restore_<name>` database, and refuses an existing output directory:
 
 ```powershell

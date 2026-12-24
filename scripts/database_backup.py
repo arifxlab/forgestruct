@@ -9,7 +9,8 @@ import shutil
 import subprocess
 import sys
 import tarfile
-from datetime import UTC, datetime
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 from pathlib import Path, PurePosixPath
 from typing import IO
 from uuid import uuid4
@@ -60,6 +61,17 @@ def _compose(*arguments: str) -> list[str]:
         command.extend(("--env-file", str(env_file.resolve())))
     command.extend(("-f", str(COMPOSE_FILE), *arguments))
     return command
+
+
+def _resolve_outside_source_checkout(path: Path, purpose: str) -> Path:
+    requested_path = Path(path).expanduser()
+    if requested_path.is_symlink():
+        raise ValueError(f"{purpose} must not be a symlink.")
+    resolved_path = requested_path.resolve()
+    repository_root = REPOSITORY_ROOT.resolve()
+    if resolved_path == repository_root or repository_root in resolved_path.parents:
+        raise ValueError(f"{purpose} must be outside the source checkout.")
+    return resolved_path
 
 
 def _run(
@@ -393,7 +405,7 @@ def create_backup_set(directory: Path) -> None:
     requested_directory = Path(directory).expanduser()
     if requested_directory.exists() or requested_directory.is_symlink():
         raise FileExistsError(f"Backup-set destination already exists: {requested_directory}")
-    directory = requested_directory.resolve()
+    directory = _resolve_outside_source_checkout(requested_directory, "Backup-set destination")
     directory.parent.mkdir(parents=True, exist_ok=True)
     temporary_directory = directory.parent / f".{directory.name}.{uuid4().hex}.partial"
     temporary_directory.mkdir(mode=0o700)
@@ -468,13 +480,16 @@ def restore_backup_set(directory: Path, target_database: str, output_directory: 
             "The restore target must be a new database named forgestruct_restore_<disposable_name>."
         )
     backup_directory = Path(directory).expanduser()
-    output_directory = Path(output_directory).expanduser()
-    if output_directory.exists() or output_directory.is_symlink():
-        raise FileExistsError(f"Restore directory already exists: {output_directory}")
+    requested_output_directory = Path(output_directory).expanduser()
+    if requested_output_directory.exists() or requested_output_directory.is_symlink():
+        raise FileExistsError(f"Restore directory already exists: {requested_output_directory}")
     if backup_directory.is_symlink():
         raise ValueError("Backup set must not be a symlink.")
     backup_directory = backup_directory.resolve()
-    output_directory = output_directory.resolve()
+    output_directory = _resolve_outside_source_checkout(
+        requested_output_directory,
+        "Restore directory",
+    )
     if backup_directory == output_directory or backup_directory in output_directory.parents:
         raise ValueError("Restore directory cannot be inside the backup set.")
     manifest = verify_backup_set(backup_directory)
@@ -504,6 +519,115 @@ def restore_backup_set(directory: Path, target_database: str, output_directory: 
         f"Backup set restored into disposable database {target_database!r} and "
         f"file roots under {output_directory}."
     )
+
+
+@dataclass(frozen=True, slots=True)
+class BackupSetRetentionResult:
+    verified_sets: tuple[Path, ...]
+    eligible: tuple[Path, ...]
+    deleted: tuple[Path, ...]
+    skipped_unrecognized: tuple[Path, ...]
+
+
+def prune_backup_sets(
+    root: Path,
+    *,
+    retention_days: int,
+    minimum_keep: int,
+    apply: bool = False,
+    now: datetime | None = None,
+) -> BackupSetRetentionResult:
+    if (
+        isinstance(retention_days, bool)
+        or not isinstance(retention_days, int)
+        or retention_days < 1
+    ):
+        raise ValueError("Retention days must be a positive integer.")
+    if isinstance(minimum_keep, bool) or not isinstance(minimum_keep, int) or minimum_keep < 1:
+        raise ValueError("Minimum keep must be at least one backup set.")
+    current_time = now or datetime.now(UTC)
+    if current_time.tzinfo is None or current_time.utcoffset() is None:
+        raise ValueError("Retention time must include a timezone.")
+
+    requested_root = Path(root).expanduser()
+    root_directory = _resolve_outside_source_checkout(requested_root, "Backup retention root")
+    if not root_directory.is_dir():
+        raise FileNotFoundError(f"Backup retention root does not exist: {root_directory}")
+
+    verified: list[tuple[Path, datetime, str]] = []
+    invalid: list[Path] = []
+    skipped_unrecognized: list[Path] = []
+    expected_members = {
+        BACKUP_MANIFEST_NAME,
+        DATABASE_BACKUP_NAME,
+        STORAGE_ARCHIVE_NAME,
+        STAGING_ARCHIVE_NAME,
+    }
+    for candidate in sorted(root_directory.iterdir(), key=lambda path: path.name):
+        if candidate.is_symlink() or not candidate.is_dir():
+            skipped_unrecognized.append(candidate)
+            continue
+        if not (candidate / BACKUP_MANIFEST_NAME).exists():
+            skipped_unrecognized.append(candidate)
+            continue
+        try:
+            if {member.name for member in candidate.iterdir()} != expected_members:
+                raise ValueError("Backup set contains unexpected directory members.")
+            manifest = verify_backup_set(candidate)
+            created_at = datetime.fromisoformat(str(manifest["created_at"]))
+            if created_at.tzinfo is None or created_at.utcoffset() is None:
+                raise ValueError("Backup-set creation time must include a timezone.")
+            manifest_digest = _sha256_file(candidate / BACKUP_MANIFEST_NAME)
+        except Exception:
+            invalid.append(candidate)
+            continue
+        verified.append((candidate, created_at.astimezone(UTC), manifest_digest))
+
+    if invalid:
+        raise RuntimeError(
+            f"Retention aborted; {len(invalid)} backup-set directory(s) failed verification."
+        )
+
+    cutoff = current_time.astimezone(UTC) - timedelta(days=retention_days)
+    remaining = len(verified)
+    eligible: list[tuple[Path, datetime, str]] = []
+    for backup_entry in sorted(verified, key=lambda item: (item[1], item[0].name)):
+        if backup_entry[1] >= cutoff or remaining <= minimum_keep:
+            continue
+        eligible.append(backup_entry)
+        remaining -= 1
+
+    deleted: list[Path] = []
+    if apply:
+        for backup_path, created_at, manifest_digest in eligible:
+            if backup_path.is_symlink() or backup_path.parent != root_directory:
+                raise RuntimeError("Backup-set path changed during retention.")
+            manifest = verify_backup_set(backup_path)
+            if (
+                datetime.fromisoformat(str(manifest["created_at"])).astimezone(UTC) != created_at
+                or _sha256_file(backup_path / BACKUP_MANIFEST_NAME) != manifest_digest
+            ):
+                raise RuntimeError("Backup set changed after retention planning.")
+        for backup_path, _created_at, _manifest_digest in eligible:
+            shutil.rmtree(backup_path)
+            deleted.append(backup_path)
+
+    result = BackupSetRetentionResult(
+        verified_sets=tuple(item[0] for item in verified),
+        eligible=tuple(item[0] for item in eligible),
+        deleted=tuple(deleted),
+        skipped_unrecognized=tuple(skipped_unrecognized),
+    )
+    print(f"Verified backup sets: {len(result.verified_sets)}")
+    print(f"Backup sets eligible for retention pruning: {len(result.eligible)}")
+    print(f"Unrecognized entries preserved: {len(result.skipped_unrecognized)}")
+    if apply:
+        print(f"Backup sets deleted: {len(result.deleted)}")
+    else:
+        print("Dry run only; no backup set was deleted. Pass --apply after reviewing the plan.")
+    for eligible_backup in result.eligible:
+        print(f"Eligible backup set: {eligible_backup}")
+    return result
 
 
 def main() -> None:
@@ -550,6 +674,15 @@ def main() -> None:
     restore_set_parser.add_argument("--output-directory", type=Path, required=True)
     restore_set_parser.add_argument("--confirm-disposable-target", action="store_true")
 
+    prune_parser = commands.add_parser(
+        "prune-backup-sets",
+        help="Plan or apply retention to verified backup sets in an external directory.",
+    )
+    prune_parser.add_argument("--root", type=Path, required=True)
+    prune_parser.add_argument("--retention-days", type=int, default=90)
+    prune_parser.add_argument("--minimum-keep", type=int, default=3)
+    prune_parser.add_argument("--apply", action="store_true")
+
     arguments = parser.parse_args()
     try:
         if arguments.operation == "backup":
@@ -566,6 +699,13 @@ def main() -> None:
         elif arguments.operation == "verify-set":
             verify_backup_set(arguments.backup_set)
             print(f"Coordinated backup set is valid: {arguments.backup_set}")
+        elif arguments.operation == "prune-backup-sets":
+            prune_backup_sets(
+                arguments.root,
+                retention_days=arguments.retention_days,
+                minimum_keep=arguments.minimum_keep,
+                apply=arguments.apply,
+            )
         else:
             if not arguments.confirm_disposable_target:
                 parser.error("restore-set requires --confirm-disposable-target.")
