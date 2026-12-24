@@ -1100,12 +1100,24 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                     ".svg": "image/svg+xml",
                     ".woff2": "font/woff2",
                 }.get(extension, "application/octet-stream")
-                upload_response = await client.post(
-                    f"/projects/{project.id}/files",
-                    files={"upload": (Path(source_path).name, content_bytes, content_type)},
-                    headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
+                quota_log_start = len(caplog.records)
+                with caplog.at_level(
+                    logging.WARNING,
+                    logger="backend.app.api.file_registration",
+                ):
+                    upload_response = await client.post(
+                        f"/projects/{project.id}/files",
+                        files={"upload": (Path(source_path).name, content_bytes, content_type)},
+                        headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
+                    )
+                quota_error_types = [
+                    record.quota_error_type
+                    for record in caplog.records[quota_log_start:]
+                    if getattr(record, "event", None) == "project_storage_quota_rejected"
+                ]
+                assert upload_response.status_code == 202, (
+                    f"{upload_response.text}; quota error types: {quota_error_types}"
                 )
-                assert upload_response.status_code == 202, upload_response.text
                 registration_id = UUID(upload_response.json()["id"])
                 registration_result = await registration_worker.run_once()
                 assert registration_result is not None
