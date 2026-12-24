@@ -606,6 +606,7 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                 "validation_broker_token": runtime.settings.broker_token,
             }
         )
+        default_storage_project_quota_bytes = settings.storage_project_quota_bytes
         database_url = settings.database_url.get_secret_value()
         schema, database_engine, session_factory = await _create_test_schema(settings)
         staging = LocalDurableStaging(Path(settings.staging_local_path))
@@ -981,6 +982,51 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             verify_output_package_archive(package_response.content, package_manifest)
             assert package_manifest["outcome"] == "partial"
             assert package_manifest["production_readiness_claim"] is False
+
+            async with session_factory() as session:
+                revision_record = await session.get(
+                    GeneratedProjectRevision,
+                    UUID(revision["id"]),
+                )
+                package_record = await session.get(OutputPackage, UUID(package["id"]))
+                assert revision_record is not None
+                assert package_record is not None
+                archive_intent = await session.get(
+                    StorageWriteIntent,
+                    revision_record.archive_write_intent_id,
+                )
+                manifest_intent = await session.get(
+                    StorageWriteIntent,
+                    revision_record.manifest_write_intent_id,
+                )
+                package_intent = await session.get(
+                    StorageWriteIntent,
+                    package_record.package_write_intent_id,
+                )
+                assert archive_intent is not None
+                assert manifest_intent is not None
+                assert package_intent is not None
+                assert archive_intent.size_bytes == revision_record.archive_size_bytes
+                assert manifest_intent.size_bytes == revision_record.manifest_size_bytes
+                assert package_intent.size_bytes == package_record.package_size_bytes
+
+            async with session_factory() as session:
+                active_storage_bytes = await session.scalar(
+                    select(func.coalesce(func.sum(FileAsset.size_bytes), 0)).where(
+                        FileAsset.project_id == project.id,
+                        FileAsset.status != FileAssetStatus.DELETED,
+                    )
+                )
+            settings.storage_project_quota_bytes = int(active_storage_bytes) + 1
+            probe_quota_log_start = len(quota_error_types)
+            probe_quota_response = await client.post(
+                f"/projects/{project.id}/files",
+                files={"upload": ("quota-probe.txt", b"x", "text/plain")},
+                headers={"Idempotency-Key": f"m12.9-quota-probe-{uuid4()}"},
+            )
+            assert probe_quota_response.status_code == 507
+            assert quota_error_types[probe_quota_log_start:] == ["ProjectStorageQuotaExceededError"]
+            settings.storage_project_quota_bytes = default_storage_project_quota_bytes
 
             analysis_only_response = await client.post(
                 f"/projects/{project.id}/reconstruction-projects/{reconstruction_project_id}/jobs",

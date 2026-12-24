@@ -29,6 +29,7 @@ from backend.app.models.reconstruction import (
 )
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.project_storage_quota import ProjectStorageQuotaExceededError
 from backend.app.services.reconstruction_generation import (
     GENERATOR_VERSION,
     MAX_ARCHIVE_BYTES,
@@ -348,7 +349,9 @@ async def _record_generation_failure(
     attempt_number: int,
     error: Exception,
 ) -> None:
-    if isinstance(error, ReconstructionInventoryError):
+    if isinstance(error, ProjectStorageQuotaExceededError):
+        error_code = "PROJECT_STORAGE_QUOTA_EXCEEDED"
+    elif isinstance(error, ReconstructionInventoryError):
         error_code = "GENERATION_SOURCE_INVENTORY_FAILED"
     elif isinstance(error, ReconstructionGenerationError):
         error_code = "GENERATION_INPUT_INVALID"
@@ -372,6 +375,7 @@ async def _record_generation_failure(
                 permanent=isinstance(
                     error,
                     (
+                        ProjectStorageQuotaExceededError,
                         ReconstructionGenerationError,
                         ReconstructionGenerationArtifactError,
                         ReconstructionInventoryError,
@@ -492,8 +496,11 @@ async def generate_reconstruction_project(
                 storage_backend=effective_settings.storage_backend,
                 archive_intent_id=identity.archive_intent_id,
                 archive_storage_key=identity.archive_storage_key,
+                archive_size_bytes=len(result.archive_bytes),
                 manifest_intent_id=identity.manifest_intent_id,
                 manifest_storage_key=identity.manifest_storage_key,
+                manifest_size_bytes=len(result.manifest_bytes),
+                quota_bytes=effective_settings.storage_project_quota_bytes,
             )
         with TemporaryDirectory(prefix="forgestruct-generation-") as temporary_directory:
             archive_path = Path(temporary_directory) / "project.zip"
