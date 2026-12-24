@@ -701,6 +701,7 @@ jobs:
           echo "Docker context: $context"
           docker info --format 'Docker Engine {{.ServerVersion}}; cgroup {{.CgroupVersion}}'
           docker compose version
+          printf 'DOCKER_SOCKET_GID=%s\n' "$(stat -c '%g' /var/run/docker.sock)" >> "$GITHUB_ENV"
       - name: Prepare Compose-required validation token path
         run: |
           set -euo pipefail
