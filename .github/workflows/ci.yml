@@ -659,7 +659,7 @@ jobs:
       SECRET_KEY: ci-only-backup-restore-secret-0123456789
       FORGESTRUCT_ENV_FILE: ../../.env.example
       FORGESTRUCT_BACKUP_SET_RESTORE_TEST: "1"
-      VALIDATION_TOKEN_SECRET_DIRECTORY: ${{ runner.temp }}/forgestruct-backup-validation-${{ github.run_id }}-${{ github.run_attempt }}
+      VALIDATION_TOKEN_SECRET_DIRECTORY: ${{ github.workspace }}/.backup-validation-${{ github.run_id }}-${{ github.run_attempt }}
       VALIDATION_EXECUTOR_IMAGE: forgestruct-validation-executor:backup-unused
     steps:
       - uses: actions/checkout@v4
