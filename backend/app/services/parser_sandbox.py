@@ -21,6 +21,8 @@ _LANDLOCK_RULE_PATH_BENEATH = 1
 _LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
 _LANDLOCK_ACCESS_FS_READ_FILE = 1 << 2
 _LANDLOCK_ACCESS_FS_READ_DIR = 1 << 3
+_LANDLOCK_ACCESS_FS_REMOVE_FILE = 1 << 5
+_LANDLOCK_ACCESS_FS_MAKE_REG = 1 << 8
 _LANDLOCK_ACCESS_FS_TRUNCATE = 1 << 14
 _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
@@ -202,7 +204,11 @@ def _prepare_seccomp() -> tuple[Any, Any]:
     return library, context
 
 
-def _apply_landlock(source_paths: tuple[Path, ...], result_path: Path) -> None:
+def _apply_landlock(
+    source_paths: tuple[Path, ...],
+    result_path: Path,
+    scratch_path: Path | None = None,
+) -> None:
     if platform.machine().lower() not in {"x86_64", "amd64", "aarch64", "arm64"}:
         raise ParserSandboxError("Landlock is unsupported on this processor architecture.")
 
@@ -284,6 +290,20 @@ def _apply_landlock(source_paths: tuple[Path, ...], result_path: Path) -> None:
         if abi_version >= 3:
             result_access |= _LANDLOCK_ACCESS_FS_TRUNCATE
         add_path(result_file, result_access)
+        if scratch_path is not None:
+            scratch = scratch_path.resolve(strict=True)
+            if not scratch.is_dir() or scratch.parent != result_file.parent:
+                raise ParserSandboxError("The parser scratch directory is outside its workspace.")
+            scratch_access = (
+                _LANDLOCK_ACCESS_FS_READ_FILE
+                | _LANDLOCK_ACCESS_FS_READ_DIR
+                | _LANDLOCK_ACCESS_FS_WRITE_FILE
+                | _LANDLOCK_ACCESS_FS_MAKE_REG
+                | _LANDLOCK_ACCESS_FS_REMOVE_FILE
+            )
+            if abi_version >= 3:
+                scratch_access |= _LANDLOCK_ACCESS_FS_TRUNCATE
+            add_path(scratch, scratch_access)
 
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             _raise_errno("set no-new-privileges")
@@ -308,6 +328,8 @@ def _apply_parser_sandbox(
     memory_bytes: int,
     cpu_seconds: int,
     output_bytes: int,
+    scratch_path: Path | None = None,
+    file_size_bytes: int | None = None,
 ) -> None:
     """Confine a Linux parser child to bounded resources and its input/output paths."""
 
@@ -315,6 +337,9 @@ def _apply_parser_sandbox(
         raise ParserSandboxError("The Linux parser sandbox is unavailable on this platform.")
     if memory_bytes <= 0 or cpu_seconds <= 0 or output_bytes <= 0:
         raise ValueError("Parser sandbox limits must be positive.")
+    effective_file_size = output_bytes if file_size_bytes is None else file_size_bytes
+    if effective_file_size < output_bytes:
+        raise ValueError("Parser file-size limit cannot be smaller than its output limit.")
 
     set_parent_death_signal()
     os.environ.clear()
@@ -323,11 +348,11 @@ def _apply_parser_sandbox(
     _set_resource_limits(
         memory_bytes=memory_bytes,
         cpu_seconds=cpu_seconds,
-        output_bytes=output_bytes,
+        output_bytes=effective_file_size,
     )
     seccomp_library, seccomp_context = _prepare_seccomp()
     try:
-        _apply_landlock(source_paths, result_path)
+        _apply_landlock(source_paths, result_path, scratch_path)
         if (
             seccomp_library.seccomp_attr_set(
                 seccomp_context,
@@ -384,10 +409,12 @@ def apply_office_parser_sandbox(
 def apply_transformation_sandbox(
     input_paths: tuple[Path, ...],
     result_path: Path,
+    scratch_path: Path,
     *,
     memory_bytes: int,
     cpu_seconds: int,
     output_bytes: int,
+    file_size_bytes: int,
 ) -> None:
     """Confine a Linux transformation child to bounded resources and exact file paths."""
 
@@ -397,4 +424,6 @@ def apply_transformation_sandbox(
         memory_bytes=memory_bytes,
         cpu_seconds=cpu_seconds,
         output_bytes=output_bytes,
+        scratch_path=scratch_path,
+        file_size_bytes=file_size_bytes,
     )

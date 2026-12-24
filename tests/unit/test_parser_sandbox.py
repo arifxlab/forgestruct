@@ -21,12 +21,17 @@ _MEMORY_LIMIT_BYTES = 536870912
 
 def _apply_sandbox(source_path: str, result_path: str, parser_kind: str, cpu_seconds: int) -> None:
     if parser_kind == "transformation":
+        scratch_path = Path(result_path).parent / "transformation-scratch"
+        scratch_path.mkdir(mode=0o700, exist_ok=True)
+        scratch_file_limit = 8192
         apply_transformation_sandbox(
             (Path(source_path),),
             Path(result_path),
+            scratch_path,
             memory_bytes=_MEMORY_LIMIT_BYTES,
             cpu_seconds=cpu_seconds,
             output_bytes=4096,
+            file_size_bytes=scratch_file_limit,
         )
         return
     apply_sandbox = (
@@ -81,6 +86,13 @@ def _sandbox_probe(
         except PermissionError:
             unauthorized_write_denied = True
 
+        scratch_file_created = False
+        if parser_kind == "transformation":
+            scratch_file = Path(result_path).parent / "transformation-scratch" / "scratch.xml"
+            scratch_file.write_bytes(b"x" * 5000)
+            scratch_file_created = scratch_file.stat().st_size == 5000
+            scratch_file.unlink()
+
         try:
             network_socket = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
             network_denied = False
@@ -122,6 +134,7 @@ def _sandbox_probe(
                 "own_environment_denied": own_environment_denied,
                 "host_file_denied": host_file_denied,
                 "unauthorized_write_denied": unauthorized_write_denied,
+                "scratch_file_created": scratch_file_created,
                 "network_denied": network_denied,
                 "process_creation_denied": process_creation_denied,
                 "output_size": output_size,
@@ -187,15 +200,17 @@ def test_parser_sandbox_enforces_filesystem_network_memory_and_output_limits(
     assert result["parent_environment_denied"] is True
     assert result["own_environment_denied"] is True
     assert result["unauthorized_write_denied"] is True
+    assert result["scratch_file_created"] is (parser_kind == "transformation")
     assert result["network_denied"] is True
     assert result["process_creation_denied"] is True
     assert result["memory_denied"] is True
     assert result["memory_limit"] == _MEMORY_LIMIT_BYTES
     assert result["cpu_limit"] == 5
-    assert result["file_size_limit"] == 4096
+    expected_file_limit = 8192 if parser_kind == "transformation" else 4096
+    assert result["file_size_limit"] == expected_file_limit
     assert result["descriptor_limit"] == 64
     assert result["core_limit"] == 0
-    assert 0 < result["output_size"] <= 4096
+    assert 0 < result["output_size"] <= expected_file_limit
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel CPU limits are required")

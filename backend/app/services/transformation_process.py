@@ -265,6 +265,8 @@ def _process_transformation(
             payload_name = "payload.bin" if payload_kind == "bytes" else "payload.json"
             payload_path = working_directory / payload_name
             result_path = working_directory / "result.bin"
+            scratch_path = working_directory / "scratch"
+            scratch_path.mkdir(mode=0o700)
             _write_private_file(request_path, request_bytes)
             _write_private_file(payload_path, payload_bytes)
             _write_private_file(result_path, b"")
@@ -275,9 +277,16 @@ def _process_transformation(
                     str(request_path),
                     str(payload_path),
                     str(result_path),
+                    str(scratch_path),
                     str(settings.processing_transformation_max_memory_bytes),
                     str(settings.processing_transformation_cpu_limit_seconds),
                     str(maximum_output_bytes),
+                    str(
+                        max(
+                            settings.processing_transformation_max_input_bytes,
+                            maximum_output_bytes,
+                        )
+                    ),
                     str(settings.processing_transformation_max_input_bytes),
                     "1" if required else "0",
                 ],
@@ -537,15 +546,17 @@ def _read_json(path: Path) -> object:
 def _transformation_process_cli() -> None:
     set_parent_death_signal()
     arguments = sys.argv[1:]
-    if len(arguments) != 8:
+    if len(arguments) != 10:
         raise SystemExit(_EXIT_INTERNAL)
     (
         request_path,
         payload_path,
         result_path,
+        scratch_path,
         memory_bytes,
         cpu_seconds,
         output_bytes,
+        file_size_bytes,
         input_bytes,
         required,
     ) = arguments
@@ -583,17 +594,22 @@ def _transformation_process_cli() -> None:
         request_file = Path(request_path)
         payload_file = Path(payload_path)
         result_file = Path(result_path)
+        scratch_directory = Path(scratch_path)
         max_input_bytes = int(input_bytes)
         if sys.platform.startswith("linux"):
             apply_transformation_sandbox(
                 (request_file, payload_file),
                 result_file,
+                scratch_directory,
                 memory_bytes=int(memory_bytes),
                 cpu_seconds=int(cpu_seconds),
                 output_bytes=int(output_bytes),
+                file_size_bytes=int(file_size_bytes),
             )
         elif required == "1":
             raise ParserSandboxError("The configured environment requires Linux isolation.")
+        os.environ["TMPDIR"] = str(scratch_directory)
+        tempfile.tempdir = str(scratch_directory)
         request_stat = request_file.stat()
         payload_stat = payload_file.stat()
         if request_stat.st_size + payload_stat.st_size > max_input_bytes:
