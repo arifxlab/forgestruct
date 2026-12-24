@@ -333,9 +333,9 @@ uv run alembic check
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #24 (`a933b56`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #27 (`927fca3`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
-PR #25 documentation-main run [51674030804](https://github.com/arifxlab/forgestruct/actions/runs/51674030804) passed all seven jobs. It re-ran backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, coordinated restore, backup retention, and the S3-compatible emulator transport against the PR #24 code baseline. CI does not establish production deployment, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
+PR #27 main run [51683372130](https://github.com/arifxlab/forgestruct/actions/runs/51683372130) passed all seven jobs, including the second-owner cross-workspace 404 browser assertion. It also reran backend/frontend checks, Linux parser/transformation runtime acceptance, coordinated restore, backup retention, and the S3-compatible emulator transport. CI does not establish full multi-user lifecycle coverage, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
