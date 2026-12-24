@@ -183,7 +183,14 @@ async def register_project_file_endpoint(
             status_code=status.HTTP_413_CONTENT_TOO_LARGE,
             detail="Upload exceeds the configured maximum file size.",
         ) from None
-    except ProjectStorageQuotaError:
+    except ProjectStorageQuotaError as error:
+        logger.warning(
+            "File registration rejected by project storage quota",
+            extra={
+                "event": "project_storage_quota_rejected",
+                "quota_error_type": type(error).__name__,
+            },
+        )
         raise HTTPException(
             status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
             detail="The project storage quota is unavailable or has been reached.",

@@ -7,8 +7,11 @@ from uuid import UUID, uuid4
 
 import pytest
 import pytest_asyncio
+from backend.app.api.file_registration import get_staging_backend
+from backend.app.core.auth import create_access_token, get_auth_db_session, hash_password
 from backend.app.core.config import get_settings
-from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.db.session import AsyncSessionFactory, dispose_database_engine, get_db_session
+from backend.app.main import app
 from backend.app.models.enums import (
     FileAssetStatus,
     FileRegistrationStatus,
@@ -17,13 +20,16 @@ from backend.app.models.enums import (
     ProjectStatus,
     StorageWriteIntentObjectKind,
     StorageWriteIntentState,
+    WorkspaceRole,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
+from backend.app.models.workspace_membership import WorkspaceMembership
 from backend.app.services.file_deletion import request_file_deletion
 from backend.app.services.file_registration_admission import (
     IdempotencyConflictError,
@@ -45,6 +51,8 @@ from backend.app.services.storage_write_intents import (
     reserve_registration_staging_intents,
 )
 from backend.app.staging.local import LocalDurableStaging
+from backend.app.staging.types import StagedObject
+from httpx import ASGITransport, AsyncClient
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -767,3 +775,87 @@ async def test_concurrent_admissions_cannot_exceed_project_storage_quota(
     finally:
         await cleanup_committed_projects(workspace_id, project_ids)
         await cleanup_staging_intents(staging_keys)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_authenticated_empty_project_accepts_upload_through_registration_api(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(1)
+    project_id = project_ids[0]
+    settings = get_settings().model_copy(
+        update={
+            "storage_local_path": str(tmp_path / "storage"),
+            "staging_local_path": str(tmp_path / "staging"),
+        }
+    )
+    user = User(
+        email=f"quota-api-{uuid4()}@example.test",
+        password_hash=hash_password("quota-api-test-password"),
+    )
+    async with AsyncSessionFactory() as session:
+        session.add(user)
+        await session.flush()
+        user_id = user.id
+        session.add(
+            WorkspaceMembership(
+                workspace_id=workspace_id,
+                user_id=user_id,
+                role=WorkspaceRole.OWNER,
+            )
+        )
+        await session.commit()
+    authorization = {"Authorization": f"Bearer {create_access_token(user_id, settings)}"}
+
+    class RecordingStaging(LocalDurableStaging):
+        def __init__(self, path: Path) -> None:
+            super().__init__(path)
+            self.staging_keys: list[str] = []
+
+        async def stage(
+            self,
+            chunks: AsyncIterable[bytes],
+            staging_key: str,
+            max_size_bytes: int,
+        ) -> StagedObject:
+            self.staging_keys.append(staging_key)
+            return await super().stage(chunks, staging_key, max_size_bytes)
+
+    staging = RecordingStaging(Path(settings.staging_local_path))
+    original_overrides = app.dependency_overrides.copy()
+
+    async def override_session() -> AsyncGenerator[AsyncSession, None]:
+        async with AsyncSessionFactory() as session:
+            yield session
+
+    app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_auth_db_session] = override_session
+    app.dependency_overrides[get_settings] = lambda: settings
+    app.dependency_overrides[get_staging_backend] = lambda: staging
+    try:
+        async with AsyncClient(
+            transport=ASGITransport(app=app),
+            base_url="http://test",
+            headers=authorization,
+        ) as client:
+            response = await client.post(
+                f"/projects/{project_id}/files",
+                files={"upload": ("index.html", b"<html>ok</html>", "text/html")},
+                headers={"Idempotency-Key": "empty-project-quota-admission"},
+            )
+
+        assert response.status_code == 202, response.text
+    finally:
+        try:
+            async with AsyncSessionFactory() as session, session.begin():
+                await session.execute(
+                    delete(WorkspaceMembership).where(WorkspaceMembership.user_id == user_id)
+                )
+                await session.execute(delete(User).where(User.id == user_id))
+            await cleanup_committed_projects(workspace_id, project_ids)
+        finally:
+            try:
+                await cleanup_staging_intents(set(staging.staging_keys))
+            finally:
+                app.dependency_overrides.clear()
+                app.dependency_overrides.update(original_overrides)

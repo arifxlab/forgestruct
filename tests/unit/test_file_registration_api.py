@@ -1,4 +1,5 @@
 import hashlib
+import logging
 from collections.abc import AsyncGenerator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -12,6 +13,7 @@ from backend.app.db.session import get_db_session
 from backend.app.main import app
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration import ProjectNotFoundError
+from backend.app.services.project_storage_quota import ProjectStorageQuotaExceededError
 from backend.app.staging.exceptions import StagingUploadTooLargeError
 from backend.app.staging.types import StagedObject
 from fastapi.testclient import TestClient
@@ -55,6 +57,7 @@ def registration_client(
     app.dependency_overrides[require_project_writer] = lambda: None
     app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
         max_upload_size_bytes=1024,
+        storage_project_quota_bytes=10737418240,
         storage_backend="local",
     )
     app.dependency_overrides[get_staging_backend] = lambda: staging
@@ -162,6 +165,33 @@ def test_file_registration_cleans_staging_when_admission_fails(
     )
 
     assert response.status_code == 404
+    assert len(staged_objects) == 1
+    staging.delete_ready.assert_awaited_once_with(staged_objects[0].staging_key)
+    staging.delete_incoming.assert_awaited_once_with(staged_objects[0].staging_key)
+
+
+def test_file_registration_logs_quota_error_category_without_exposing_details(
+    registration_client: tuple[TestClient, AsyncMock, list[StagedObject], AsyncMock],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, staging, staged_objects, admit_mock = registration_client
+    admit_mock.side_effect = ProjectStorageQuotaExceededError("limit reached")
+
+    with caplog.at_level(logging.WARNING, logger="backend.app.api.file_registration"):
+        response = client.post(
+            f"/projects/{uuid4()}/files",
+            files={"upload": ("report.txt", b"payload", "text/plain")},
+            headers={"Idempotency-Key": "quota-error-key"},
+        )
+
+    assert response.status_code == 507
+    quota_records = [
+        record
+        for record in caplog.records
+        if record.getMessage() == "File registration rejected by project storage quota"
+    ]
+    assert len(quota_records) == 1
+    assert quota_records[0].quota_error_type == "ProjectStorageQuotaExceededError"
     assert len(staged_objects) == 1
     staging.delete_ready.assert_awaited_once_with(staged_objects[0].staging_key)
     staging.delete_incoming.assert_awaited_once_with(staged_objects[0].staging_key)
