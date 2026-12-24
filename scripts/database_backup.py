@@ -373,7 +373,7 @@ def _load_backup_set_manifest(directory: Path) -> dict[str, object]:
     return manifest
 
 
-def verify_backup_set(directory: Path) -> dict[str, object]:
+def verify_backup_set(directory: Path, *, verify_database: bool = True) -> dict[str, object]:
     directory = Path(directory).expanduser()
     if directory.is_symlink():
         raise ValueError("Backup set must not be a symlink.")
@@ -395,7 +395,8 @@ def verify_backup_set(directory: Path) -> dict[str, object]:
             raise ValueError(f"Backup-set artifact size does not match: {artifact_path.name}")
         if _sha256_file(artifact_path) != metadata["sha256"]:
             raise ValueError(f"Backup-set artifact checksum does not match: {artifact_path.name}")
-    verify_backup(artifact_paths["database"])
+    if verify_database:
+        verify_backup(artifact_paths["database"])
     _verify_volume_archive(artifact_paths["storage"])
     _verify_volume_archive(artifact_paths["staging"])
     return manifest
@@ -683,6 +684,30 @@ def main() -> None:
     prune_parser.add_argument("--minimum-keep", type=int, default=3)
     prune_parser.add_argument("--apply", action="store_true")
 
+    publish_s3_parser = commands.add_parser(
+        "publish-s3-set",
+        help="Publish a verified backup set to an S3-compatible off-host bucket.",
+    )
+    publish_s3_parser.add_argument("backup_set", type=Path)
+    publish_s3_parser.add_argument("--bucket", required=True)
+    publish_s3_parser.add_argument("--prefix", default="forgestruct-backups")
+    publish_s3_parser.add_argument("--set-id")
+    publish_s3_parser.add_argument("--region")
+    publish_s3_parser.add_argument("--endpoint-url")
+    publish_s3_parser.add_argument("--server-side-encryption", choices=("AES256", "aws:kms"))
+    publish_s3_parser.add_argument("--kms-key-id")
+
+    download_s3_parser = commands.add_parser(
+        "download-s3-set",
+        help="Download and locally verify an S3-compatible backup set.",
+    )
+    download_s3_parser.add_argument("--bucket", required=True)
+    download_s3_parser.add_argument("--prefix", default="forgestruct-backups")
+    download_s3_parser.add_argument("--set-id", required=True)
+    download_s3_parser.add_argument("--output-directory", type=Path, required=True)
+    download_s3_parser.add_argument("--region")
+    download_s3_parser.add_argument("--endpoint-url")
+
     arguments = parser.parse_args()
     try:
         if arguments.operation == "backup":
@@ -705,6 +730,38 @@ def main() -> None:
                 retention_days=arguments.retention_days,
                 minimum_keep=arguments.minimum_keep,
                 apply=arguments.apply,
+            )
+        elif arguments.operation == "publish-s3-set":
+            from scripts.backup_set_s3 import S3BackupSetRepository
+
+            repository = S3BackupSetRepository(
+                bucket=arguments.bucket,
+                prefix=arguments.prefix,
+                region_name=arguments.region,
+                endpoint_url=arguments.endpoint_url,
+                server_side_encryption=arguments.server_side_encryption,
+                kms_key_id=arguments.kms_key_id,
+            )
+            print(
+                repository.publish(
+                    arguments.backup_set,
+                    set_id=arguments.set_id,
+                )
+            )
+        elif arguments.operation == "download-s3-set":
+            from scripts.backup_set_s3 import S3BackupSetRepository
+
+            repository = S3BackupSetRepository(
+                bucket=arguments.bucket,
+                prefix=arguments.prefix,
+                region_name=arguments.region,
+                endpoint_url=arguments.endpoint_url,
+            )
+            print(
+                repository.download(
+                    arguments.set_id,
+                    arguments.output_directory,
+                )
             )
         else:
             if not arguments.confirm_disposable_target:

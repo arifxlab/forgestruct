@@ -39,6 +39,9 @@ dev = [
     "ruff>=0.14,<1",
     "types-docker>=7.1,<8",
 ]
+ops = [
+    "boto3>=1.35,<2",
+]
 
 [tool.uv]
 package = false
