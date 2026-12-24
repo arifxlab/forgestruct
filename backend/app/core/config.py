@@ -190,6 +190,11 @@ class Settings(BaseSettings):
     storage_local_path: str = "./data/storage"
     staging_local_path: str = "./data/staging"
     max_upload_size_bytes: int = Field(default=104857600, gt=0)
+    storage_project_quota_bytes: int = Field(
+        default=10737418240,
+        gt=0,
+        le=1099511627776,
+    )
 
     # Software project inventory safety
     project_inventory_max_archive_compressed_bytes: int = Field(default=104857600, gt=0)

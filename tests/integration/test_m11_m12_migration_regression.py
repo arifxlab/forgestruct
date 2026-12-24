@@ -23,7 +23,8 @@ M12_REVISIONS = (
     "e9c2a3715f04",
     "f0b64a179c32",
 )
-EXPECTED_HEAD = M12_REVISIONS[-1]
+STORAGE_QUOTA_REVISION = "b7e91f36c4ad"
+EXPECTED_HEAD = STORAGE_QUOTA_REVISION
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 USER_IDS = (
@@ -41,6 +42,10 @@ REGISTRATION_ID = uuid.UUID("66666666-6666-4666-8666-666666666623")
 FILE_ID = uuid.UUID("66666666-6666-4666-8666-666666666601")
 STORAGE_INTENT_ID = uuid.UUID("66666666-6666-4666-8666-666666666624")
 PROCESSING_OPERATION_ID = uuid.UUID("66666666-6666-4666-8666-666666666625")
+TOMBSTONE_FILE_ID = uuid.UUID("66666666-6666-4666-8666-666666666626")
+TOMBSTONE_STORAGE_INTENT_ID = uuid.UUID("66666666-6666-4666-8666-666666666627")
+TOMBSTONE_PURGE_OPERATION_ID = uuid.UUID("66666666-6666-4666-8666-666666666628")
+UNKNOWN_ORPHAN_INTENT_ID = uuid.UUID("66666666-6666-4666-8666-666666666629")
 RECONSTRUCTION_PROJECT_ID = uuid.UUID("66666666-6666-4666-8666-666666666630")
 RECONSTRUCTION_JOB_ID = uuid.UUID("66666666-6666-4666-8666-666666666631")
 REPORT_ID = uuid.UUID("66666666-6666-4666-8666-666666666632")
@@ -316,6 +321,57 @@ async def _seed_pre_lineage_reconstruction_records(database_url: str) -> None:
         await connection.close()
 
 
+async def _seed_pre_quota_tombstone_intent(database_url: str) -> None:
+    database_url_object = make_url(database_url)
+    connection = await asyncpg.connect(**_connection_kwargs(database_url_object))
+    try:
+        async with connection.transaction():
+            await connection.execute(
+                "INSERT INTO file_assets "
+                "(id, project_id, original_filename, original_extension, declared_media_type, "
+                "size_bytes, sha256, storage_backend, storage_key, status) "
+                "VALUES ($1, $2, 'deleted-migration.pdf', '.pdf', 'application/pdf', "
+                "8192, $3, 'local', 'projects/deleted-migration.pdf', 'available')",
+                TOMBSTONE_FILE_ID,
+                PROJECT_ID,
+                "c" * 64,
+            )
+            await connection.execute(
+                "INSERT INTO processing_operations "
+                "(id, file_asset_id, operation_type, operation_key, status, "
+                "attempt_count, lease_generation) "
+                "VALUES ($1, $2, 'file_purge', 'file-purge-v1', 'pending', 0, 0)",
+                TOMBSTONE_PURGE_OPERATION_ID,
+                TOMBSTONE_FILE_ID,
+            )
+            await connection.execute(
+                "UPDATE file_assets SET status = 'deleted', deleted_at = now(), "
+                "deletion_operation_id = $2, original_filename = NULL, "
+                "original_extension = NULL, declared_media_type = NULL, size_bytes = 0, "
+                "sha256 = NULL, storage_backend = NULL, storage_key = NULL "
+                "WHERE id = $1",
+                TOMBSTONE_FILE_ID,
+                TOMBSTONE_PURGE_OPERATION_ID,
+            )
+            await connection.execute(
+                "INSERT INTO storage_write_intents "
+                "(id, backend, object_kind, object_key, file_asset_id, state) "
+                "VALUES ($1, 'local', 'persistent_storage', "
+                "'projects/deleted-migration.pdf', $2, 'purge_pending')",
+                TOMBSTONE_STORAGE_INTENT_ID,
+                TOMBSTONE_FILE_ID,
+            )
+            await connection.execute(
+                "INSERT INTO storage_write_intents "
+                "(id, backend, object_kind, object_key, is_orphan_cleanup, state) "
+                "VALUES ($1, 'local', 'persistent_storage', $2, true, 'reserved')",
+                UNKNOWN_ORPHAN_INTENT_ID,
+                str(UNKNOWN_ORPHAN_INTENT_ID),
+            )
+    finally:
+        await connection.close()
+
+
 def _content_sha256(payload: dict[str, object]) -> str:
     envelope = {
         "payload_schema_version": 1,
@@ -405,19 +461,50 @@ async def _assert_upgraded_data(database_url: str, expected_counts: dict[str, in
         assert file_asset["registration_operation_id"] == REGISTRATION_ID
 
         storage_intent = await connection.fetchrow(
-            "SELECT file_asset_id, object_key, state FROM storage_write_intents WHERE id = $1",
+            "SELECT file_asset_id, object_key, state, size_bytes "
+            "FROM storage_write_intents WHERE id = $1",
             STORAGE_INTENT_ID,
         )
         assert storage_intent is not None
         assert storage_intent["file_asset_id"] == FILE_ID
         assert storage_intent["object_key"] == "projects/synthetic-migration.pdf"
         assert storage_intent["state"] == "published"
+        assert storage_intent["size_bytes"] == 4096
+
+        tombstone = await connection.fetchrow(
+            "SELECT id, status, deleted_at, deletion_operation_id, size_bytes "
+            "FROM file_assets WHERE id = $1",
+            TOMBSTONE_FILE_ID,
+        )
+        assert tombstone is not None
+        assert tombstone["status"] == "deleted"
+        assert tombstone["deleted_at"] is not None
+        assert tombstone["deletion_operation_id"] == TOMBSTONE_PURGE_OPERATION_ID
+        assert tombstone["size_bytes"] == 0
+
+        tombstone_intent = await connection.fetchrow(
+            "SELECT file_asset_id, state, size_bytes FROM storage_write_intents WHERE id = $1",
+            TOMBSTONE_STORAGE_INTENT_ID,
+        )
+        assert tombstone_intent is not None
+        assert tombstone_intent["file_asset_id"] == TOMBSTONE_FILE_ID
+        assert tombstone_intent["state"] == "purge_pending"
+        assert tombstone_intent["size_bytes"] is None
+
+        unknown_orphan_intent = await connection.fetchrow(
+            "SELECT is_orphan_cleanup, state, size_bytes FROM storage_write_intents WHERE id = $1",
+            UNKNOWN_ORPHAN_INTENT_ID,
+        )
+        assert unknown_orphan_intent is not None
+        assert unknown_orphan_intent["is_orphan_cleanup"] is True
+        assert unknown_orphan_intent["state"] == "reserved"
+        assert unknown_orphan_intent["size_bytes"] is None
 
         processing_operations = await connection.fetch(
             "SELECT id, file_asset_id, project_id, reconstruction_job_id, "
             "operation_type, operation_key, status FROM processing_operations ORDER BY id"
         )
-        assert len(processing_operations) == 2
+        assert len(processing_operations) == 3
         historical_operation = next(
             row for row in processing_operations if row["id"] == PROCESSING_OPERATION_ID
         )
@@ -437,6 +524,12 @@ async def _assert_upgraded_data(database_url: str, expected_counts: dict[str, in
             f"reconstruction-analysis-v1:{RECONSTRUCTION_JOB_ID}"
         )
         assert reconstruction_operation["status"] == "pending"
+        purge_operation = next(
+            row for row in processing_operations if row["id"] == TOMBSTONE_PURGE_OPERATION_ID
+        )
+        assert purge_operation["file_asset_id"] == TOMBSTONE_FILE_ID
+        assert purge_operation["operation_type"] == "file_purge"
+        assert purge_operation["status"] == "pending"
 
         expected_report_sha256 = _content_sha256(REPORT_PAYLOAD)
         report = await connection.fetchrow(
@@ -492,7 +585,7 @@ async def _assert_upgraded_data(database_url: str, expected_counts: dict[str, in
         await connection.close()
 
 
-def test_populated_m11_database_upgrades_through_m12() -> None:
+def test_populated_m11_database_upgrades_through_m12_and_quota_accounting() -> None:
     admin_url = _migration_admin_url()
     database = f"forgestruct_m11_m12_{uuid.uuid4().hex}"
     database_url = _database_url(admin_url, database)
@@ -523,6 +616,12 @@ def test_populated_m11_database_upgrades_through_m12() -> None:
             _assert_alembic_revision(_run_alembic(database_url, "current"), revision)
             if revision == M12_REVISIONS[0]:
                 asyncio.run(_seed_pre_lineage_reconstruction_records(database_url))
+        asyncio.run(_seed_pre_quota_tombstone_intent(database_url))
+        _run_alembic(database_url, "upgrade", STORAGE_QUOTA_REVISION)
+        _assert_alembic_revision(
+            _run_alembic(database_url, "current"),
+            STORAGE_QUOTA_REVISION,
+        )
         _run_alembic(database_url, "upgrade", "head")
 
         _assert_alembic_revision(_run_alembic(database_url, "current"), EXPECTED_HEAD)
@@ -531,7 +630,9 @@ def test_populated_m11_database_upgrades_through_m12() -> None:
         assert "No new upgrade operations detected" in check_output
 
         expected_counts = dict(pre_upgrade_counts)
-        expected_counts["processing_operations"] = 2
+        expected_counts["file_assets"] = 2
+        expected_counts["storage_write_intents"] = 3
+        expected_counts["processing_operations"] = 3
         asyncio.run(_assert_upgraded_data(database_url, expected_counts))
     finally:
         if database_created:

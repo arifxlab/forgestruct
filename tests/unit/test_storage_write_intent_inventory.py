@@ -1,3 +1,5 @@
+from __future__ import annotations
+
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -5,11 +7,14 @@ from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
 
+import pytest
 from backend.app.filesystem_gates import FileSystemGate
 from backend.app.models.enums import StorageWriteIntentObjectKind, StorageWriteIntentState
 from scripts.storage_write_intent_inventory import (
+    CleanupIntentIdentity,
     _IntentReferences,
     _is_cleanup_candidate,
+    _reconcile_unknown_intent_sizes,
     inventory_local_objects,
 )
 
@@ -49,6 +54,75 @@ def test_inventory_classifies_relational_namespaces_and_temporary_files(
         (StorageWriteIntentObjectKind.STAGING_READY, staging_key),
     }
     assert inventory.unclassified_paths == (storage_root / "unrecognized.dat",)
+    persistent_object = next(
+        item
+        for item in inventory.objects
+        if item.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+    )
+    assert persistent_object.size_bytes == len(b"persistent")
+
+
+@pytest.mark.asyncio
+async def test_reconciliation_recovers_known_local_size_and_reports_missing_object(
+    tmp_path: Path,
+) -> None:
+    storage_root = tmp_path / "storage"
+    staging_root = tmp_path / "staging"
+    storage_root.mkdir()
+    staging_root.mkdir()
+    object_key = str(uuid4())
+    object_path = storage_root / object_key
+    object_path.write_bytes(b"recoverable bytes")
+    inventory = inventory_local_objects(storage_root, staging_root)
+    identity = CleanupIntentIdentity(
+        "local",
+        StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        object_key,
+    )
+    unknown_intent = SimpleNamespace(
+        object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        state=StorageWriteIntentState.WRITING,
+        size_bytes=None,
+    )
+
+    class FakeSession:
+        async def __aenter__(self) -> FakeSession:
+            return self
+
+        async def __aexit__(self, *args: object) -> bool:
+            return False
+
+        def begin(self) -> FakeSession:
+            return self
+
+        async def scalar(self, statement: object) -> SimpleNamespace:
+            return unknown_intent
+
+    reconciled, unresolved = await _reconcile_unknown_intent_sizes(
+        lambda: FakeSession(),
+        (identity,),
+        inventory,
+        storage_root,
+        staging_root,
+    )
+    assert reconciled == 1
+    assert unresolved == 0
+    assert unknown_intent.size_bytes == len(b"recoverable bytes")
+
+    missing_identity = CleanupIntentIdentity(
+        "local",
+        StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        str(uuid4()),
+    )
+    reconciled, unresolved = await _reconcile_unknown_intent_sizes(
+        lambda: FakeSession(),
+        (missing_identity,),
+        inventory,
+        storage_root,
+        staging_root,
+    )
+    assert reconciled == 0
+    assert unresolved == 1
 
 
 def test_inventory_waits_for_writer_gate_before_classifying_object(tmp_path: Path) -> None:

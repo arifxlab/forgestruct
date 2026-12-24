@@ -207,6 +207,7 @@ async def admit_xlsx_csv_transformation(
                     backend=source_asset.storage_backend,
                     object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
                     object_key=str(transformation_id),
+                    size_bytes=0,
                     transformation_id=transformation_id,
                 )
             )
@@ -349,6 +350,7 @@ async def _admit_file_transformation(
                     backend=source_asset.storage_backend,
                     object_kind=StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
                     object_key=str(transformation_id),
+                    size_bytes=0,
                     transformation_id=transformation_id,
                 )
             )

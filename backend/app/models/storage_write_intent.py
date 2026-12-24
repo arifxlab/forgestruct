@@ -5,6 +5,7 @@ from typing import TYPE_CHECKING
 from uuid import UUID
 
 from sqlalchemy import (
+    BigInteger,
     Boolean,
     CheckConstraint,
     DateTime,
@@ -44,6 +45,10 @@ class StorageWriteIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         CheckConstraint(
             "length(trim(object_key)) > 0",
             name="object_key_not_blank",
+        ),
+        CheckConstraint(
+            "size_bytes IS NULL OR size_bytes >= 0",
+            name="size_bytes_non_negative",
         ),
         CheckConstraint(
             "purged_at IS NULL OR state = 'purged'",
@@ -105,6 +110,7 @@ class StorageWriteIntent(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         nullable=False,
     )
     object_key: Mapped[str] = mapped_column(String(1024), nullable=False)
+    size_bytes: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     file_asset_id: Mapped[UUID | None] = mapped_column(
         ForeignKey("file_assets.id", ondelete="RESTRICT"),
         nullable=True,

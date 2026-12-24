@@ -1,22 +1,22 @@
 # ForgeStruct M10 — Security, Reliability and Scale
 
-**Status:** In progress — Linux PDF, DOCX, XLSX parser and registered transformation containment implemented; broader M10 acceptance remains open
+**Status:** In progress — Linux PDF, DOCX, XLSX parser and registered transformation containment implemented; project-scoped persistent-storage quotas implemented; broader M10 acceptance remains open
 
 **Baseline:** M9 at `5b8beb5e2fe965b66ff3293b035c0ea3b5a79a8a`
-**Database migration:** None added; M9 head remains `a9f11c72e6d4`.
+**Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
 
 ## Gap assessment
 
 | Area | M9 baseline | M10 result |
 |---|---|---|
 | Authentication and tenant isolation | Signed/expiring JWTs, active-user checks, reusable workspace membership and role authorization, same 404 for absent and cross-tenant resources | Retained; regression suite passes. No authorization model rewrite was needed. |
-| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit before FastAPI parsing and Linux kernel containment for PDF, DOCX, XLSX, and deterministic registered transformation children. |
+| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit before FastAPI parsing, Linux kernel containment for PDF, DOCX, XLSX, and deterministic registered transformation children, and project-scoped persistent-storage quota checks. |
 | Search and lifecycle | PostgreSQL full-text search with project predicates, bounded pages, tombstone exclusion, and extraction purge | Retained; the full database-backed regression suite passes. No separate search state was introduced. |
-| Worker/database reliability | PostgreSQL-backed durable operations, idempotency, leases, fencing, retries, recovery, foreign keys, and uniqueness constraints | Retained; no schema change was needed. Redis remains execution/health infrastructure, not the source of truth. |
+| Worker/database reliability | PostgreSQL-backed durable operations, idempotency, leases, fencing, retries, recovery, foreign keys, and uniqueness constraints | Retained; the only new schema data is persistent-object byte accounting for quota decisions. Redis remains execution/health infrastructure, not the source of truth. |
 | Observability | Request IDs, allowlisted structured logs, sanitized API errors, separate liveness/readiness, authenticated aggregate metrics | Retained; no sensitive fields were added to responses or logs. |
 | Request-body size | No pre-parser ASGI bound; endpoint file-size checks could occur after multipart spooling | Fixed with declared-length rejection and streamed-byte counting. |
 
-No additional API rate limiter, migration, or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. This does not claim complete application isolation or container-escape resistance.
+No additional API rate limiter or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. The additive storage-intent migration supports application-level project quotas; it does not cap aggregate staging or host-volume usage. This does not claim complete application isolation or container-escape resistance.
 
 ## Security boundaries and configuration
 
@@ -100,6 +100,21 @@ DOCX/XLSX regression tests exercise existing valid and invalid document cases th
 | CI evidence retention | **PASS** — backend JUnit/coverage and runtime, browser, frontend, and dependency-security artifacts were retained through `2027-03-24T08:49:29Z` |
 The paired push run `51549146078` also passed all six CI jobs. GitHub emitted non-blocking Node.js 20 deprecation warnings for Actions running on Node.js 24. Neither CI run validates a production host, aggregate disk quota, container-escape resistance, or representative capacity.
 
+### Project persistent-storage quota increment — isolated branch
+
+`STORAGE_PROJECT_QUOTA_BYTES` configures a per-project durable-storage limit (10 GiB by default, bounded to 1 TiB). File registration and XLSX/CSV transformation publication serialize admission on the project row and account for active assets plus outstanding persistent-write intents. The intent's byte reservation is retained across retries and failed writes, and is released from accounting only after physical purge is recorded. Legacy in-progress transformations with unknown intent size reserve their recomputed output bytes and recheck project capacity before publication. Existing persistent objects with unknown sizes fail closed until reconciled. For local storage, `scripts/storage_write_intent_inventory.py --reconcile-sizes` can recover sizes from matching regular files under their object gates; missing or non-regular objects remain unresolved and produce a nonzero result. Non-local unknown intents are reported but cannot be reconciled by this local-only command. Registration quota errors return HTTP 507; transformation workers record `PROJECT_STORAGE_QUOTA_EXCEEDED` as a permanent failure.
+
+This is a logical per-project application quota. It does not bound uploads before registration, temporary staging files, aggregate storage across projects, filesystem/container volume usage, or objects outside these two persistent-write paths. It is not production-volume enforcement or a storage-capacity benchmark.
+
+| Check | Result |
+|---|---|
+| PostgreSQL registration and transformation integration | **PASS** — 17 tests, including concurrent quota admission, unknown-size rejection, tombstone reservation, transformed-output byte accounting, and over-quota worker failure |
+| Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
+| Ruff on changed Python files | **PASS** — all checks passed |
+| Targeted mypy on changed source files | **PASS** — 11 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
+| Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; a fresh/populated migration replay is still required in branch CI because the local database already had this revision before the deleted-asset backfill was corrected |
+| Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
+
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 
 ```powershell
@@ -121,7 +136,7 @@ npm run check:api
 npm audit --audit-level=low
 ```
 
-There is no M10 schema migration to downgrade or re-upgrade. The existing M0–M9 schema was already at its single head; `alembic check` found no model drift.
+The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32` head. The additive migration records known persistent-object sizes and adds a non-negative-size constraint; `alembic check` on the local test database found no model drift. The full backend suite and Linux branch-CI evidence remain pending for this increment.
 
 ## Final security and architecture review
 
@@ -132,8 +147,8 @@ There is no M10 schema migration to downgrade or re-upgrade. The existing M0–M
 - **Duplicate/failed worker or Redis outage:** PostgreSQL operations, leases, fencing, idempotency, and recovery remain authoritative; Redis is not the persistent state store. No new Redis-dependent correctness path was added.
 - **Stale deletion/search data:** Existing availability predicates and purge behavior remain in place and are covered by the database-backed suite.
 - **Sensitive response/log exposure:** No new sensitive values are returned or logged; body-limit errors use the common safe envelope.
-- **Migration compatibility:** No migration was added; the M9 head and `alembic check` are clean.
-- **M0–M9 compatibility:** Backend, frontend, OpenAPI, and migration regression checks pass.
+- **Migration compatibility:** The quota-size migration is additive; local upgrade and `alembic check` passed with the repository's existing cyclic-FK sorting warning.
+- **M0–M9 compatibility:** Focused PostgreSQL/config tests and changed-file quality checks pass locally; full backend collection and branch-CI verification remain pending.
 
 ## Remaining risks
 
@@ -141,7 +156,7 @@ Severity reflects the current bounded local application design, not a production
 
 - **Critical: none identified.**
 - **High: none identified.**
-- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Automated staging-retention/reconciliation, aggregate temporary-storage quotas, and malware scanning are not implemented.
+- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project-scoped durable-object accounting is implemented, but aggregate staging/temporary-storage quotas, automated staging reconciliation, and malware scanning are not.
 - **Low:** No global per-user/API rate limiter beyond existing authentication/admission controls; no representative performance/load benchmark.
 
-These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF, Office, and registered-transformation per-process kernel controls. Production-host behavior, aggregate-capacity limits, and deployment configuration remain unverified. Deployments processing hostile files at scale must maintain finite storage quotas and operational malware/retention policies before production exposure.
+These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF, Office, and registered-transformation per-process kernel controls. Production-host behavior, aggregate staging/volume capacity, and deployment configuration remain unverified. Deployments processing hostile files at scale must maintain finite host and temporary-storage quotas and operational malware/retention policies before production exposure.

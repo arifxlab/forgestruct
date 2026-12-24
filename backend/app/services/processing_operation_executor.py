@@ -124,6 +124,10 @@ from backend.app.services.project_inventory_completion import (
     ProjectInventoryCompletionAlreadyExistsError,
     complete_project_inventory,
 )
+from backend.app.services.project_storage_quota import (
+    ProjectStorageQuotaExceededError,
+    ProjectStorageUsageUnknownError,
+)
 from backend.app.services.reconstruction_behavior_analysis import (
     ReconstructionBehaviorAnalysisError,
     ReconstructionBehaviorAnalysisLimitError,
@@ -236,6 +240,18 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if isinstance(error, ProjectStorageQuotaExceededError):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            "PROJECT_STORAGE_QUOTA_EXCEEDED",
+            "The project storage quota was reached before the output could be published.",
+        )
+    if isinstance(error, ProjectStorageUsageUnknownError):
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "PROJECT_STORAGE_USAGE_UNVERIFIED",
+            "Project storage usage could not be verified and will be retried.",
+        )
     if isinstance(error, TransformationProcessOverloadedError):
         return (
             ProcessingFailureDisposition.RETRYABLE,

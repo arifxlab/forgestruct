@@ -12,8 +12,11 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.registration_claim import RegistrationClaim
 
 
@@ -389,9 +392,24 @@ async def begin_transformation_storage_write(
     transformation_id: UUID,
     storage_backend: str,
     storage_key: str,
+    size_bytes: int,
+    quota_bytes: int,
 ) -> None:
     _require_idle_session(session)
     async with session.begin():
+        project_id = await session.scalar(
+            select(XlsxCsvTransformation.project_id).where(
+                XlsxCsvTransformation.id == transformation_id
+            )
+        )
+        if project_id is None:
+            raise StorageWriteIntentError("Transformation project no longer exists.")
+        project = await session.scalar(
+            select(Project).where(Project.id == project_id).with_for_update()
+        )
+        if project is None:
+            raise StorageWriteIntentError("Transformation project no longer exists.")
+
         intent = await session.scalar(
             select(StorageWriteIntent)
             .where(
@@ -407,6 +425,26 @@ async def begin_transformation_storage_write(
             StorageWriteIntentState.PURGED,
         ):
             raise StorageWriteIntentError("Transformation output intent is not writable.")
+
+        if intent.size_bytes is None:
+            intent.size_bytes = size_bytes
+            await session.flush()
+            await ensure_project_storage_capacity(
+                session,
+                project_id=project_id,
+                additional_bytes=0,
+                quota_bytes=quota_bytes,
+            )
+        elif intent.state == StorageWriteIntentState.RESERVED:
+            await ensure_project_storage_capacity(
+                session,
+                project_id=project_id,
+                additional_bytes=size_bytes,
+                quota_bytes=quota_bytes,
+            )
+            intent.size_bytes = size_bytes
+        elif intent.size_bytes != size_bytes:
+            raise StorageWriteIntentError("Transformation output reservation size changed.")
 
         live_operation_id = await session.scalar(
             select(ProcessingOperation.id).where(

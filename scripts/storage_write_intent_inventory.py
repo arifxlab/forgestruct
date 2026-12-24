@@ -28,6 +28,7 @@ class PhysicalObject:
     object_kind: StorageWriteIntentObjectKind
     object_key: str
     path: Path
+    size_bytes: int
 
 
 @dataclass(frozen=True, slots=True)
@@ -124,10 +125,11 @@ def _object_gate(
 def _locked_lstat(
     path: Path,
     gate: FileSystemGate,
-) -> int | None:
+) -> tuple[int, int] | None:
     with acquire_filesystem_gates((gate,)):
         try:
-            return path.lstat().st_mode
+            file_info = path.lstat()
+            return file_info.st_mode, file_info.st_size
         except FileNotFoundError:
             return None
 
@@ -157,16 +159,17 @@ def inventory_local_objects(
             unclassified.append(path)
             continue
 
-        mode = _locked_lstat(
+        file_info = _locked_lstat(
             path,
             _object_gate(storage_root, staging_root, object_kind, object_key),
         )
-        if mode is None:
+        if file_info is None:
             continue
+        mode, size_bytes = file_info
         if not stat.S_ISREG(mode):
             unclassified.append(path)
             continue
-        objects.append(PhysicalObject("local", object_kind, object_key, path))
+        objects.append(PhysicalObject("local", object_kind, object_key, path, size_bytes))
 
     for directory_name, object_kind, suffix in (
         (
@@ -184,16 +187,17 @@ def inventory_local_objects(
             if staging_key is None:
                 unclassified.append(path)
                 continue
-            mode = _locked_lstat(
+            file_info = _locked_lstat(
                 path,
                 _object_gate(storage_root, staging_root, object_kind, staging_key),
             )
-            if mode is None:
+            if file_info is None:
                 continue
+            mode, size_bytes = file_info
             if not stat.S_ISREG(mode):
                 unclassified.append(path)
                 continue
-            objects.append(PhysicalObject("local", object_kind, staging_key, path))
+            objects.append(PhysicalObject("local", object_kind, staging_key, path, size_bytes))
 
     return FilesystemInventory(
         objects=tuple(sorted(objects, key=lambda item: (item.object_kind.value, item.object_key))),
@@ -266,9 +270,8 @@ def _is_cleanup_candidate(
         in references.completed_registration_ids
     )
     if (
-        (not intent.is_orphan_cleanup and not completed_registration_staging)
-        or _intent_has_reference(intent, references)
-    ):
+        not intent.is_orphan_cleanup and not completed_registration_staging
+    ) or _intent_has_reference(intent, references):
         return False
 
     if intent.state == StorageWriteIntentState.PURGE_PENDING:
@@ -390,6 +393,84 @@ async def _read_database_inventory(
         if _is_cleanup_candidate(intent, references, now, minimum_age)
     ]
     return intents, untracked, missing_published, missing_assets, candidates
+
+
+async def _record_reconciled_intent_size(
+    session_factory: Any,
+    identity: CleanupIntentIdentity,
+    size_bytes: int,
+) -> bool:
+    from backend.app.models.storage_write_intent import StorageWriteIntent
+    from sqlalchemy import select
+
+    if size_bytes < 0:
+        raise ValueError("Reconciled storage size cannot be negative.")
+    async with session_factory() as session, session.begin():
+        intent = await session.scalar(
+            select(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.backend == identity.backend,
+                StorageWriteIntent.object_kind == identity.object_kind,
+                StorageWriteIntent.object_key == identity.object_key,
+            )
+            .with_for_update()
+        )
+        if (
+            intent is None
+            or intent.object_kind != StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+            or intent.state == StorageWriteIntentState.PURGED
+            or intent.size_bytes is not None
+        ):
+            return False
+        intent.size_bytes = size_bytes
+        return True
+
+
+async def _reconcile_unknown_intent_sizes(
+    session_factory: Any,
+    identities: tuple[CleanupIntentIdentity, ...],
+    inventory: FilesystemInventory,
+    storage_root: Path,
+    staging_root: Path,
+) -> tuple[int, int]:
+    objects_by_identity = {
+        (item.backend, item.object_kind, item.object_key): item for item in inventory.objects
+    }
+    reconciled_count = 0
+    unresolved_count = 0
+
+    for identity in identities:
+        item = objects_by_identity.get(
+            (identity.backend, identity.object_kind, identity.object_key)
+        )
+        if item is None:
+            unresolved_count += 1
+            continue
+
+        gate = _object_gate(
+            storage_root,
+            staging_root,
+            item.object_kind,
+            item.object_key,
+        )
+        object_path = item.path
+        async with hold_filesystem_gate(gate):
+            try:
+                file_info = await run_blocking_to_completion(lambda path=object_path: path.lstat())
+            except FileNotFoundError:
+                unresolved_count += 1
+                continue
+            if not stat.S_ISREG(file_info.st_mode):
+                unresolved_count += 1
+                continue
+            if await _record_reconciled_intent_size(
+                session_factory,
+                identity,
+                file_info.st_size,
+            ):
+                reconciled_count += 1
+
+    return reconciled_count, unresolved_count
 
 
 async def _transition_orphan_intent(
@@ -565,6 +646,7 @@ async def run_inventory(
     record_orphans: bool,
     cleanup_orphans: bool = False,
     apply_cleanup: bool = False,
+    reconcile_sizes: bool = False,
     minimum_age: timedelta = timedelta(days=1),
 ) -> int:
     from backend.app.core.config import get_settings
@@ -585,16 +667,24 @@ async def run_inventory(
     )
     recorded_count = 0
     untracked_count = 0
+    unknown_size_intents: tuple[CleanupIntentIdentity, ...] = ()
 
     try:
         async with AsyncSessionFactory() as session:
             async with session.begin():
-                _, untracked, _, _, _ = await _read_database_inventory(
+                intents, untracked, _, _, _ = await _read_database_inventory(
                     session,
                     inventory,
                     minimum_age,
                 )
                 untracked_count = len(untracked)
+                unknown_size_intents = tuple(
+                    CleanupIntentIdentity(intent.backend, intent.object_kind, intent.object_key)
+                    for intent in intents
+                    if intent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+                    and intent.state != StorageWriteIntentState.PURGED
+                    and intent.size_bytes is None
+                )
             if record_orphans:
                 storage_root = Path(settings.storage_local_path).resolve()
                 staging_root = Path(settings.staging_local_path).resolve()
@@ -607,13 +697,18 @@ async def run_inventory(
                     )
                     async with hold_filesystem_gate(gate):
                         try:
-                            mode = await run_blocking_to_completion(
-                                lambda object_path=item.path: object_path.lstat().st_mode
+                            file_info = await run_blocking_to_completion(
+                                lambda object_path=item.path: object_path.lstat()
                             )
                         except FileNotFoundError:
                             continue
-                        if not stat.S_ISREG(mode):
+                        if not stat.S_ISREG(file_info.st_mode):
                             continue
+                        size_bytes = (
+                            file_info.st_size
+                            if item.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+                            else None
+                        )
                         async with session.begin():
                             existing_id = await session.scalar(
                                 select(StorageWriteIntent.id).where(
@@ -630,9 +725,25 @@ async def run_inventory(
                                         object_key=item.object_key,
                                         is_orphan_cleanup=True,
                                         state=StorageWriteIntentState.RESERVED,
+                                        size_bytes=size_bytes,
                                     )
                                 )
                                 recorded_count += 1
+
+        local_unknown_size_intents = tuple(
+            identity for identity in unknown_size_intents if identity.backend == "local"
+        )
+        nonlocal_unknown_size_count = len(unknown_size_intents) - len(local_unknown_size_intents)
+        reconciled_size_count = 0
+        unresolved_size_count = 0
+        if reconcile_sizes:
+            reconciled_size_count, unresolved_size_count = await _reconcile_unknown_intent_sizes(
+                AsyncSessionFactory,
+                local_unknown_size_intents,
+                inventory,
+                Path(settings.storage_local_path).resolve(),
+                Path(settings.staging_local_path).resolve(),
+            )
 
         cleanup_report = await cleanup_orphan_intents(
             AsyncSessionFactory,
@@ -659,8 +770,17 @@ async def run_inventory(
 
         print(f"Recognized physical objects: {len(inventory.objects)}")
         print(f"Untracked physical objects: {untracked_count}")
+        print(f"Persistent intents with unknown sizes: {len(unknown_size_intents)}")
+        if reconcile_sizes:
+            print(f"Persistent intent sizes reconciled: {reconciled_size_count}")
+            print(f"Persistent intent sizes unresolved locally: {unresolved_size_count}")
+            print(f"Non-local persistent intents not reconciled: {nonlocal_unknown_size_count}")
+        elif unknown_size_intents:
+            print("No unknown sizes changed; pass --reconcile-sizes to reconcile local objects.")
         if record_orphans:
             print(f"Orphan-cleanup intents recorded: {recorded_count}")
+        elif reconcile_sizes:
+            print("No orphan-cleanup intents recorded; size reconciliation was requested.")
         elif apply_cleanup:
             print("No orphan-cleanup intents recorded.")
         else:
@@ -699,6 +819,7 @@ async def run_inventory(
                 or cleanup_report.missing_published
                 or cleanup_report.missing_assets
                 or cleanup_report.failed
+                or (reconcile_sizes and (unresolved_size_count or nonlocal_unknown_size_count))
             )
         )
     finally:
@@ -723,6 +844,14 @@ def main() -> None:
         help="Delete eligible objects after rechecking references under their object gates.",
     )
     parser.add_argument(
+        "--reconcile-sizes",
+        action="store_true",
+        help=(
+            "Fill unknown persistent-object sizes from regular local files "
+            "under their object gates."
+        ),
+    )
+    parser.add_argument(
         "--minimum-age-seconds",
         type=int,
         default=86_400,
@@ -739,6 +868,7 @@ def main() -> None:
                 record_orphans=arguments.record_orphans,
                 cleanup_orphans=arguments.cleanup_orphans,
                 apply_cleanup=arguments.apply_cleanup,
+                reconcile_sizes=arguments.reconcile_sizes,
                 minimum_age=timedelta(seconds=arguments.minimum_age_seconds),
             )
         )
