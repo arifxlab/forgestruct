@@ -32,6 +32,7 @@ from backend.app.services.transformation_engine import (
     TransformationInput,
     UnsupportedTransformationError,
 )
+from backend.app.services.transformation_process import execute_transformation_in_sandbox
 from backend.app.services.xlsx_csv_transformer import XLSX_CSV_TRANSFORMATION_REGISTRY
 from backend.app.storage.factory import create_storage_backend_for
 
@@ -242,7 +243,7 @@ async def execute_registered_transformation(
         target_format=capability.target_format,
         transformation_id=transformation_identifier,
     )
-    output = await asyncio.to_thread(XLSX_CSV_TRANSFORMATION_REGISTRY.execute, plan, request)
+    output = await execute_transformation_in_sandbox(plan, request, settings=settings)
     return RegisteredTransformationResult(
         transformation_id=transformation_id,
         transformation_output=output,

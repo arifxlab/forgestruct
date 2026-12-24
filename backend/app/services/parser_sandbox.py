@@ -26,6 +26,7 @@ _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
 _PR_SET_NO_NEW_PRIVS = 38
 _PR_SET_DUMPABLE = 4
+_PR_SET_PDEATHSIG = 1
 _SCMP_ACT_ALLOW = 0x7FFF0000
 _SCMP_ACT_ERRNO = 0x00050000
 _SCMP_FLTATR_CTL_NNP = 3
@@ -66,6 +67,19 @@ def prevent_parent_process_inspection() -> None:
     libc = ctypes.CDLL(None, use_errno=True)
     if libc.prctl(_PR_SET_DUMPABLE, 0, 0, 0, 0) != 0:
         _raise_errno("disable parent process inspection")
+
+
+def set_parent_death_signal() -> None:
+    """Kill an isolated child if its supervising service process exits unexpectedly."""
+
+    if not sys.platform.startswith("linux"):
+        return
+    parent_pid = os.getppid()
+    libc = ctypes.CDLL(None, use_errno=True)
+    if libc.prctl(_PR_SET_PDEATHSIG, signal.SIGKILL, 0, 0, 0) != 0:
+        _raise_errno("configure parent-death signal")
+    if os.getppid() != parent_pid or parent_pid == 1:
+        os.kill(os.getpid(), signal.SIGKILL)
 
 
 def _set_resource_limits(
@@ -188,7 +202,7 @@ def _prepare_seccomp() -> tuple[Any, Any]:
     return library, context
 
 
-def _apply_landlock(source_path: Path, result_path: Path) -> None:
+def _apply_landlock(source_paths: tuple[Path, ...], result_path: Path) -> None:
     if platform.machine().lower() not in {"x86_64", "amd64", "aarch64", "arm64"}:
         raise ParserSandboxError("Landlock is unsupported on this processor architecture.")
 
@@ -254,12 +268,18 @@ def _apply_landlock(source_path: Path, result_path: Path) -> None:
             if runtime_root.exists() and runtime_root.is_dir():
                 add_path(runtime_root, read_access)
 
-        source = source_path.resolve(strict=True)
+        sources = tuple(source_path.resolve(strict=True) for source_path in source_paths)
         result_file = result_path.resolve(strict=True)
+        if not sources or result_file in sources:
+            raise ParserSandboxError("The parser input and result paths are invalid.")
         if not result_file.is_file():
             raise ParserSandboxError("The parser result target is not a regular file.")
-        add_path(source.parent, _LANDLOCK_ACCESS_FS_READ_DIR)
-        add_path(source, _LANDLOCK_ACCESS_FS_READ_FILE)
+        for parent in sorted({source.parent for source in sources}):
+            add_path(parent, _LANDLOCK_ACCESS_FS_READ_DIR)
+        for source in sources:
+            if not source.is_file():
+                raise ParserSandboxError("A parser input target is not a regular file.")
+            add_path(source, _LANDLOCK_ACCESS_FS_READ_FILE)
         result_access = _LANDLOCK_ACCESS_FS_WRITE_FILE
         if abi_version >= 3:
             result_access |= _LANDLOCK_ACCESS_FS_TRUNCATE
@@ -282,7 +302,7 @@ def _apply_landlock(source_path: Path, result_path: Path) -> None:
 
 
 def _apply_parser_sandbox(
-    source_path: Path,
+    source_paths: tuple[Path, ...],
     result_path: Path,
     *,
     memory_bytes: int,
@@ -296,6 +316,7 @@ def _apply_parser_sandbox(
     if memory_bytes <= 0 or cpu_seconds <= 0 or output_bytes <= 0:
         raise ValueError("Parser sandbox limits must be positive.")
 
+    set_parent_death_signal()
     os.environ.clear()
     os.umask(0o077)
     signal.signal(signal.SIGXFSZ, signal.SIG_IGN)
@@ -306,7 +327,7 @@ def _apply_parser_sandbox(
     )
     seccomp_library, seccomp_context = _prepare_seccomp()
     try:
-        _apply_landlock(source_path, result_path)
+        _apply_landlock(source_paths, result_path)
         if (
             seccomp_library.seccomp_attr_set(
                 seccomp_context,
@@ -333,7 +354,7 @@ def apply_pdf_parser_sandbox(
     """Confine a Linux PDF parser child to bounded resources and its input/output paths."""
 
     _apply_parser_sandbox(
-        source_path,
+        (source_path,),
         result_path,
         memory_bytes=memory_bytes,
         cpu_seconds=cpu_seconds,
@@ -352,7 +373,26 @@ def apply_office_parser_sandbox(
     """Confine a Linux DOCX/XLSX parser child to bounded resources and paths."""
 
     _apply_parser_sandbox(
-        source_path,
+        (source_path,),
+        result_path,
+        memory_bytes=memory_bytes,
+        cpu_seconds=cpu_seconds,
+        output_bytes=output_bytes,
+    )
+
+
+def apply_transformation_sandbox(
+    input_paths: tuple[Path, ...],
+    result_path: Path,
+    *,
+    memory_bytes: int,
+    cpu_seconds: int,
+    output_bytes: int,
+) -> None:
+    """Confine a Linux transformation child to bounded resources and exact file paths."""
+
+    _apply_parser_sandbox(
+        input_paths,
         result_path,
         memory_bytes=memory_bytes,
         cpu_seconds=cpu_seconds,

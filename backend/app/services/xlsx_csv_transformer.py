@@ -1,4 +1,3 @@
-import asyncio
 import csv
 import unicodedata
 from dataclasses import dataclass
@@ -8,6 +7,7 @@ from uuid import UUID
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import Settings, get_settings
 from backend.app.models.enums import FileAssetStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
@@ -33,6 +33,7 @@ from backend.app.services.transformation_engine import (
     TransformationInput,
     TransformationRegistry,
 )
+from backend.app.services.transformation_process import execute_transformation_in_sandbox
 
 
 class XlsxCsvTransformationError(RuntimeError):
@@ -239,6 +240,7 @@ async def transform_persisted_xlsx_worksheet(
     claim: ProcessingClaim,
     *,
     max_output_bytes: int,
+    settings: Settings | None = None,
 ) -> XlsxCsvTransformationResult:
     """Load a claimed transformation's persisted worksheet and serialize its cells."""
 
@@ -324,10 +326,10 @@ async def transform_persisted_xlsx_worksheet(
             transformation_id=XLSX_TO_CSV_TRANSFORMATION_ID,
         )
 
-    transformation_output = await asyncio.to_thread(
-        XLSX_CSV_TRANSFORMATION_REGISTRY.execute,
+    transformation_output = await execute_transformation_in_sandbox(
         plan,
         transformation_input,
+        settings=settings or get_settings(),
     )
 
     return XlsxCsvTransformationResult(

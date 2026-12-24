@@ -107,7 +107,7 @@ class Settings(BaseSettings):
     )
 
     # XLSX processing safety
-    processing_xlsx_max_input_bytes: int = Field(default=104857600, gt=0)
+    processing_xlsx_max_input_bytes: int = Field(default=104857600, gt=0, le=536870912)
     processing_xlsx_max_archive_entries: int = Field(default=4096, gt=0)
     processing_xlsx_max_archive_uncompressed_bytes: int = Field(default=134217728, gt=0)
     processing_xlsx_max_archive_member_bytes: int = Field(default=67108864, gt=0, le=134217728)
@@ -131,7 +131,7 @@ class Settings(BaseSettings):
     )
 
     # CSV processing safety
-    processing_csv_max_input_bytes: int = Field(default=104857600, gt=0)
+    processing_csv_max_input_bytes: int = Field(default=104857600, gt=0, le=536870912)
     processing_csv_max_rows: int = Field(default=100000, gt=0)
     processing_csv_max_columns: int = Field(default=10000, gt=0)
     processing_csv_max_cells: int = Field(default=1000000, gt=0)
@@ -140,6 +140,30 @@ class Settings(BaseSettings):
     processing_csv_timeout_seconds: float = Field(
         default=120.0,
         gt=0.0,
+        allow_inf_nan=False,
+    )
+
+    # Deterministic transformation process isolation
+    processing_transformation_max_input_bytes: int = Field(
+        default=134217728,
+        gt=0,
+        le=536870912,
+    )
+    processing_transformation_max_output_bytes: int = Field(
+        default=20971520,
+        gt=0,
+        le=268435456,
+    )
+    processing_transformation_max_memory_bytes: int = Field(
+        default=536870912,
+        gt=0,
+        le=2147483648,
+    )
+    processing_transformation_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
+    processing_transformation_timeout_seconds: float = Field(
+        default=120.0,
+        gt=0.0,
+        le=600.0,
         allow_inf_nan=False,
     )
 

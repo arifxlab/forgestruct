@@ -25,6 +25,10 @@ from backend.app.services.processing_worker_registry import (
     register_worker,
     set_worker_state,
 )
+from backend.app.services.transformation_process import (
+    shutdown_transformation_process_executions,
+    start_transformation_process_executions,
+)
 from backend.app.services.xlsx_extraction import (
     shutdown_xlsx_parser_executions,
     start_xlsx_parser_executions,
@@ -118,6 +122,7 @@ async def run_worker() -> None:
     settings = get_settings()
     start_docx_parser_executions()
     start_xlsx_parser_executions()
+    start_transformation_process_executions()
     configure_logging(settings.app_log_level)
     worker_id = str(uuid4())
     shutdown_event = asyncio.Event()
@@ -201,6 +206,20 @@ async def run_worker() -> None:
                     )
             except BaseException as drain_error:
                 cleanup_errors.append((f"draining {parser_name} parser executions", drain_error))
+
+        try:
+            remaining = await shutdown_transformation_process_executions(
+                settings.processing_pdf_shutdown_drain_seconds
+            )
+            if remaining:
+                cleanup_errors.append(
+                    (
+                        "draining transformation process executions",
+                        TimeoutError(f"{remaining} transformation process(es) remain active"),
+                    )
+                )
+        except BaseException as drain_error:
+            cleanup_errors.append(("draining transformation process executions", drain_error))
 
         if heartbeat_task is not None:
             heartbeat_task.cancel()

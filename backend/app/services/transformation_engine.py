@@ -225,6 +225,17 @@ class TransformationRegistry:
         plan: TransformationPlan,
         request: TransformationInput,
     ) -> TransformationExecutionResult:
+        content = plan.transformation.execute(request)
+        return self.result_from_content(plan, request, content)
+
+    def result_from_content(
+        self,
+        plan: TransformationPlan,
+        request: TransformationInput,
+        content: bytes,
+    ) -> TransformationExecutionResult:
+        """Validate transformed bytes and build result metadata in the trusted parent."""
+
         capability = plan.capability
         source_format = _format(request.source_format)
         target_format = _format(request.target_format)
@@ -238,7 +249,6 @@ class TransformationRegistry:
                 "The execution plan does not belong to this transformation registry."
             )
 
-        content = plan.transformation.execute(request)
         if not isinstance(content, bytes):
             raise InvalidTransformationOutputError("Transformations must return output bytes.")
 

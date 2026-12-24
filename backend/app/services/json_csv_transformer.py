@@ -23,6 +23,7 @@ from backend.app.services.transformation_engine import (
     TransformationFormat,
     TransformationInput,
 )
+from backend.app.services.transformation_process import execute_transformation_in_sandbox
 from backend.app.storage.factory import create_storage_backend_for
 from backend.app.storage.local import StorageObjectNotFoundError
 
@@ -367,10 +368,10 @@ async def transform_json_file(
         target_format=TransformationFormat.CSV,
         transformation_id=JSON_TO_CSV_TRANSFORMATION_ID,
     )
-    output = await asyncio.to_thread(
-        XLSX_CSV_TRANSFORMATION_REGISTRY.execute,
+    output = await execute_transformation_in_sandbox(
         plan,
         transformation_input,
+        settings=settings,
     )
     return JsonCsvTransformationResult(
         transformation_id=transformation_id,

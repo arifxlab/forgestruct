@@ -175,6 +175,11 @@ from backend.app.services.transformation_adapters import (
     TransformationAdapterResourceLimitError,
 )
 from backend.app.services.transformation_engine import UnsupportedTransformationError
+from backend.app.services.transformation_process import (
+    TransformationProcessInfrastructureError,
+    TransformationProcessOverloadedError,
+    TransformationProcessResourceLimitError,
+)
 from backend.app.services.txt_asset_extraction import extract_file_asset_txt
 from backend.app.services.txt_extraction import (
     TxtExtractionResult,
@@ -231,6 +236,24 @@ def _classify_failure(
     error: Exception,
     operation_type: ProcessingOperationType = ProcessingOperationType.PDF_EXTRACTION,
 ) -> tuple[ProcessingFailureDisposition, str, str]:
+    if isinstance(error, TransformationProcessOverloadedError):
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "TRANSFORMATION_PROCESS_OVERLOADED",
+            "Transformation process capacity is temporarily unavailable.",
+        )
+    if isinstance(error, TransformationProcessInfrastructureError):
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "TRANSFORMATION_PROCESS_INFRASTRUCTURE_ERROR",
+            "Transformation isolation failed temporarily.",
+        )
+    if isinstance(error, TransformationProcessResourceLimitError):
+        return (
+            ProcessingFailureDisposition.PERMANENT,
+            "TRANSFORMATION_PROCESS_RESOURCE_LIMIT_EXCEEDED",
+            "Transformation exceeded a configured operating-system resource limit.",
+        )
     if operation_type == ProcessingOperationType.AI_ANALYSIS:
         if isinstance(error, AIProviderError):
             disposition = (
@@ -1499,6 +1522,7 @@ class ProcessingOperationExecutor:
                         session,
                         claim,
                         max_output_bytes=self._settings.processing_xlsx_max_output_bytes,
+                        settings=self._settings,
                     )
                 return await execute_registered_transformation(
                     session,

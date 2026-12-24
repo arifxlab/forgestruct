@@ -14,6 +14,10 @@ from backend.app.services.docx_extraction import (
     start_docx_parser_executions,
 )
 from backend.app.services.pdf_extraction import shutdown_pdf_parser_executions
+from backend.app.services.transformation_process import (
+    shutdown_transformation_process_executions,
+    start_transformation_process_executions,
+)
 from backend.app.services.xlsx_extraction import (
     shutdown_xlsx_parser_executions,
     start_xlsx_parser_executions,
@@ -29,6 +33,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
     settings = get_settings()
     start_docx_parser_executions()
     start_xlsx_parser_executions()
+    start_transformation_process_executions()
     configure_logging(settings.app_log_level)
     app.state.login_verification_semaphore = asyncio.Semaphore(
         settings.auth_login_max_concurrent_verifications
@@ -61,20 +66,25 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
                     )
                 finally:
                     try:
-                        logger.info(
-                            "Closing Redis connections",
-                            extra={"event": "redis_connection_close"},
+                        await shutdown_transformation_process_executions(
+                            settings.processing_pdf_shutdown_drain_seconds
                         )
-                        await close_redis_connection()
                     finally:
                         try:
                             logger.info(
-                                "Disposing database engine",
-                                extra={"event": "database_engine_dispose"},
+                                "Closing Redis connections",
+                                extra={"event": "redis_connection_close"},
                             )
-                            await dispose_database_engine()
+                            await close_redis_connection()
                         finally:
-                            logger.info(
-                                "Application shutdown completed",
-                                extra={"event": "application_shutdown"},
-                            )
+                            try:
+                                logger.info(
+                                    "Disposing database engine",
+                                    extra={"event": "database_engine_dispose"},
+                                )
+                                await dispose_database_engine()
+                            finally:
+                                logger.info(
+                                    "Application shutdown completed",
+                                    extra={"event": "application_shutdown"},
+                                )

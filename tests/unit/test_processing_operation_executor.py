@@ -722,6 +722,7 @@ async def test_xlsx_csv_transformation_uses_shared_worker_and_completion(
         sessions[0],
         claim,
         max_output_bytes=executor._settings.processing_xlsx_max_output_bytes,
+        settings=executor._settings,
     )
     complete_transformation.assert_awaited_once_with(
         sessions[1],
