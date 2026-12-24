@@ -3,6 +3,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import logging
 import os
 import traceback
 from collections.abc import AsyncGenerator
@@ -572,6 +573,7 @@ async def test_real_runtime_through_authenticated_broker_api(tmp_path: Path) -> 
 async def test_standalone_html_upload_reconstruct_validate_and_download_package(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime, _ = _configured_runtime(tmp_path / "docker-runtime")
     original_overrides = app.dependency_overrides.copy()
@@ -728,12 +730,23 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             base_url="http://test",
             headers=authorization,
         ) as client:
-            upload_response = await client.post(
-                f"/projects/{project.id}/files",
-                files={"upload": ("index.html", html_source, "text/html")},
-                headers={"Idempotency-Key": f"m12.9-standalone-{uuid4()}"},
+            with caplog.at_level(
+                logging.WARNING,
+                logger="backend.app.api.file_registration",
+            ):
+                upload_response = await client.post(
+                    f"/projects/{project.id}/files",
+                    files={"upload": ("index.html", html_source, "text/html")},
+                    headers={"Idempotency-Key": f"m12.9-standalone-{uuid4()}"},
+                )
+            quota_error_types = [
+                record.quota_error_type
+                for record in caplog.records
+                if getattr(record, "event", None) == "project_storage_quota_rejected"
+            ]
+            assert upload_response.status_code == 202, (
+                f"{upload_response.text}; quota error types: {quota_error_types}"
             )
-            assert upload_response.status_code == 202, upload_response.text
             registration_id = UUID(upload_response.json()["id"])
 
             registration_worker = FileRegistrationWorker(
