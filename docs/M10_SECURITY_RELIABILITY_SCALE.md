@@ -111,7 +111,7 @@ This is a logical per-project application quota. It does not bound uploads befor
 | PostgreSQL and ASGI registration/transformation integration | **PASS** — 18 tests, including an authenticated empty-project HTTP upload, concurrent quota admission, unknown-size rejection, tombstone reservation, transformed-output byte accounting, and over-quota worker failure |
 | Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
 | Ruff on changed Python files | **PASS** — all checks passed |
-| Targeted mypy on changed source files | **PASS** — 11 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
+| Targeted mypy on changed source files | **PASS** — 12 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
 | Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; the isolated downgrade test and populated legacy replay were blocked locally by the loopback test-database guard and remain CI requirements |
 | Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
 
@@ -147,7 +147,7 @@ The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32`
 - **Duplicate/failed worker or Redis outage:** PostgreSQL operations, leases, fencing, idempotency, and recovery remain authoritative; Redis is not the persistent state store. No new Redis-dependent correctness path was added.
 - **Stale deletion/search data:** Existing availability predicates and purge behavior remain in place and are covered by the database-backed suite.
 - **Sensitive response/log exposure:** No new sensitive values are returned or logged; body-limit errors use the common safe envelope.
-- **Migration compatibility:** The quota-size migration is additive; local upgrade and `alembic check` passed with the repository's existing cyclic-FK sorting warning.
+- **Migration compatibility:** The quota-size migration is additive; the local database is already at its head and `alembic check` reports no drift. The corrected deleted-asset/orphan backfill has not been replayed locally and remains a required CI check.
 - **M0–M9 compatibility:** Focused PostgreSQL/config tests and changed-file quality checks pass locally; full backend collection and branch-CI verification remain pending.
 
 ## Remaining risks

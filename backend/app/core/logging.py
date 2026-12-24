@@ -25,6 +25,7 @@ _SAFE_EVENTS = frozenset(
         "processing_worker_iteration_failed",
         "processing_worker_started",
         "processing_worker_stopped",
+        "project_storage_quota_rejected",
         "readiness_dependency_unavailable",
         "registration_attempts_exhausted",
         "registration_operation_processed",
@@ -76,6 +77,7 @@ class JsonFormatter(logging.Formatter):
             "next_attempt_at",
             "retry_delay_seconds",
             "exception_type",
+            "quota_error_type",
             "environment",
         ):
             value = getattr(record, field, None)

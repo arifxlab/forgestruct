@@ -3,7 +3,6 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
-import logging
 import os
 import traceback
 from collections.abc import AsyncGenerator
@@ -19,6 +18,7 @@ import httpx
 import pytest
 from alembic import command
 from alembic.config import Config
+from backend.app.api import file_registration as file_registration_api
 from backend.app.api import reconstruction as reconstruction_api
 from backend.app.api.file_registration import get_staging_backend
 from backend.app.core.auth import create_access_token, get_auth_db_session, hash_password
@@ -573,11 +573,23 @@ async def test_real_runtime_through_authenticated_broker_api(tmp_path: Path) -> 
 async def test_standalone_html_upload_reconstruct_validate_and_download_package(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
 ) -> None:
     runtime, _ = _configured_runtime(tmp_path / "docker-runtime")
     original_overrides = app.dependency_overrides.copy()
     schema: str | None = None
+    quota_error_types: list[str] = []
+    original_warning = file_registration_api.logger.warning
+
+    def capture_quota_warning(message: str, *args: object, **kwargs: object) -> None:
+        extra = kwargs.get("extra")
+        if isinstance(extra, dict) and extra.get("event") == "project_storage_quota_rejected":
+            quota_error_type = extra.get("quota_error_type")
+            if isinstance(quota_error_type, str):
+                quota_error_types.append(quota_error_type)
+            return
+        original_warning(message, *args, **kwargs)
+
+    monkeypatch.setattr(file_registration_api.logger, "warning", capture_quota_warning)
     database_engine: AsyncEngine | None = None
     database_url: str | None = None
     try:
@@ -730,23 +742,12 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             base_url="http://test",
             headers=authorization,
         ) as client:
-            with caplog.at_level(
-                logging.WARNING,
-                logger="backend.app.api.file_registration",
-            ):
-                upload_response = await client.post(
-                    f"/projects/{project.id}/files",
-                    files={"upload": ("index.html", html_source, "text/html")},
-                    headers={"Idempotency-Key": f"m12.9-standalone-{uuid4()}"},
-                )
-            quota_error_types = [
-                record.quota_error_type
-                for record in caplog.records
-                if getattr(record, "event", None) == "project_storage_quota_rejected"
-            ]
-            assert upload_response.status_code == 202, (
-                f"{upload_response.text}; quota error types: {quota_error_types}"
+            upload_response = await client.post(
+                f"/projects/{project.id}/files",
+                files={"upload": ("index.html", html_source, "text/html")},
+                headers={"Idempotency-Key": f"m12.9-standalone-{uuid4()}"},
             )
+            assert upload_response.status_code == 202, upload_response.text
             registration_id = UUID(upload_response.json()["id"])
 
             registration_worker = FileRegistrationWorker(
@@ -1100,23 +1101,15 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                     ".svg": "image/svg+xml",
                     ".woff2": "font/woff2",
                 }.get(extension, "application/octet-stream")
-                quota_log_start = len(caplog.records)
-                with caplog.at_level(
-                    logging.WARNING,
-                    logger="backend.app.api.file_registration",
-                ):
-                    upload_response = await client.post(
-                        f"/projects/{project.id}/files",
-                        files={"upload": (Path(source_path).name, content_bytes, content_type)},
-                        headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
-                    )
-                quota_error_types = [
-                    record.quota_error_type
-                    for record in caplog.records[quota_log_start:]
-                    if getattr(record, "event", None) == "project_storage_quota_rejected"
-                ]
+                quota_log_start = len(quota_error_types)
+                upload_response = await client.post(
+                    f"/projects/{project.id}/files",
+                    files={"upload": (Path(source_path).name, content_bytes, content_type)},
+                    headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
+                )
                 assert upload_response.status_code == 202, (
-                    f"{upload_response.text}; quota error types: {quota_error_types}"
+                    f"{upload_response.text}; quota error types: "
+                    f"{quota_error_types[quota_log_start:]}"
                 )
                 registration_id = UUID(upload_response.json()["id"])
                 registration_result = await registration_worker.run_once()
