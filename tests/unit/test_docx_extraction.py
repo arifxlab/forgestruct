@@ -1,8 +1,6 @@
 import asyncio
-import threading
-from contextlib import suppress
+import sys
 from io import BytesIO
-from pathlib import Path
 from typing import Any
 from zipfile import ZipFile
 
@@ -10,8 +8,6 @@ import pytest
 from backend.app.core.config import Settings
 from backend.app.services import docx_extraction
 from backend.app.services.docx_extraction import (
-    DocxCoreProperties,
-    DocxExtractionBlock,
     DocxExtractionResult,
     DocxInputDirectory,
     DocxResourceLimitError,
@@ -149,68 +145,42 @@ async def test_enforces_expanded_archive_and_table_cell_limits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_parser_thread_does_not_block_loop_and_retains_input_after_cancellation(
+async def test_parser_process_does_not_block_loop_and_cleans_input_after_cancellation(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    parser_started = threading.Event()
-    parser_release = threading.Event()
-    loop = asyncio.get_running_loop()
-
-    def blocking_parser(_path: Path, **_limits: int) -> DocxExtractionResult:
-        parser_started.set()
-        parser_release.wait(timeout=2)
-        return DocxExtractionResult(
-            properties=DocxCoreProperties(
-                title=None,
-                subject=None,
-                author=None,
-                keywords=None,
-                comments=None,
-                category=None,
-                content_status=None,
-                identifier=None,
-                language=None,
-                last_modified_by=None,
-                last_printed=None,
-                created=None,
-                modified=None,
-                revision=None,
-                version=None,
-            ),
-            blocks=(
-                DocxExtractionBlock(
-                    sequence_number=0,
-                    block_type="paragraph",
-                    style="Normal",
-                    text="done",
-                ),
-            ),
-        )
-
-    monkeypatch.setattr(docx_extraction, "_extract_docx_sync", blocking_parser)
     input_directory = DocxInputDirectory()
     path = input_directory.path / "input.docx"
     path.write_bytes(b"parser fixture")
+    marker = input_directory.path / "parser-started"
+    command = [
+        sys.executable,
+        "-c",
+        "import sys,time; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text('started'); time.sleep(30)",
+        str(marker),
+    ]
+    monkeypatch.setattr(
+        docx_extraction,
+        "build_parser_command",
+        lambda *_args, **_kwargs: command,
+    )
+    loop = asyncio.get_running_loop()
     execution = asyncio.create_task(
         extract_docx(path, build_settings(), input_directory=input_directory)
     )
-    try:
-        assert await asyncio.to_thread(parser_started.wait, 1)
-        loop_turn = asyncio.Event()
-        loop.call_soon(loop_turn.set)
-        await asyncio.wait_for(loop_turn.wait(), timeout=0.1)
-        execution.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await execution
-
-        assert path.is_file()
-        assert input_directory.path.is_dir()
-    finally:
-        parser_release.set()
-        if not execution.done():
-            execution.cancel()
-        with suppress(asyncio.CancelledError):
-            await execution
+    for _ in range(100):
+        if marker.is_file():
+            break
+        await asyncio.sleep(0.01)
+    assert marker.is_file()
+    assert path.is_file()
+    assert input_directory.path.is_dir()
+    loop_turn = asyncio.Event()
+    loop.call_soon(loop_turn.set)
+    await asyncio.wait_for(loop_turn.wait(), timeout=0.1)
+    execution.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await execution
 
     for _ in range(100):
         if not input_directory.path.exists():
@@ -220,52 +190,35 @@ async def test_parser_thread_does_not_block_loop_and_retains_input_after_cancell
 
 
 @pytest.mark.asyncio
-async def test_parser_timeout_retains_temporary_input_until_thread_finishes(
+async def test_parser_timeout_terminates_child_and_cleans_temporary_input(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    parser_started = threading.Event()
-    parser_release = threading.Event()
-
-    def blocking_parser(_path: Path, **_limits: int) -> DocxExtractionResult:
-        parser_started.set()
-        parser_release.wait(timeout=2)
-        return DocxExtractionResult(
-            properties=DocxCoreProperties(
-                title=None,
-                subject=None,
-                author=None,
-                keywords=None,
-                comments=None,
-                category=None,
-                content_status=None,
-                identifier=None,
-                language=None,
-                last_modified_by=None,
-                last_printed=None,
-                created=None,
-                modified=None,
-                revision=None,
-                version=None,
-            ),
-            blocks=(),
-        )
-
-    monkeypatch.setattr(docx_extraction, "_extract_docx_sync", blocking_parser)
-    settings = build_settings(processing_docx_timeout_seconds=0.1)
     input_directory = DocxInputDirectory()
     path = input_directory.path / "input.docx"
     path.write_bytes(b"parser fixture")
+    marker = input_directory.path / "parser-started"
+    command = [
+        sys.executable,
+        "-c",
+        "import sys,time; from pathlib import Path; "
+        "Path(sys.argv[1]).write_text('started'); time.sleep(30)",
+        str(marker),
+    ]
+    monkeypatch.setattr(
+        docx_extraction,
+        "build_parser_command",
+        lambda *_args, **_kwargs: command,
+    )
+    settings = build_settings(processing_docx_timeout_seconds=0.5)
     execution = asyncio.create_task(extract_docx(path, settings, input_directory=input_directory))
-    try:
-        assert await asyncio.to_thread(parser_started.wait, 1)
-        with pytest.raises(DocxResourceLimitError) as timeout_error:
-            await execution
-        assert timeout_error.value.error_code == "DOCX_PROCESSING_TIMEOUT"
-        assert path.is_file()
-    finally:
-        parser_release.set()
-        if not execution.done():
-            await execution
+    for _ in range(100):
+        if marker.is_file():
+            break
+        await asyncio.sleep(0.01)
+    assert marker.is_file()
+    with pytest.raises(DocxResourceLimitError) as timeout_error:
+        await execution
+    assert timeout_error.value.error_code == "DOCX_PROCESSING_TIMEOUT"
 
     for _ in range(100):
         if not input_directory.path.exists():

@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 from backend.app.services.parser_sandbox import (
+    apply_office_parser_sandbox,
     apply_pdf_parser_sandbox,
     prevent_parent_process_inspection,
 )
@@ -22,9 +23,13 @@ def _sandbox_probe(
     source_path: str,
     result_path: str,
     protected_path: str,
+    parser_kind: str,
 ) -> None:
     try:
-        apply_pdf_parser_sandbox(
+        apply_sandbox = (
+            apply_office_parser_sandbox if parser_kind == "office" else apply_pdf_parser_sandbox
+        )
+        apply_sandbox(
             Path(source_path),
             Path(result_path),
             memory_bytes=_MEMORY_LIMIT_BYTES,
@@ -39,10 +44,15 @@ def _sandbox_probe(
         except PermissionError:
             protected_file_denied = True
         try:
-            parent_environment = Path(f"/proc/{os.getppid()}/environ").read_bytes()
-            parent_environment_denied = b"FORGESTRUCT_PARENT_SENTINEL" not in parent_environment
+            Path(f"/proc/{os.getppid()}/environ").read_bytes()
+            parent_environment_denied = False
         except PermissionError:
             parent_environment_denied = True
+        try:
+            Path("/proc/self/environ").read_bytes()
+            own_environment_denied = False
+        except PermissionError:
+            own_environment_denied = True
         try:
             Path("/etc/passwd").read_text(encoding="utf-8")
             host_file_denied = False
@@ -95,6 +105,7 @@ def _sandbox_probe(
                 "source_text": source_text,
                 "protected_file_denied": protected_file_denied,
                 "parent_environment_denied": parent_environment_denied,
+                "own_environment_denied": own_environment_denied,
                 "host_file_denied": host_file_denied,
                 "unauthorized_write_denied": unauthorized_write_denied,
                 "network_denied": network_denied,
@@ -103,6 +114,9 @@ def _sandbox_probe(
                 "memory_denied": memory_denied,
                 "memory_limit": resource.getrlimit(resource.RLIMIT_AS)[0],
                 "cpu_limit": resource.getrlimit(resource.RLIMIT_CPU)[0],
+                "file_size_limit": resource.getrlimit(resource.RLIMIT_FSIZE)[0],
+                "descriptor_limit": resource.getrlimit(resource.RLIMIT_NOFILE)[0],
+                "core_limit": resource.getrlimit(resource.RLIMIT_CORE)[0],
             }
         )
     except BaseException as error:
@@ -111,8 +125,11 @@ def _sandbox_probe(
         result_pipe.close()
 
 
-def _cpu_limit_probe(source_path: str, result_path: str) -> None:
-    apply_pdf_parser_sandbox(
+def _cpu_limit_probe(source_path: str, result_path: str, parser_kind: str) -> None:
+    apply_sandbox = (
+        apply_office_parser_sandbox if parser_kind == "office" else apply_pdf_parser_sandbox
+    )
+    apply_sandbox(
         Path(source_path),
         Path(result_path),
         memory_bytes=_MEMORY_LIMIT_BYTES,
@@ -124,11 +141,11 @@ def _cpu_limit_probe(source_path: str, result_path: str) -> None:
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel sandbox controls are required")
-def test_pdf_sandbox_enforces_file_network_memory_and_output_limits(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("parser_kind", ["pdf", "office"])
+def test_parser_sandbox_enforces_filesystem_network_memory_and_output_limits(
     tmp_path: Path,
+    parser_kind: str,
 ) -> None:
-    monkeypatch.setenv("FORGESTRUCT_PARENT_SENTINEL", "not-for-the-parser")
     prevent_parent_process_inspection()
     source_directory = tmp_path / "source"
     result_directory = tmp_path / "result"
@@ -145,7 +162,7 @@ def test_pdf_sandbox_enforces_file_network_memory_and_output_limits(
     parent_pipe, child_pipe = context.Pipe(duplex=False)
     process = context.Process(
         target=_sandbox_probe,
-        args=(child_pipe, str(source_path), str(result_path), str(protected_path)),
+        args=(child_pipe, str(source_path), str(result_path), str(protected_path), parser_kind),
     )
     process.start()
     child_pipe.close()
@@ -162,17 +179,26 @@ def test_pdf_sandbox_enforces_file_network_memory_and_output_limits(
     assert result["source_text"] == "synthetic PDF source"
     assert result["protected_file_denied"] is True
     assert result["host_file_denied"] is True
+    assert result["parent_environment_denied"] is True
+    assert result["own_environment_denied"] is True
     assert result["unauthorized_write_denied"] is True
     assert result["network_denied"] is True
     assert result["process_creation_denied"] is True
     assert result["memory_denied"] is True
     assert result["memory_limit"] == _MEMORY_LIMIT_BYTES
     assert result["cpu_limit"] == 5
+    assert result["file_size_limit"] == 4096
+    assert result["descriptor_limit"] == 64
+    assert result["core_limit"] == 0
     assert 0 < result["output_size"] <= 4096
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel CPU limits are required")
-def test_pdf_sandbox_terminates_cpu_bound_parser_process(tmp_path: Path) -> None:
+@pytest.mark.parametrize("parser_kind", ["pdf", "office"])
+def test_parser_sandbox_terminates_cpu_bound_child(
+    tmp_path: Path,
+    parser_kind: str,
+) -> None:
     source_path = tmp_path / "input.pdf"
     result_directory = tmp_path / "result"
     result_path = result_directory / "result.json"
@@ -183,7 +209,7 @@ def test_pdf_sandbox_terminates_cpu_bound_parser_process(tmp_path: Path) -> None
     context = multiprocessing.get_context("spawn")
     process = context.Process(
         target=_cpu_limit_probe,
-        args=(str(source_path), str(result_path)),
+        args=(str(source_path), str(result_path), parser_kind),
     )
     process.start()
     process.join(8)

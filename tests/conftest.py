@@ -1,7 +1,15 @@
 import pytest
 from backend.app.services import pdf_extraction
+from backend.app.services.docx_extraction import start_docx_parser_executions
+from backend.app.services.xlsx_extraction import start_xlsx_parser_executions
 
 
 @pytest.fixture(autouse=True)
 def isolate_pdf_parser_execution_registry(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(pdf_extraction, "_PARSER_EXECUTIONS", pdf_extraction._PdfParserExecutions())
+
+
+@pytest.fixture(autouse=True)
+def reopen_office_parser_admission() -> None:
+    start_docx_parser_executions()
+    start_xlsx_parser_executions()

@@ -21,6 +21,7 @@ _LANDLOCK_RULE_PATH_BENEATH = 1
 _LANDLOCK_ACCESS_FS_WRITE_FILE = 1 << 1
 _LANDLOCK_ACCESS_FS_READ_FILE = 1 << 2
 _LANDLOCK_ACCESS_FS_READ_DIR = 1 << 3
+_LANDLOCK_ACCESS_FS_TRUNCATE = 1 << 14
 _LANDLOCK_ACCESS_NET_BIND_TCP = 1 << 0
 _LANDLOCK_ACCESS_NET_CONNECT_TCP = 1 << 1
 _PR_SET_NO_NEW_PRIVS = 38
@@ -259,7 +260,10 @@ def _apply_landlock(source_path: Path, result_path: Path) -> None:
             raise ParserSandboxError("The parser result target is not a regular file.")
         add_path(source.parent, _LANDLOCK_ACCESS_FS_READ_DIR)
         add_path(source, _LANDLOCK_ACCESS_FS_READ_FILE)
-        add_path(result_file, _LANDLOCK_ACCESS_FS_WRITE_FILE)
+        result_access = _LANDLOCK_ACCESS_FS_WRITE_FILE
+        if abi_version >= 3:
+            result_access |= _LANDLOCK_ACCESS_FS_TRUNCATE
+        add_path(result_file, result_access)
 
         if libc.prctl(_PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0:
             _raise_errno("set no-new-privileges")
@@ -277,7 +281,7 @@ def _apply_landlock(source_path: Path, result_path: Path) -> None:
         os.close(ruleset_fd)
 
 
-def apply_pdf_parser_sandbox(
+def _apply_parser_sandbox(
     source_path: Path,
     result_path: Path,
     *,
@@ -285,7 +289,7 @@ def apply_pdf_parser_sandbox(
     cpu_seconds: int,
     output_bytes: int,
 ) -> None:
-    """Confine a Linux PDF parser child to bounded resources and its input/output paths."""
+    """Confine a Linux parser child to bounded resources and its input/output paths."""
 
     if not sys.platform.startswith("linux"):
         raise ParserSandboxError("The Linux parser sandbox is unavailable on this platform.")
@@ -316,3 +320,41 @@ def apply_pdf_parser_sandbox(
             raise ParserSandboxError("The seccomp policy could not be loaded.")
     finally:
         seccomp_library.seccomp_release(seccomp_context)
+
+
+def apply_pdf_parser_sandbox(
+    source_path: Path,
+    result_path: Path,
+    *,
+    memory_bytes: int,
+    cpu_seconds: int,
+    output_bytes: int,
+) -> None:
+    """Confine a Linux PDF parser child to bounded resources and its input/output paths."""
+
+    _apply_parser_sandbox(
+        source_path,
+        result_path,
+        memory_bytes=memory_bytes,
+        cpu_seconds=cpu_seconds,
+        output_bytes=output_bytes,
+    )
+
+
+def apply_office_parser_sandbox(
+    source_path: Path,
+    result_path: Path,
+    *,
+    memory_bytes: int,
+    cpu_seconds: int,
+    output_bytes: int,
+) -> None:
+    """Confine a Linux DOCX/XLSX parser child to bounded resources and paths."""
+
+    _apply_parser_sandbox(
+        source_path,
+        result_path,
+        memory_bytes=memory_bytes,
+        cpu_seconds=cpu_seconds,
+        output_bytes=output_bytes,
+    )

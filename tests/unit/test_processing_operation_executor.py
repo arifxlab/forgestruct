@@ -1,7 +1,9 @@
 import asyncio
+import json
+import sys
 import threading
 from contextlib import AbstractAsyncContextManager, suppress
-from dataclasses import replace
+from dataclasses import asdict, replace
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -36,6 +38,7 @@ from backend.app.services.docx_extraction import (
     DocxCoreProperties,
     DocxExtractionBlock,
     DocxExtractionResult,
+    DocxProcessingInfrastructureError,
     DocxResourceLimitError,
     InvalidDocxError,
     UnsupportedDocxError,
@@ -91,6 +94,7 @@ from backend.app.services.xlsx_extraction import (
     InvalidXlsxError,
     UnsupportedXlsxError,
     XlsxParserOverloadedError,
+    XlsxProcessingInfrastructureError,
     XlsxResourceLimitError,
 )
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -398,25 +402,32 @@ async def test_successful_execution_extracts_then_completes(
 
 
 @pytest.mark.asyncio
-async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
+async def test_docx_parser_process_keeps_worker_lease_renewal_responsive(
     monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
 ) -> None:
     claim = build_docx_claim()
-    parser_started = asyncio.Event()
+    parser_marker = tmp_path / "docx-parser-child.json"
     renewal_observed = asyncio.Event()
-    parser_release = threading.Event()
-    parser_finished = threading.Event()
-    parser_file_checks: list[bool] = []
-    loop = asyncio.get_running_loop()
+    parser_result = json.dumps({"status": "complete", "result": asdict(build_docx_result())})
+    parser_script = (
+        "import sys,time; from pathlib import Path; "
+        "marker,source,result,payload=sys.argv[1:]; "
+        "Path(marker).write_text('started:' + str(Path(source).is_file())); "
+        "time.sleep(0.3); Path(result).write_text(payload); "
+        "Path(marker).write_text('finished:' + str(Path(source).is_file()))"
+    )
 
-    def blocking_parser(path: Path, **_limits: object) -> DocxExtractionResult:
-        parser_file_checks.append(path.is_file())
-        loop.call_soon_threadsafe(parser_started.set)
-        if not parser_release.wait(timeout=3):
-            raise TimeoutError("The test did not release the DOCX parser thread.")
-        parser_file_checks.append(path.is_file())
-        parser_finished.set()
-        return build_docx_result()
+    def parser_command(_module: str, _entrypoint: str, arguments: list[str]) -> list[str]:
+        return [
+            sys.executable,
+            "-c",
+            parser_script,
+            str(parser_marker),
+            arguments[0],
+            arguments[1],
+            parser_result,
+        ]
 
     class TestStorage:
         async def copy_to(self, _storage_key: str, destination: Path) -> None:
@@ -447,7 +458,7 @@ async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
         "create_storage_backend_for",
         Mock(return_value=TestStorage()),
     )
-    monkeypatch.setattr(docx_extraction, "_extract_docx_sync", blocking_parser)
+    monkeypatch.setattr(docx_extraction, "build_parser_command", parser_command)
     monkeypatch.setattr(executor_module, "renew_processing_lease", observe_renewal)
     complete = AsyncMock()
     transition = AsyncMock()
@@ -456,18 +467,18 @@ async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
     executor = ProcessingOperationExecutor(session_factory, settings)
     execution = asyncio.create_task(executor.process_claim(claim))
 
-    try:
-        await asyncio.wait_for(parser_started.wait(), timeout=1)
-        await asyncio.wait_for(renewal_observed.wait(), timeout=1)
-        assert not parser_finished.is_set()
-    finally:
-        parser_release.set()
+    for _ in range(100):
+        if parser_marker.exists():
+            break
+        await asyncio.sleep(0.01)
+    assert parser_marker.read_text(encoding="utf-8") == "started:True"
+    await asyncio.wait_for(renewal_observed.wait(), timeout=1)
+    assert parser_marker.read_text(encoding="utf-8") == "started:True"
 
     result = await execution
 
     assert result.outcome == ProcessingExecutionOutcome.COMPLETED
-    assert parser_finished.is_set()
-    assert parser_file_checks == [True, True]
+    assert parser_marker.read_text(encoding="utf-8") == "finished:True"
     complete.assert_awaited_once()
     transition.assert_not_awaited()
 
@@ -489,6 +500,11 @@ async def test_docx_parser_thread_keeps_worker_lease_renewal_responsive(
             DocxResourceLimitError("DOCX_OUTPUT_LIMIT_EXCEEDED", "private text"),
             ProcessingFailureDisposition.PERMANENT,
             "DOCX_OUTPUT_LIMIT_EXCEEDED",
+        ),
+        (
+            DocxProcessingInfrastructureError("private runtime detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "DOCX_PROCESSING_INFRASTRUCTURE_ERROR",
         ),
     ],
 )
@@ -514,6 +530,11 @@ def test_docx_failure_classification_uses_safe_stable_codes(
             XlsxParserOverloadedError("internal capacity detail"),
             ProcessingFailureDisposition.RETRYABLE,
             "XLSX_PARSER_OVERLOADED",
+        ),
+        (
+            XlsxProcessingInfrastructureError("private runtime detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "XLSX_PROCESSING_INFRASTRUCTURE_ERROR",
         ),
         (
             XlsxResourceLimitError("XLSX_OUTPUT_LIMIT_EXCEEDED", "private workbook data"),
