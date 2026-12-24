@@ -480,6 +480,8 @@ PR #22 supersedes the PR #20 verification above: main CI run `51646714002` passe
 
 PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passed all seven jobs, including the S3-compatible emulator backup/restore round trip. Production cloud policy, KMS/lifecycle, and off-host operations remain unverified.
 
+PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
+
 ## 18. Delivery Strategy
 
 ForgeStruct follows a working-software-first delivery strategy:

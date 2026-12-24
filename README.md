@@ -335,7 +335,7 @@ uv run alembic check
 
 **Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #24 (`a933b56`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
-PR #24 main CI run [51669534443](https://github.com/arifxlab/forgestruct/actions/runs/51669534443) passed all seven jobs, including backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, coordinated restore, backup retention, and S3-compatible emulator transport. CI does not establish production deployment, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
+PR #25 documentation-main run [51674030804](https://github.com/arifxlab/forgestruct/actions/runs/51674030804) passed all seven jobs. It re-ran backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, coordinated restore, backup retention, and the S3-compatible emulator transport against the PR #24 code baseline. CI does not establish production deployment, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
@@ -362,7 +362,7 @@ PR #24 main CI run [51669534443](https://github.com/arifxlab/forgestruct/actions
 
 ### Current verification
 
-**Latest verified baseline:** `main` at `a933b56`; CI run `51669534443` completed successfully on 2026-12-24. All seven jobs passed. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data in a disposable restore target; retention tests verified dry-run/minimum-keep/corrupt-set protection; the S3-compatible emulator round trip published, downloaded, and restored a bundle.
+**Latest verified code baseline:** `main` at PR #24 commit `a933b56`; documentation baseline PR #25 is `873289a`; main run `51674030804` completed successfully on 2026-12-24 with all seven jobs passing. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data; retention tests protected the minimum set and aborted on corrupt bundles; the S3-compatible emulator round trip published, downloaded, and restored a bundle.
 
 These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including public HTTPS, cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
 
