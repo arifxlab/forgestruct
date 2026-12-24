@@ -394,6 +394,7 @@ async def begin_transformation_storage_write(
     storage_key: str,
     size_bytes: int,
     quota_bytes: int,
+    total_quota_bytes: int,
 ) -> None:
     _require_idle_session(session)
     async with session.begin():
@@ -434,6 +435,7 @@ async def begin_transformation_storage_write(
                 project_id=project_id,
                 additional_bytes=0,
                 quota_bytes=quota_bytes,
+                total_quota_bytes=total_quota_bytes,
             )
         elif intent.state == StorageWriteIntentState.RESERVED:
             await ensure_project_storage_capacity(
@@ -441,6 +443,7 @@ async def begin_transformation_storage_write(
                 project_id=project_id,
                 additional_bytes=size_bytes,
                 quota_bytes=quota_bytes,
+                total_quota_bytes=total_quota_bytes,
             )
             intent.size_bytes = size_bytes
         elif intent.size_bytes != size_bytes:

@@ -173,6 +173,7 @@ async def register_project_file_endpoint(
             ingestion_batch_id=ingestion_batch_id,
             declared_media_type=upload.content_type,
             storage_project_quota_bytes=settings.storage_project_quota_bytes,
+            storage_total_quota_bytes=settings.storage_total_quota_bytes,
         )
         # A matching idempotency replay returns the original operation.
         # Its original staged object must remain untouched.
@@ -185,15 +186,15 @@ async def register_project_file_endpoint(
         ) from None
     except ProjectStorageQuotaError as error:
         logger.warning(
-            "File registration rejected by project storage quota",
+            "File registration rejected by storage quota",
             extra={
-                "event": "project_storage_quota_rejected",
+                "event": "storage_quota_rejected",
                 "quota_error_type": type(error).__name__,
             },
         )
         raise HTTPException(
             status_code=status.HTTP_507_INSUFFICIENT_STORAGE,
-            detail="The project storage quota is unavailable or has been reached.",
+            detail="Configured storage capacity is unavailable or has been reached.",
         ) from None
     except ProjectNotFoundError:
         raise HTTPException(

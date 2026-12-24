@@ -7,6 +7,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import (
+    DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
+    DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
+)
 from backend.app.core.logging import get_logger
 from backend.app.filesystem_gates import (
     FileSystemGate,
@@ -226,7 +230,8 @@ async def register_staged_file(
     storage_backend: str,
     ingestion_batch_id: UUID | None = None,
     declared_media_type: str | None = None,
-    storage_project_quota_bytes: int = 10737418240,
+    storage_project_quota_bytes: int = DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
+    storage_total_quota_bytes: int = DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
 ) -> FileAsset:
     """Persist a staged file with compensating storage cleanup.
 
@@ -264,6 +269,7 @@ async def register_staged_file(
             project_id=project_id,
             additional_bytes=staged_file.size_bytes,
             quota_bytes=storage_project_quota_bytes,
+            total_quota_bytes=storage_total_quota_bytes,
         )
         if ingestion_batch_id is not None:
             batch = await session.scalar(

@@ -8,6 +8,9 @@ from urllib.parse import urlsplit
 from pydantic import Field, SecretStr, ValidationInfo, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_STORAGE_PROJECT_QUOTA_BYTES = 10737418240
+DEFAULT_STORAGE_TOTAL_QUOTA_BYTES = 1099511627776
+
 
 class Settings(BaseSettings):
     """Centralized, validated application configuration."""
@@ -191,9 +194,14 @@ class Settings(BaseSettings):
     staging_local_path: str = "./data/staging"
     max_upload_size_bytes: int = Field(default=104857600, gt=0)
     storage_project_quota_bytes: int = Field(
-        default=10737418240,
+        default=DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
         gt=0,
         le=1099511627776,
+    )
+    storage_total_quota_bytes: int = Field(
+        default=DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
+        gt=0,
+        le=1125899906842624,
     )
 
     # Software project inventory safety

@@ -6,6 +6,7 @@ from uuid import UUID
 from sqlalchemy import case, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import DEFAULT_STORAGE_TOTAL_QUOTA_BYTES
 from backend.app.models.enums import (
     FileAssetStatus,
     StorageWriteIntentObjectKind,
@@ -27,6 +28,10 @@ class ProjectStorageQuotaExceededError(ProjectStorageQuotaError):
     """Raised when a new persistent object would exceed the project quota."""
 
 
+class GlobalStorageQuotaExceededError(ProjectStorageQuotaExceededError):
+    """Raised when a new persistent object would exceed the global quota."""
+
+
 class ProjectStorageUsageUnknownError(ProjectStorageQuotaError):
     """Raised when an existing persistent object has no trustworthy size."""
 
@@ -37,6 +42,7 @@ async def ensure_project_storage_capacity(
     project_id: UUID,
     additional_bytes: int,
     quota_bytes: int,
+    total_quota_bytes: int = DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
 ) -> None:
     """Lock a project and reserve capacity against assets and outstanding write intents."""
 
@@ -48,6 +54,12 @@ async def ensure_project_storage_capacity(
         raise ValueError("Additional storage bytes must be a non-negative integer.")
     if isinstance(quota_bytes, bool) or not isinstance(quota_bytes, int) or quota_bytes <= 0:
         raise ValueError("Project storage quota must be a positive integer.")
+    if (
+        isinstance(total_quota_bytes, bool)
+        or not isinstance(total_quota_bytes, int)
+        or total_quota_bytes <= 0
+    ):
+        raise ValueError("Total storage quota must be a positive integer.")
 
     project = await session.scalar(
         select(Project.id).where(Project.id == project_id).with_for_update()
@@ -104,3 +116,30 @@ async def ensure_project_storage_capacity(
         )
     if cast(int, used) + additional_bytes > quota_bytes:
         raise ProjectStorageQuotaExceededError("The project storage quota would be exceeded.")
+
+    if session.get_bind().dialect.name != "postgresql":
+        raise RuntimeError("Total storage quota enforcement requires PostgreSQL advisory locks.")
+    await session.execute(select(func.pg_advisory_xact_lock(4_621_998_705_122)))
+
+    all_project_assets = select(FileAsset.size_bytes.label("size_bytes")).where(
+        FileAsset.status != FileAssetStatus.DELETED,
+    )
+    all_deleted_assets = select(FileAsset.id).where(FileAsset.status == FileAssetStatus.DELETED)
+    all_pending_intents = select(StorageWriteIntent.size_bytes.label("size_bytes")).where(
+        StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+        StorageWriteIntent.state != StorageWriteIntentState.PURGED,
+        or_(
+            StorageWriteIntent.file_asset_id.is_(None),
+            StorageWriteIntent.file_asset_id.in_(all_deleted_assets),
+        ),
+    )
+    all_usage_rows = union_all(all_project_assets, all_pending_intents).subquery()
+    all_used_bytes = func.coalesce(func.sum(all_usage_rows.c.size_bytes), 0)
+    all_unknown_sizes = func.count(case((all_usage_rows.c.size_bytes.is_(None), 1)))
+    all_used, all_unknown = (await session.execute(select(all_used_bytes, all_unknown_sizes))).one()
+    if all_unknown:
+        raise ProjectStorageUsageUnknownError(
+            "Total persistent storage usage cannot be verified until objects are reconciled."
+        )
+    if cast(int, all_used) + additional_bytes > total_quota_bytes:
+        raise GlobalStorageQuotaExceededError("The total storage quota would be exceeded.")

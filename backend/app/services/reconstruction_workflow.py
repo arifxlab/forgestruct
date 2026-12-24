@@ -2636,6 +2636,7 @@ async def reserve_generated_project_storage_intents(
     manifest_storage_key: str,
     manifest_size_bytes: int,
     quota_bytes: int,
+    total_quota_bytes: int,
 ) -> tuple[StorageWriteIntent, StorageWriteIntent]:
     """Reserve deterministic project-owned storage identities for one fenced attempt."""
 
@@ -2757,6 +2758,7 @@ async def reserve_generated_project_storage_intents(
                 project_id=parent_project_id,
                 additional_bytes=0,
                 quota_bytes=quota_bytes,
+                total_quota_bytes=total_quota_bytes,
             )
             return archive_intent, manifest_intent
 
@@ -2793,6 +2795,7 @@ async def reserve_generated_project_storage_intents(
             project_id=parent_project_id,
             additional_bytes=0,
             quota_bytes=quota_bytes,
+            total_quota_bytes=total_quota_bytes,
         )
         return archive_intent, manifest_intent
 
@@ -2880,6 +2883,7 @@ async def reserve_output_package_storage_intent(
     storage_key: str,
     size_bytes: int,
     quota_bytes: int,
+    total_quota_bytes: int,
 ) -> StorageWriteIntent:
     """Reserve one immutable package object for the active package checkpoint."""
 
@@ -2983,6 +2987,7 @@ async def reserve_output_package_storage_intent(
                 project_id=parent_project_id,
                 additional_bytes=0,
                 quota_bytes=quota_bytes,
+                total_quota_bytes=total_quota_bytes,
             )
             return existing_intent
         intent = StorageWriteIntent(
@@ -3002,6 +3007,7 @@ async def reserve_output_package_storage_intent(
             project_id=parent_project_id,
             additional_bytes=0,
             quota_bytes=quota_bytes,
+            total_quota_bytes=total_quota_bytes,
         )
         return intent
 
