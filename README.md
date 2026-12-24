@@ -355,7 +355,7 @@ PR #20 main CI run [51628923043](https://github.com/arifxlab/forgestruct/actions
 - Deterministic DOCX, XLSX, CSV, and TXT extraction and project inventory.
 - Durable transformations and PostgreSQL-backed worker lifecycle with leases, fencing, retries, and recovery.
 - Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
-- Linux parser/transformation process isolation and logical project/aggregate storage quotas for persistent objects.
+- Linux parser/transformation process isolation and logical project/aggregate persistent-storage plus staging-reservation quotas.
 - Coordinated database/storage/staging backup sets with disposable restore verification in CI.
 - Dry-run-first retention pruning for verified backup sets with a configurable minimum keep count.
 
@@ -364,6 +364,8 @@ PR #20 main CI run [51628923043](https://github.com/arifxlab/forgestruct/actions
 **Latest verified baseline:** `main` at `ab234265`; CI run `51628923043` completed successfully on 2026-12-24. All seven jobs passed. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data in a disposable restore target; retention tests verified dry-run, minimum-keep, and corrupt-set protection.
 
 These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including public HTTPS, cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
+
+The PR #22 staging-reservation quota increment is covered locally by 147 focused passing tests; its dedicated branch CI result remains pending.
 
 ## Roadmap
 

@@ -1,6 +1,6 @@
 # ForgeStruct M10 — Security, Reliability and Scale
 
-**Status:** In progress — Linux parser/transformation containment and project/aggregate logical storage quotas are implemented and CI verified; broader M10 acceptance remains open
+**Status:** In progress — Linux parser/transformation containment and persistent/staging logical quotas are implemented; broader M10 acceptance remains open
 
 **Baseline:** `main` at `68d3af3a3bc01e27a131a92e114db233c1e3eb62` (PR #13)
 **Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
@@ -10,13 +10,13 @@
 | Area | M9 baseline | M10 result |
 |---|---|---|
 | Authentication and tenant isolation | Signed/expiring JWTs, active-user checks, reusable workspace membership and role authorization, same 404 for absent and cross-tenant resources | Retained; regression suite passes. No authorization model rewrite was needed. |
-| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit before FastAPI parsing, Linux kernel containment for PDF, DOCX, XLSX, and deterministic registered transformation children, plus project and aggregate logical persistent-storage quota checks. |
+| File and parser boundaries | Upload-file, format, archive, parser-work admission, output, and duration bounds; storage-key validation; immutable originals | Added an ASGI request-body limit, Linux kernel containment for PDF, DOCX, XLSX, and deterministic transformation children, plus project/aggregate persistent-storage and staging-reservation quota checks. |
 | Search and lifecycle | PostgreSQL full-text search with project predicates, bounded pages, tombstone exclusion, and extraction purge | Retained; the full database-backed regression suite passes. No separate search state was introduced. |
 | Worker/database reliability | PostgreSQL-backed durable operations, idempotency, leases, fencing, retries, recovery, foreign keys, and uniqueness constraints | Retained; the only new schema data is persistent-object byte accounting for quota decisions. Redis remains execution/health infrastructure, not the source of truth. |
 | Observability | Request IDs, allowlisted structured logs, sanitized API errors, separate liveness/readiness, authenticated aggregate metrics | Retained; no sensitive fields were added to responses or logs. |
 | Request-body size | No pre-parser ASGI bound; endpoint file-size checks could occur after multipart spooling | Fixed with declared-length rejection and streamed-byte counting. |
 
-No additional API rate limiter or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. The additive storage-intent migration supports logical persistent-storage quotas; it does not cap aggregate staging or host-volume usage. This does not claim complete application isolation or container-escape resistance.
+No additional API rate limiter or monitoring service was introduced. PDF, DOCX, and XLSX parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes. The persistent-object migration and PostgreSQL advisory reservations enforce logical project, aggregate-persistent, and aggregate-staging caps. None enforces physical host-volume or multipart/tmp-file usage. This does not claim complete application isolation or container-escape resistance.
 
 ## Security boundaries and configuration
 
@@ -122,7 +122,15 @@ The per-project and total limits apply to logical, database-known persistent obj
 
 The focused local suite passed **117 tests**, including two simultaneous 6-byte registrations against separate projects and a 10-byte total quota; one succeeds and one is rejected. Ruff lint/format and targeted mypy also passed. PR/push CI runs [51589233550](https://github.com/arifxlab/forgestruct/actions/runs/51589233550) and [51589203126](https://github.com/arifxlab/forgestruct/actions/runs/51589203126) passed all six checks. The retained `validation-runtime-acceptance` JUnit reports **6 tests, 0 skipped, 0 failures, 0 errors**; `test_standalone_html_upload_reconstruct_validate_and_download_package` verifies all three reconstruction sizes and rejects a later upload with `GlobalStorageQuotaExceededError` after the aggregate limit is lowered.
 
-This remains a logical quota over database-known persistent objects. It does not account for untracked/out-of-band files, staging and temporary objects, filesystem allocation/overhead, retained object-store versions, backups, replicas, or production host capacity. Operations must reconcile unknown objects and separately enforce physical-volume and backup limits.
+Project and total persistent quotas count database-known permanent objects; the separate staging quota covers database-known incoming/ready reservations. None accounts for untracked/out-of-band files, multipart/tmp spooling, filesystem allocation/overhead, retained object-store versions, backups, replicas, or production host capacity. Operators must reconcile unknown objects and separately enforce physical-volume and backup limits.
+
+### Aggregate staging reservation quota increment — PR #22 candidate
+
+`STAGING_TOTAL_QUOTA_BYTES` defaults to 2 GiB and caps aggregate incoming/ready staging reservations across projects. The API reserves each request's configured per-file maximum before staging writes; incoming/ready hard-link pairs count once. Inspection reconciles both intents to the actual staged size before registration completes, and failed/abandoned objects retain their reservation until cleanup is confirmed. PostgreSQL advisory transaction locking serializes concurrent reservations; unknown staging sizes fail closed and can be reconciled by the read-only local inventory path when matching regular files exist.
+
+The local isolated-database suite passed **147 tests** (one Docker-only backup/restore test skipped by its dedicated-job guard); it includes concurrent 6-byte reservations under a 10-byte staging cap. Ruff lint/format and targeted mypy passed. Main/CI verification for this increment remains pending.
+
+This is a logical cap over database-known staged file bytes. It does not cap multipart parser spooling, OS temporary directories, inode overhead, filesystem allocation, or host volume usage; the existing request-body limits and Compose tmpfs/memory settings remain separate controls.
 
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 

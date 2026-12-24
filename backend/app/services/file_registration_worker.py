@@ -295,7 +295,10 @@ class FileRegistrationWorker:
         try:
             metadata = await self._staging.inspect_with_intent(
                 claim.staging_key,
-                after_inspect=lambda: self._mark_staging_intent_published(claim.staging_key),
+                after_inspect=lambda metadata: self._mark_staging_intent_published(
+                    claim.staging_key,
+                    metadata.size_bytes,
+                ),
                 after_missing=lambda: self._mark_staging_intent_missing(claim.staging_key),
             )
         except StagingObjectNotFoundError:
@@ -326,9 +329,14 @@ class FileRegistrationWorker:
                 "Staged content does not match the registration metadata.",
             )
 
-    async def _mark_staging_intent_published(self, staging_key: str) -> None:
+    async def _mark_staging_intent_published(self, staging_key: str, size_bytes: int) -> None:
         async with self._session_factory() as session:
-            await mark_registration_staging_published(session, staging_key)
+            await mark_registration_staging_published(
+                session,
+                staging_key,
+                size_bytes=size_bytes,
+                quota_bytes=self._settings.staging_total_quota_bytes,
+            )
 
     async def _mark_staging_intent_missing(self, staging_key: str) -> None:
         async with self._session_factory() as session:

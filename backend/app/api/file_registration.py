@@ -147,7 +147,12 @@ async def register_project_file_endpoint(
     staging_intent_reserved = False
 
     try:
-        await reserve_registration_staging_intents(session, staging_key)
+        await reserve_registration_staging_intents(
+            session,
+            staging_key,
+            reserved_bytes=settings.max_upload_size_bytes,
+            quota_bytes=settings.staging_total_quota_bytes,
+        )
         staging_intent_reserved = True
         await mark_registration_staging_writing(session, staging_key)
         staged_object = await staging.stage(
@@ -157,9 +162,11 @@ async def register_project_file_endpoint(
         )
         await staging.inspect_with_intent(
             staging_key,
-            after_inspect=lambda: mark_registration_staging_published(
+            after_inspect=lambda metadata: mark_registration_staging_published(
                 session,
                 staging_key,
+                size_bytes=metadata.size_bytes,
+                quota_bytes=settings.staging_total_quota_bytes,
             ),
         )
         operation = await admit_file_registration(

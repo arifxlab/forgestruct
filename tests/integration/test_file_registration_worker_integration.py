@@ -120,14 +120,25 @@ async def stage_with_intents(
     staging_key: str,
     content: bytes,
 ):
-    await reserve_registration_staging_intents(session, staging_key)
+    staging_quota_bytes = get_settings().staging_total_quota_bytes
+    await reserve_registration_staging_intents(
+        session,
+        staging_key,
+        reserved_bytes=1024,
+        quota_bytes=staging_quota_bytes,
+    )
     await mark_registration_staging_writing(session, staging_key)
     staged = await staging.stage(
         make_chunks(content),
         staging_key=staging_key,
         max_size_bytes=1024,
     )
-    await mark_registration_staging_published(session, staging_key)
+    await mark_registration_staging_published(
+        session,
+        staging_key,
+        size_bytes=staged.size_bytes,
+        quota_bytes=staging_quota_bytes,
+    )
     return staged
 
 

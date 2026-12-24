@@ -482,7 +482,7 @@ class LocalDurableStaging:
     async def inspect_with_intent(
         self,
         staging_key: str,
-        after_inspect: Callable[[], Awaitable[None]],
+        after_inspect: Callable[[StagingObjectMetadata], Awaitable[None]],
         after_missing: Callable[[], Awaitable[None]] | None = None,
     ) -> StagingObjectMetadata:
         """Inspect and reconcile the ready intent without releasing its gate."""
@@ -495,7 +495,7 @@ class LocalDurableStaging:
                 if after_missing is not None:
                     await after_missing()
                 raise
-            await after_inspect()
+            await after_inspect(metadata)
             return metadata
 
     @asynccontextmanager

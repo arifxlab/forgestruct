@@ -38,7 +38,7 @@ class DurableStagingBackend(Protocol):
     async def inspect_with_intent(
         self,
         staging_key: str,
-        after_inspect: Callable[[], Awaitable[None]],
+        after_inspect: Callable[[StagingObjectMetadata], Awaitable[None]],
         after_missing: Callable[[], Awaitable[None]] | None = None,
     ) -> StagingObjectMetadata:
         """Inspect a ready object and reconcile its intent under the staging gate."""

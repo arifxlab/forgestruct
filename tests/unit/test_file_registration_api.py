@@ -15,7 +15,7 @@ from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration import ProjectNotFoundError
 from backend.app.services.project_storage_quota import ProjectStorageQuotaExceededError
 from backend.app.staging.exceptions import StagingUploadTooLargeError
-from backend.app.staging.types import StagedObject
+from backend.app.staging.types import StagedObject, StagingObjectMetadata
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -46,7 +46,14 @@ def registration_client(
     staging.stage.side_effect = stage_upload
 
     async def inspect_staged_object(staging_key: str, *, after_inspect) -> None:
-        await after_inspect()
+        staged_object = next(item for item in staged_objects if item.staging_key == staging_key)
+        await after_inspect(
+            StagingObjectMetadata(
+                staging_key=staging_key,
+                size_bytes=staged_object.size_bytes,
+                sha256=staged_object.sha256,
+            )
+        )
 
     staging.inspect_with_intent.side_effect = inspect_staged_object
 
@@ -59,6 +66,7 @@ def registration_client(
         max_upload_size_bytes=1024,
         storage_project_quota_bytes=10737418240,
         storage_total_quota_bytes=1099511627776,
+        staging_total_quota_bytes=2147483648,
         storage_backend="local",
     )
     app.dependency_overrides[get_staging_backend] = lambda: staging
