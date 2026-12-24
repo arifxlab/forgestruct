@@ -46,6 +46,7 @@ from backend.app.services.project_storage_quota import (
     ProjectStorageUsageUnknownError,
     ensure_project_storage_capacity,
 )
+from backend.app.services.staging_quota import StagingStorageQuotaExceededError
 from backend.app.services.storage_write_intents import (
     mark_registration_staging_published,
     mark_registration_staging_writing,
@@ -58,9 +59,13 @@ from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
 
+_STAGED_OBJECT_KEYS_TO_CLEAN_UP: set[str] = set()
+
 
 @pytest_asyncio.fixture(loop_scope="module")
-async def db_session() -> AsyncGenerator[AsyncSession, None]:
+async def db_session(
+    _cleanup_staged_objects_after_test: None,
+) -> AsyncGenerator[AsyncSession, None]:
     settings = get_settings()
     test_engine = create_async_engine(
         settings.database_url.get_secret_value(),
@@ -88,6 +93,14 @@ async def db_session() -> AsyncGenerator[AsyncSession, None]:
 async def dispose_database_engine_after_module() -> AsyncGenerator[None, None]:
     yield
     await dispose_database_engine()
+
+
+@pytest_asyncio.fixture(loop_scope="module", autouse=True)
+async def _cleanup_staged_objects_after_test() -> AsyncGenerator[None, None]:
+    _STAGED_OBJECT_KEYS_TO_CLEAN_UP.clear()
+    yield
+    await cleanup_staging_intents(set(_STAGED_OBJECT_KEYS_TO_CLEAN_UP))
+    _STAGED_OBJECT_KEYS_TO_CLEAN_UP.clear()
 
 
 async def create_project(session: AsyncSession) -> Project:
@@ -132,6 +145,9 @@ async def create_batch(
 async def make_staged_object(
     staging: LocalDurableStaging,
     content: bytes,
+    *,
+    max_size_bytes: int = 1024 * 1024,
+    staging_quota_bytes: int | None = None,
 ):
     """Publish test content through the durable staging adapter."""
 
@@ -139,16 +155,29 @@ async def make_staged_object(
         yield content
 
     staging_key = str(uuid4())
+    _STAGED_OBJECT_KEYS_TO_CLEAN_UP.add(staging_key)
+    settings = get_settings()
+    quota_bytes = staging_quota_bytes or settings.staging_total_quota_bytes
     async with AsyncSessionFactory() as session:
-        await reserve_registration_staging_intents(session, staging_key)
+        await reserve_registration_staging_intents(
+            session,
+            staging_key,
+            reserved_bytes=max_size_bytes,
+            quota_bytes=quota_bytes,
+        )
         await mark_registration_staging_writing(session, staging_key)
     staged_object = await staging.stage(
         chunks(),
         staging_key=staging_key,
-        max_size_bytes=1024 * 1024,
+        max_size_bytes=max_size_bytes,
     )
     async with AsyncSessionFactory() as session:
-        await mark_registration_staging_published(session, staging_key)
+        await mark_registration_staging_published(
+            session,
+            staging_key,
+            size_bytes=staged_object.size_bytes,
+            quota_bytes=quota_bytes,
+        )
     return staged_object
 
 
@@ -819,6 +848,54 @@ async def test_concurrent_admissions_cannot_exceed_global_storage_quota(
         assert isinstance(failures[0], GlobalStorageQuotaExceededError)
     finally:
         await cleanup_committed_projects(workspace_id, project_ids)
+        await cleanup_staging_intents(staging_keys)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_concurrent_staging_reservations_cannot_exceed_global_staging_quota(
+    tmp_path: Path,
+) -> None:
+    staging = LocalDurableStaging(tmp_path / "staging")
+    staged_objects: list[StagedObject] = []
+    staging_keys: set[str] = set()
+    try:
+        results = await asyncio.gather(
+            *(
+                make_staged_object(
+                    staging,
+                    content,
+                    max_size_bytes=6,
+                    staging_quota_bytes=10,
+                )
+                for content in (b"123456", b"abcdef")
+            ),
+            return_exceptions=True,
+        )
+        staged_objects = [result for result in results if isinstance(result, StagedObject)]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        staging_keys = {result.staging_key for result in staged_objects}
+
+        assert len(staged_objects) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], StagingStorageQuotaExceededError)
+        assert staged_objects[0].size_bytes == 6
+        async with AsyncSessionFactory() as session:
+            staging_intents = list(
+                await session.scalars(
+                    select(StorageWriteIntent).where(
+                        StorageWriteIntent.object_key == staged_objects[0].staging_key,
+                        StorageWriteIntent.object_kind.in_(
+                            (
+                                StorageWriteIntentObjectKind.STAGING_INCOMING,
+                                StorageWriteIntentObjectKind.STAGING_READY,
+                            )
+                        ),
+                    )
+                )
+            )
+        assert len(staging_intents) == 2
+        assert all(intent.size_bytes == 6 for intent in staging_intents)
+    finally:
         await cleanup_staging_intents(staging_keys)
 
 

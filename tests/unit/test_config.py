@@ -114,10 +114,13 @@ def test_project_storage_quota_has_a_safe_default_and_bounded_override() -> None
     assert custom.storage_project_quota_bytes == 52428800
     assert defaults.storage_total_quota_bytes == 1099511627776
     assert custom_total.storage_total_quota_bytes == 52428800
+    assert defaults.staging_total_quota_bytes == 2147483648
     with pytest.raises(ValidationError):
         build_settings(storage_project_quota_bytes=1099511627777)
     with pytest.raises(ValidationError):
         build_settings(storage_total_quota_bytes=1125899906842625)
+    with pytest.raises(ValidationError):
+        build_settings(staging_total_quota_bytes=1099511627777)
 
 
 def test_default_api_request_body_limit_is_one_mib() -> None:

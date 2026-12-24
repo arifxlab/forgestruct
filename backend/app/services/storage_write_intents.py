@@ -3,6 +3,7 @@ from uuid import UUID
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import DEFAULT_STAGING_TOTAL_QUOTA_BYTES
 from backend.app.models.enums import (
     FileRegistrationStatus,
     ProcessingOperationStatus,
@@ -18,6 +19,7 @@ from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.registration_claim import RegistrationClaim
+from backend.app.services.staging_quota import ensure_staging_storage_capacity
 
 
 class StorageWriteIntentError(RuntimeError):
@@ -33,10 +35,18 @@ async def reserve_registration_staging_intents(
     session: AsyncSession,
     staging_key: str,
     *,
+    reserved_bytes: int,
+    quota_bytes: int = DEFAULT_STAGING_TOTAL_QUOTA_BYTES,
     backend: str = "local",
 ) -> None:
     """Commit both staging path identities before the first staging write."""
 
+    if (
+        isinstance(reserved_bytes, bool)
+        or not isinstance(reserved_bytes, int)
+        or reserved_bytes < 0
+    ):
+        raise ValueError("Reserved staging bytes must be a non-negative integer.")
     _require_idle_session(session)
     async with session.begin():
         existing = (
@@ -61,12 +71,19 @@ async def reserve_registration_staging_intents(
                 backend=backend,
                 object_kind=object_kind,
                 object_key=staging_key,
+                size_bytes=reserved_bytes,
                 is_orphan_cleanup=True,
             )
             for object_kind in (
                 StorageWriteIntentObjectKind.STAGING_INCOMING,
                 StorageWriteIntentObjectKind.STAGING_READY,
             )
+        )
+        await session.flush()
+        await ensure_staging_storage_capacity(
+            session,
+            additional_bytes=0,
+            quota_bytes=quota_bytes,
         )
 
 
@@ -118,8 +135,12 @@ async def mark_registration_staging_published(
     session: AsyncSession,
     staging_key: str,
     *,
+    size_bytes: int,
+    quota_bytes: int = DEFAULT_STAGING_TOTAL_QUOTA_BYTES,
     backend: str = "local",
 ) -> None:
+    if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0:
+        raise ValueError("Published staging size must be a non-negative integer.")
     _require_idle_session(session)
     async with session.begin():
         intents = await _staging_intents(session, staging_key, backend=backend)
@@ -133,6 +154,10 @@ async def mark_registration_staging_published(
         ):
             raise StorageWriteIntentError("Ready staging intent is already closed.")
 
+        ready.size_bytes = size_bytes
+        if incoming is not None:
+            incoming.size_bytes = size_bytes
+
         if incoming is not None and incoming.state not in (
             StorageWriteIntentState.PURGE_PENDING,
             StorageWriteIntentState.PURGED,
@@ -141,6 +166,12 @@ async def mark_registration_staging_published(
             incoming.purged_at = func.clock_timestamp()
         ready.state = StorageWriteIntentState.PUBLISHED
         ready.published_at = func.clock_timestamp()
+        await session.flush()
+        await ensure_staging_storage_capacity(
+            session,
+            additional_bytes=0,
+            quota_bytes=quota_bytes,
+        )
 
 
 async def settle_registration_staging_cleanup(

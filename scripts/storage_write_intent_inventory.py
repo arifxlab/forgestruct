@@ -417,7 +417,12 @@ async def _record_reconciled_intent_size(
         )
         if (
             intent is None
-            or intent.object_kind != StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+            or intent.object_kind
+            not in (
+                StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                StorageWriteIntentObjectKind.STAGING_INCOMING,
+                StorageWriteIntentObjectKind.STAGING_READY,
+            )
             or intent.state == StorageWriteIntentState.PURGED
             or intent.size_bytes is not None
         ):
@@ -682,7 +687,12 @@ async def run_inventory(
                 unknown_size_intents = tuple(
                     CleanupIntentIdentity(intent.backend, intent.object_kind, intent.object_key)
                     for intent in intents
-                    if intent.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+                    if intent.object_kind
+                    in (
+                        StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                        StorageWriteIntentObjectKind.STAGING_INCOMING,
+                        StorageWriteIntentObjectKind.STAGING_READY,
+                    )
                     and intent.state != StorageWriteIntentState.PURGED
                     and intent.size_bytes is None
                 )
@@ -707,7 +717,12 @@ async def run_inventory(
                             continue
                         size_bytes = (
                             file_info.st_size
-                            if item.object_kind == StorageWriteIntentObjectKind.PERSISTENT_STORAGE
+                            if item.object_kind
+                            in (
+                                StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                                StorageWriteIntentObjectKind.STAGING_INCOMING,
+                                StorageWriteIntentObjectKind.STAGING_READY,
+                            )
                             else None
                         )
                         async with session.begin():
@@ -771,11 +786,11 @@ async def run_inventory(
 
         print(f"Recognized physical objects: {len(inventory.objects)}")
         print(f"Untracked physical objects: {untracked_count}")
-        print(f"Persistent intents with unknown sizes: {len(unknown_size_intents)}")
+        print(f"Storage intents with unknown sizes: {len(unknown_size_intents)}")
         if reconcile_sizes:
-            print(f"Persistent intent sizes reconciled: {reconciled_size_count}")
-            print(f"Persistent intent sizes unresolved locally: {unresolved_size_count}")
-            print(f"Non-local persistent intents not reconciled: {nonlocal_unknown_size_count}")
+            print(f"Storage intent sizes reconciled: {reconciled_size_count}")
+            print(f"Storage intent sizes unresolved locally: {unresolved_size_count}")
+            print(f"Non-local storage intents not reconciled: {nonlocal_unknown_size_count}")
         elif unknown_size_intents:
             print("No unknown sizes changed; pass --reconcile-sizes to reconcile local objects.")
             if require_known_sizes:

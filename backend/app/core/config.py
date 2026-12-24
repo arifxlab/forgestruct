@@ -10,6 +10,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 DEFAULT_STORAGE_PROJECT_QUOTA_BYTES = 10737418240
 DEFAULT_STORAGE_TOTAL_QUOTA_BYTES = 1099511627776
+DEFAULT_STAGING_TOTAL_QUOTA_BYTES = 2147483648
 
 
 class Settings(BaseSettings):
@@ -202,6 +203,11 @@ class Settings(BaseSettings):
         default=DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
         gt=0,
         le=1125899906842624,
+    )
+    staging_total_quota_bytes: int = Field(
+        default=DEFAULT_STAGING_TOTAL_QUOTA_BYTES,
+        gt=0,
+        le=1099511627776,
     )
 
     # Software project inventory safety

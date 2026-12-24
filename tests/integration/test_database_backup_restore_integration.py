@@ -94,6 +94,7 @@ async def test_database_and_file_volumes_restore_as_one_backup_set(tmp_path: Pat
                 backend="local",
                 object_kind=StorageWriteIntentObjectKind.STAGING_READY,
                 object_key=staging_key,
+                size_bytes=len(b"staged recovery object"),
                 is_orphan_cleanup=True,
                 state=StorageWriteIntentState.PUBLISHED,
                 published_at=datetime.now(UTC),

@@ -86,7 +86,7 @@ Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed oper
 
 ## Logical storage quotas
 
-`STORAGE_PROJECT_QUOTA_BYTES` (10 GiB default) limits database-known persistent objects within a project. `STORAGE_TOTAL_QUOTA_BYTES` (1 TiB default) limits aggregate database-known persistent objects across projects. Both are configurable; total quota reservations serialize through a PostgreSQL advisory transaction lock. Unknown persistent-object sizes fail closed until reconciled. These are logical application limits, not filesystem, staging/tmpfs, backup, object-store-version, replica, or host-volume caps.
+`STORAGE_PROJECT_QUOTA_BYTES` (10 GiB default) limits database-known persistent objects within a project. `STORAGE_TOTAL_QUOTA_BYTES` (1 TiB default) limits aggregate database-known persistent objects across projects. `STAGING_TOTAL_QUOTA_BYTES` (2 GiB default) reserves the combined incoming/ready staging budget before file writes; incoming/ready hard-link pairs count once and reservations reconcile to actual size after inspection. Reservations serialize through PostgreSQL advisory transaction locks. Unknown sizes fail closed until reconciled. These are logical application limits, not filesystem, multipart/tmpfs spool, backup, object-store-version, replica, or host-volume caps.
 
 Review local objects without mutation:
 

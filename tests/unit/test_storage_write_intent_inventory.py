@@ -69,10 +69,14 @@ async def test_reconciliation_recovers_known_local_size_and_reports_missing_obje
     storage_root = tmp_path / "storage"
     staging_root = tmp_path / "staging"
     storage_root.mkdir()
-    staging_root.mkdir()
+    ready_root = staging_root / "ready"
+    ready_root.mkdir(parents=True)
     object_key = str(uuid4())
     object_path = storage_root / object_key
     object_path.write_bytes(b"recoverable bytes")
+    staging_key = str(uuid4())
+    staging_path = ready_root / staging_key
+    staging_path.write_bytes(b"staging recoverable bytes")
     inventory = inventory_local_objects(storage_root, staging_root)
     identity = CleanupIntentIdentity(
         "local",
@@ -86,6 +90,9 @@ async def test_reconciliation_recovers_known_local_size_and_reports_missing_obje
     )
 
     class FakeSession:
+        def __init__(self, intent: SimpleNamespace) -> None:
+            self.intent = intent
+
         async def __aenter__(self) -> FakeSession:
             return self
 
@@ -96,10 +103,10 @@ async def test_reconciliation_recovers_known_local_size_and_reports_missing_obje
             return self
 
         async def scalar(self, statement: object) -> SimpleNamespace:
-            return unknown_intent
+            return self.intent
 
     reconciled, unresolved = await _reconcile_unknown_intent_sizes(
-        lambda: FakeSession(),
+        lambda: FakeSession(unknown_intent),
         (identity,),
         inventory,
         storage_root,
@@ -123,6 +130,28 @@ async def test_reconciliation_recovers_known_local_size_and_reports_missing_obje
     )
     assert reconciled == 0
     assert unresolved == 1
+
+    unknown_staging_intent = SimpleNamespace(
+        object_kind=StorageWriteIntentObjectKind.STAGING_READY,
+        state=StorageWriteIntentState.WRITING,
+        size_bytes=None,
+    )
+    staging_inventory = inventory_local_objects(storage_root, staging_root)
+    staging_identity = CleanupIntentIdentity(
+        "local",
+        StorageWriteIntentObjectKind.STAGING_READY,
+        staging_key,
+    )
+    reconciled, unresolved = await _reconcile_unknown_intent_sizes(
+        lambda: FakeSession(unknown_staging_intent),
+        (staging_identity,),
+        staging_inventory,
+        storage_root,
+        staging_root,
+    )
+    assert reconciled == 1
+    assert unresolved == 0
+    assert unknown_staging_intent.size_bytes == len(b"staging recoverable bytes")
 
 
 def test_inventory_waits_for_writer_gate_before_classifying_object(tmp_path: Path) -> None:
