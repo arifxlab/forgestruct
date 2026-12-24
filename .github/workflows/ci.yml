@@ -512,7 +512,7 @@ jobs:
         run: |
           set -euo pipefail
           test -S /var/run/docker.sock
-          if [[ -n "${DOCKER_CONTEXT:-}" || -n "${DOCKER_TLS_VERIFY:-}" || -n "${DOCKER_CERT_PATH:-}" ]]; then
+          if [[ ( -n "${DOCKER_HOST:-}" && "${DOCKER_HOST}" != "unix:///var/run/docker.sock" ) || -n "${DOCKER_CONTEXT:-}" || -n "${DOCKER_TLS_VERIFY:-}" || -n "${DOCKER_CERT_PATH:-}" ]]; then
             echo "Unexpected remote Docker context or TLS configuration is set." >&2
             exit 1
           fi
@@ -640,3 +640,129 @@ jobs:
               echo '- Result: **NOT ACCEPTED — setup, browser assertions, or cleanup failed; inspect the retained report and traces**'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
+
+  backup-set-restore:
+    name: Coordinated database and file-storage restore drill
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      APP_ENV: testing
+      COMPOSE_PROJECT_NAME: forgestruct-backup-${{ github.run_id }}-${{ github.run_attempt }}
+      POSTGRES_USER: forgestruct_test
+      POSTGRES_PASSWORD: forgestruct-ci-only
+      POSTGRES_DB: forgestruct_backup_restore
+      POSTGRES_PORT: "25432"
+      DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:25432/forgestruct_backup_restore
+      REDIS_URL: redis://127.0.0.1:6379/0
+      CELERY_BROKER_URL: redis://127.0.0.1:6379/1
+      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
+      SECRET_KEY: ci-only-backup-restore-secret-0123456789
+      FORGESTRUCT_ENV_FILE: ../../.env.example
+      FORGESTRUCT_BACKUP_SET_RESTORE_TEST: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv lock --check
+      - run: uv sync --locked
+      - name: Lint, format, and type-check backup tooling
+        run: |
+          uv run ruff check \
+            scripts/database_backup.py \
+            scripts/check_backend_junit_skips.py \
+            tests/unit/test_database_backup.py \
+            tests/unit/test_backend_skip_accountability.py \
+            tests/integration/test_database_backup_restore_integration.py
+          uv run ruff format --check \
+            scripts/database_backup.py \
+            scripts/check_backend_junit_skips.py \
+            tests/unit/test_database_backup.py \
+            tests/unit/test_backend_skip_accountability.py \
+            tests/integration/test_database_backup_restore_integration.py
+          uv run mypy --follow-imports=silent \
+            scripts/database_backup.py \
+            scripts/check_backend_junit_skips.py \
+            scripts/storage_write_intent_inventory.py
+      - name: Verify runner-local Docker and Compose
+        id: docker_preflight
+        run: |
+          set -euo pipefail
+          test -S /var/run/docker.sock
+          if [[ ( -n "${DOCKER_HOST:-}" && "${DOCKER_HOST}" != "unix:///var/run/docker.sock" ) || -n "${DOCKER_CONTEXT:-}" || -n "${DOCKER_TLS_VERIFY:-}" || -n "${DOCKER_CERT_PATH:-}" ]]; then
+            echo "Unexpected remote Docker context or TLS configuration is set." >&2
+            exit 1
+          fi
+          context="$(docker context show)"
+          [[ "$context" == "default" ]]
+          echo "Docker context: $context"
+          docker info --format 'Docker Engine {{.ServerVersion}}; cgroup {{.CgroupVersion}}'
+          docker compose version
+      - name: Validate isolated Compose configuration
+        run: >-
+          docker compose
+          --env-file .env.example
+          --project-name "$COMPOSE_PROJECT_NAME"
+          --file infrastructure/docker/docker-compose.yml
+          config --quiet
+      - name: Build API image for volume-only archive operations
+        run: >-
+          docker compose
+          --env-file .env.example
+          --project-name "$COMPOSE_PROJECT_NAME"
+          --file infrastructure/docker/docker-compose.yml
+          build api
+      - name: Start this run's PostgreSQL volume and apply migrations
+        run: |
+          set -euo pipefail
+          compose=(docker compose --env-file .env.example \
+            --project-name "$COMPOSE_PROJECT_NAME" \
+            --file infrastructure/docker/docker-compose.yml)
+          "${compose[@]}" up --detach --wait postgres
+          "${compose[@]}" --profile ops run --rm --no-deps migrate
+      - name: Prepare backup/restore JUnit directory
+        run: mkdir -p artifacts/test-reports/backup-restore
+      - name: Run coordinated database and file-volume restore drill
+        run: >-
+          uv run pytest -q
+          tests/unit/test_database_backup.py
+          tests/integration/test_database_backup_restore_integration.py
+          --junitxml=artifacts/test-reports/backup-restore/junit.xml
+      - name: Require the database-and-volume restore test actually passed
+        run: |
+          uv run python - <<'PY'
+          import xml.etree.ElementTree as ET
+          from pathlib import Path
+
+          report = ET.parse(Path("artifacts/test-reports/backup-restore/junit.xml"))
+          cases = [
+              case
+              for case in report.getroot().iter("testcase")
+              if case.get("name") == "test_database_and_file_volumes_restore_as_one_backup_set"
+              and (case.get("classname") or "").endswith(
+                  "test_database_backup_restore_integration"
+              )
+          ]
+          if len(cases) != 1:
+              raise SystemExit(f"Expected one restore drill outcome; found {len(cases)}.")
+          outcomes = [child.tag for child in cases[0] if child.tag in {"skipped", "failure", "error"}]
+          if outcomes:
+              raise SystemExit(f"Restore drill did not pass: {outcomes}.")
+          print("Database row and storage/staging file restore drill passed.")
+          PY
+      - name: Upload backup/restore evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: coordinated-database-storage-backup-restore
+          path: artifacts/test-reports/backup-restore/
+          if-no-files-found: warn
+      - name: Remove only this run's Compose project and volumes
+        if: always() && steps.docker_preflight.outcome == 'success'
+        run: >-
+          docker compose
+          --env-file .env.example
+          --project-name "$COMPOSE_PROJECT_NAME"
+          --file infrastructure/docker/docker-compose.yml
+          down --volumes --remove-orphans

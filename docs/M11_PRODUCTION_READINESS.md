@@ -1,7 +1,7 @@
 # M11 — Production Readiness
 
 **Status:** Production deployment foundation implemented; actual production operation is environment-dependent.
-**Last updated:** 2026-12-17
+**Last updated:** 2026-12-24
 
 ## Operator quick start
 
@@ -17,7 +17,7 @@
    docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
    ```
 
-5. Check `/`, an SPA route, `/api/health/live`, `/api/health/ready`, and `/api/health/workers` through the public host. Create and verify a database backup outside the application container before accepting production data.
+5. Check `/`, an SPA route, `/api/health/live`, `/api/health/ready`, and `/api/health/workers` through the public host. Create and verify a coordinated database/storage/staging backup set, and complete a disposable restore drill before accepting production data.
 
 Do not use `docker compose down -v` on a deployment with data. This removes named volumes.
 
@@ -44,7 +44,7 @@ The Compose file has no database/Redis host binding on a public interface by def
 ## 2. Prerequisites and environment files
 
 - Docker Engine with Compose v2 (the Compose plugin, not legacy `docker-compose`).
-- A host with enough memory/disk for PostgreSQL, file uploads, and document parsing. Hard per-process CPU/memory sandboxing is not provided.
+- A host with enough memory/disk for PostgreSQL, file uploads, and document parsing. Linux PDF/Office parsers and registered transformations have process-level Landlock/seccomp/resource bounds; these do not enforce aggregate host or storage-volume capacity.
 - For public HTTPS, a real domain, DNS pointing to the host, firewall access to ports 80/443, and an operator-provisioned certificate/key pair.
 - `.env.example` is the canonical variable inventory. Copy it to an ignored `.env`; do not commit `.env`, private keys, backups, or uploaded data. Compose reads `.env` for interpolation and passes it to the API and worker containers.
 
@@ -60,6 +60,7 @@ The Compose file has no database/Redis host binding on a public interface by def
 | `API_HOST`, `API_PORT`, `API_MAX_REQUEST_BODY_BYTES` | API process settings. Compose binds internally to `0.0.0.0:8000`; do not publish that port. General request bodies default to 1 MiB. |
 | `MAX_UPLOAD_SIZE_BYTES` | Upload file size limit (default 100 MiB). Nginx allows 110 MiB to accommodate bounded multipart overhead; the application remains authoritative for upload size. |
 | `STORAGE_BACKEND`, `STORAGE_LOCAL_PATH`, `STAGING_LOCAL_PATH` | Production currently supports the local backend. Compose mounts persistent volumes at `/var/lib/forgestruct/storage` and `/var/lib/forgestruct/staging`, overriding development-relative paths. Production paths must be absolute. |
+| `STORAGE_PROJECT_QUOTA_BYTES`, `STORAGE_TOTAL_QUOTA_BYTES` | Logical caps for database-known persistent objects per project (10 GiB default) and across projects (1 TiB default). They do not cap staging/temp files, filesystem allocation, object-store versions, or backups. |
 | `FORGESTRUCT_HTTP_BIND_ADDRESS`, `FORGESTRUCT_HTTP_PORT` | Host mapping for Nginx HTTP; defaults to `127.0.0.1:8080`. For a direct public deployment use `0.0.0.0:80` only with the HTTPS override and firewall policy in place. |
 | `POSTGRES_PORT`, `REDIS_PORT` | Optional host ports, still bound to loopback by Compose. Keep these loopback-only; omit external firewall access. |
 | `FORGESTRUCT_HTTPS_BIND_ADDRESS`, `FORGESTRUCT_HTTPS_PORT`, `TLS_CERT_DIRECTORY` | Needed only with `docker-compose.https.yml`. The certificate directory must contain readable `fullchain.pem` and `privkey.pem`; do not store certificates in the image or Git. |
@@ -67,8 +68,8 @@ The Compose file has no database/Redis host binding on a public interface by def
 | `AI_PROVIDER`, `GEMINI_API_KEY`, `GEMINI_MODEL`, `AI_REQUEST_TIMEOUT_SECONDS`, `AI_MAX_CONCURRENT_REQUESTS`, `AI_MAX_INPUT_BYTES`, `AI_MAX_FILE_EXCERPT_BYTES`, `AI_MAX_OUTPUT_TOKENS`, `AI_MAX_RESPONSE_BYTES`, `AI_MAX_FILES_PER_ANALYSIS`, `AI_MAX_DAILY_REQUESTS_PER_PROJECT` | Optional. Keep `AI_PROVIDER=none` unless using an explicitly configured provider. A Gemini key is required only when that provider is selected. Deterministic processing does not depend on AI. |
 | `REGISTRATION_WORKER_LEASE_SECONDS`, `REGISTRATION_WORKER_LEASE_RENEWAL_SECONDS`, `REGISTRATION_WORKER_MAX_ATTEMPTS`, `REGISTRATION_RETRY_INITIAL_DELAY_SECONDS`, `REGISTRATION_RETRY_BACKOFF_MULTIPLIER`, `REGISTRATION_RETRY_MAX_DELAY_SECONDS`, `REGISTRATION_RETRY_JITTER_RATIO`, `PROCESSING_WORKER_POLL_INTERVAL_SECONDS`, `PROCESSING_WORKER_LEASE_SECONDS`, `PROCESSING_WORKER_LEASE_RENEWAL_SECONDS`, `PROCESSING_WORKER_MAX_ATTEMPTS`, `PROCESSING_RETRY_INITIAL_DELAY_SECONDS`, `PROCESSING_RETRY_BACKOFF_MULTIPLIER`, `PROCESSING_RETRY_MAX_DELAY_SECONDS`, `PROCESSING_RETRY_JITTER_RATIO`, `WORKER_HEARTBEAT_INTERVAL_SECONDS`, `WORKER_STALE_AFTER_SECONDS`, `HEALTH_CHECK_TIMEOUT_SECONDS` | Optional worker lease/retry and health timeout tuning; defaults are in `.env.example`. |
 | `PROCESSING_PDF_MAX_INPUT_BYTES`, `PROCESSING_PDF_MAX_PAGES`, `PROCESSING_PDF_MAX_OUTPUT_BYTES`, `PROCESSING_PDF_TIMEOUT_SECONDS`, `PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS` | Optional PDF parser, page, output, timeout, and shutdown-drain bounds; defaults are in `.env.example`. |
-| `PROCESSING_DOCX_MAX_INPUT_BYTES`, `PROCESSING_DOCX_MAX_ARCHIVE_ENTRIES`, `PROCESSING_DOCX_MAX_ARCHIVE_UNCOMPRESSED_BYTES`, `PROCESSING_DOCX_MAX_OUTPUT_BYTES`, `PROCESSING_DOCX_MAX_BLOCKS`, `PROCESSING_DOCX_MAX_TABLE_CELLS`, `PROCESSING_DOCX_TIMEOUT_SECONDS` | Optional DOCX input/archive/output/structure and timeout bounds; defaults are in `.env.example`. |
-| `PROCESSING_XLSX_MAX_INPUT_BYTES`, `PROCESSING_XLSX_MAX_ARCHIVE_ENTRIES`, `PROCESSING_XLSX_MAX_ARCHIVE_UNCOMPRESSED_BYTES`, `PROCESSING_XLSX_MAX_ARCHIVE_MEMBER_BYTES`, `PROCESSING_XLSX_MAX_WORKSHEETS`, `PROCESSING_XLSX_MAX_CELLS`, `PROCESSING_XLSX_MAX_OUTPUT_BYTES`, `PROCESSING_XLSX_MAX_SHARED_STRINGS_BYTES`, `PROCESSING_XLSX_MAX_SHARED_STRINGS`, `PROCESSING_XLSX_MAX_STYLES`, `PROCESSING_XLSX_MAX_DEFINED_NAMES`, `PROCESSING_XLSX_MAX_CELL_CONTENT_BYTES`, `PROCESSING_XLSX_MAX_XML_DEPTH`, `PROCESSING_XLSX_MAX_ROW`, `PROCESSING_XLSX_MAX_COLUMN`, `PROCESSING_XLSX_TIMEOUT_SECONDS` | Optional XLSX input/archive/workbook/output and timeout bounds; defaults are in `.env.example`. |
+| `PROCESSING_DOCX_MAX_INPUT_BYTES`, `PROCESSING_DOCX_MAX_ARCHIVE_ENTRIES`, `PROCESSING_DOCX_MAX_ARCHIVE_UNCOMPRESSED_BYTES`, `PROCESSING_DOCX_MAX_OUTPUT_BYTES`, `PROCESSING_DOCX_MAX_BLOCKS`, `PROCESSING_DOCX_MAX_TABLE_CELLS`, `PROCESSING_DOCX_TIMEOUT_SECONDS` | Optional DOCX input/archive/output/structure and child-process timeout bounds; Linux resource controls are enforced by the parser sandbox. Defaults are in `.env.example`. |
+| `PROCESSING_XLSX_MAX_INPUT_BYTES`, `PROCESSING_XLSX_MAX_ARCHIVE_ENTRIES`, `PROCESSING_XLSX_MAX_ARCHIVE_UNCOMPRESSED_BYTES`, `PROCESSING_XLSX_MAX_ARCHIVE_MEMBER_BYTES`, `PROCESSING_XLSX_MAX_WORKSHEETS`, `PROCESSING_XLSX_MAX_CELLS`, `PROCESSING_XLSX_MAX_OUTPUT_BYTES`, `PROCESSING_XLSX_MAX_SHARED_STRINGS_BYTES`, `PROCESSING_XLSX_MAX_SHARED_STRINGS`, `PROCESSING_XLSX_MAX_STYLES`, `PROCESSING_XLSX_MAX_DEFINED_NAMES`, `PROCESSING_XLSX_MAX_CELL_CONTENT_BYTES`, `PROCESSING_XLSX_MAX_XML_DEPTH`, `PROCESSING_XLSX_MAX_ROW`, `PROCESSING_XLSX_MAX_COLUMN`, `PROCESSING_XLSX_TIMEOUT_SECONDS` | Optional XLSX input/archive/workbook/output and child-process timeout bounds; Linux resource controls are enforced by the parser sandbox. Defaults are in `.env.example`. |
 | `PROCESSING_CSV_MAX_INPUT_BYTES`, `PROCESSING_CSV_MAX_ROWS`, `PROCESSING_CSV_MAX_COLUMNS`, `PROCESSING_CSV_MAX_CELLS`, `PROCESSING_CSV_MAX_CELL_BYTES`, `PROCESSING_CSV_MAX_OUTPUT_BYTES`, `PROCESSING_CSV_TIMEOUT_SECONDS` | Optional CSV input/row/cell/output and timeout bounds; defaults are in `.env.example`. |
 | `PROCESSING_TXT_MAX_INPUT_BYTES`, `PROCESSING_TXT_MAX_OUTPUT_BYTES`, `PROCESSING_TXT_MAX_LINES`, `PROCESSING_TXT_TIMEOUT_SECONDS` | Optional plain-text input/output/line and timeout bounds; defaults are in `.env.example`. |
 | `PROJECT_INVENTORY_MAX_ARCHIVE_COMPRESSED_BYTES`, `PROJECT_INVENTORY_MAX_ARCHIVE_UNCOMPRESSED_BYTES`, `PROJECT_INVENTORY_MAX_ARCHIVE_ENTRIES`, `PROJECT_INVENTORY_MAX_FILES`, `PROJECT_INVENTORY_MAX_FILE_BYTES`, `PROJECT_INVENTORY_MAX_SINGLE_FILE_BYTES`, `PROJECT_INVENTORY_MAX_NESTING_DEPTH` | Optional bounds for uploaded project-inventory archives and extracted files; defaults are in `.env.example`. |
@@ -83,7 +84,7 @@ Run the quick-start commands from the repository root. Compose builds the API ru
 
 Migrations are intentionally not run implicitly by API startup. For each schema release:
 
-1. Back up PostgreSQL and verify the archive.
+1. Stop API and worker writers, then create and verify a coordinated database/storage/staging backup set as described in §7. Use the same `COMPOSE_PROJECT_NAME` and `FORGESTRUCT_ENV_FILE` as the deployment.
 2. Build/pull the release images and run `docker compose run --rm migrate`; it waits for PostgreSQL health and runs `alembic upgrade head` once.
 3. Start or update the stack with `docker compose up -d --wait` and check API, proxy, and both worker health states.
 
@@ -121,23 +122,29 @@ Local/staging tests can use HTTP without a domain. They do not prove public DNS,
 - Current pool budget: each process has SQLAlchemy `pool_size=10`, `max_overflow=20`, `pool_timeout=30s`, `pool_recycle=1800s`, and `pool_pre_ping`; Redis has `max_connections=20` and 5-second connect/socket timeouts. One API plus two workers therefore has a theoretical PostgreSQL ceiling of 90 connections before operator/migration sessions.
 - Before migrations, review the Alembic revision and downgrade behavior. Migrations may be irreversible; database rollback is not assumed to be safe. Prefer a forward corrective migration. Restore a backup only into a new disposable target, then plan any production recovery explicitly.
 
-## 7. PostgreSQL backup, verification, and restore
+## 7. Coordinated database and file-storage backup, verification, and restore
 
-Backups use `pg_dump` custom format inside the PostgreSQL container and stream to an operator-selected host path. Passwords are read by the container environment/socket configuration and are not passed as command-line arguments. The script refuses to overwrite an existing backup file and prints its size and SHA-256 digest. Store backups outside application containers and outside the source checkout, restrict access, and use operator-controlled encryption/off-host replication as required by the deployment's data policy. Select retention periods based on recovery objectives; this project does not impose a universal retention period or schedule backups automatically.
+The coordinated backup set contains a PostgreSQL custom-format dump, `storage_data`, `staging_data`, and a manifest with sizes/SHA-256 checksums. The script fails closed unless API, migration, registration-worker, and processing-worker containers are stopped; it rechecks writer state between snapshots. Before dumping, it runs the read-only storage inventory with `--require-known-sizes`; missing referenced objects, unknown persistent sizes, or unclassified paths abort the bundle. Quiescence keeps PostgreSQL references and both file volumes at one recovery point. Lock-gate files are not included because they are coordination state, not user data. The command writes to a new directory and refuses to overwrite an existing destination.
 
-```powershell
-uv run python scripts/database_backup.py backup --output D:\forgestruct-backups\forgestruct-20261217.dump
-uv run python scripts/database_backup.py verify D:\forgestruct-backups\forgestruct-20261217.dump
-```
-
-`verify` runs `pg_restore --list` against the archive. Periodically exercise a full restore into a new database; this script requires `--confirm-disposable-target`, accepts only a new `forgestruct_restore_<name>` database, rejects the active `POSTGRES_DB`, and does not drop/overwrite an existing target:
+Run each command from the repository root with the deployment's exact Compose project and protected environment file configured. Keep application writers stopped until the backup verifies; only run the final `up` command after the verification succeeds. If any earlier command fails, do not treat the bundle as usable.
 
 ```powershell
-uv run python scripts/database_backup.py restore D:\forgestruct-backups\forgestruct-20261217.dump --target-database forgestruct_restore_drill --confirm-disposable-target
-docker compose exec -T postgres psql -U forgestruct -d forgestruct_restore_drill -c "SELECT version_num FROM alembic_version"
+docker compose -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker
+uv run python scripts/database_backup.py backup-set --output-directory D:\forgestruct-backups\forgestruct-20261224
+uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\forgestruct-20261224
+docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
 ```
 
-Confirm representative rows or application-level records after restore, not only archive listing or the schema revision. If restore fails after target creation, leave the target intact for inspection; only remove a database you created for a drill after deliberate confirmation. Never test restore on the live production database. A fully exercised procedure reduces risk, but operator access to isolated restore resources and off-host backup protection remain operational responsibilities.
+`verify-set` checks the manifest, artifact sizes and SHA-256, safe tar member types/paths, and runs `pg_restore --list` on the database dump. Transfer the verified directory to an approved off-host destination using the organization's encryption/access-control mechanism; this repository does not configure off-host storage, retention, or scheduling. The individual `backup`/`verify` commands remain available for database-only operations but are not a coordinated file recovery point.
+
+Exercise a full restore into a fresh disposable database and separate directories. The command requires explicit confirmation, accepts only a new `forgestruct_restore_<name>` database, and refuses an existing output directory:
+
+```powershell
+uv run python scripts/database_backup.py restore-set D:\forgestruct-backups\forgestruct-20261224 --target-database forgestruct_restore_drill --output-directory D:\forgestruct-restore\drill-20261224 --confirm-disposable-target
+docker compose -f infrastructure/docker/docker-compose.yml exec -T postgres psql -U forgestruct -d forgestruct_restore_drill -c "SELECT version_num FROM alembic_version"
+```
+
+`restore-set` verifies the bundle before restoring, creates the database only if it does not exist, and safely extracts the storage/staging archives into the new output directory. The restore root/directories are mode `0700` and files mode `0600`; this prevents broadening access to private uploads. It does not modify active databases or named volumes and does not cut over an application. Verify representative database references and compare restored file sizes/SHA-256 with their metadata; only then plan a separate, reviewed cutover. When transferring restored files into a Compose volume, set ownership/permissions for the service UID (`10001`) using an approved procedure. If restore fails after target database creation, leave it intact for inspection. Never test restore on the live production database. Operators remain responsible for off-host protection, retention, and periodic drills.
 
 ## 8. File persistence and storage reconciliation
 
@@ -146,12 +153,12 @@ Original uploads and generated artifacts are permanent objects under the `storag
 Run a read-only inventory first:
 
 ```powershell
-docker compose exec -T api python scripts/storage_write_intent_inventory.py
+docker compose -f infrastructure/docker/docker-compose.yml exec -T api python scripts/storage_write_intent_inventory.py
 ```
 
 The command reports untracked objects, missing published objects/assets, unclassified paths, and cleanup candidates; default mode makes no database changes and deletes nothing. A simplistic untracked scan is not sufficient grounds to delete a file. If an operator has inspected candidates and confirmed an object is disposable, orphan intents can be recorded with `--record-orphans`; cleanup candidate review is `--cleanup-orphans` (dry run), and physical deletion additionally requires `--apply-cleanup`. Cleanup rechecks references while holding object gates. Use `--minimum-age-seconds` to set the required age; the default is one day. Preserve inventory output in the change record and never use destructive flags automatically.
 
-Back up the `storage_data` volume consistently with PostgreSQL so database references and objects can be recovered together. The repository does not provide a coordinated volume backup utility; use a volume-aware snapshot/backup procedure and test recovery in an isolated project. The shared filesystem-gate volume contains coordination lock files and does not need backup.
+`database_backup.py backup-set` includes both permanent and staging file volumes in the same quiesced bundle as PostgreSQL. `storage_write_intent_inventory.py --reconcile-sizes` can repair unknown local persistent-object sizes from regular files under object gates; `--record-orphans` and cleanup flags remain separate, explicit operations. The shared filesystem-gate volume contains coordination lock files and does not need backup.
 
 ## 9. Worker operations and task recovery
 
@@ -227,14 +234,16 @@ See §15 for the actual runtime evidence and explicit non-verification. Repeat d
 
 **PASS —** HTTP Nginx configuration passed `nginx -t`; both base and HTTPS Compose configurations parsed. **NOT VERIFIED —** Public HTTPS with real DNS/certificate/firewall reachability; the TLS override is operator-configured and no real domain or certificate was available. See limitations below.
 
+**PENDING CI —** `database_backup.py backup-set`/`verify-set` and `restore-set` now cover the PostgreSQL dump plus `storage_data` and `staging_data`. `tests/integration/test_database_backup_restore_integration.py` seeds a database asset and published storage/staging intents, creates the volume files, restores into a new database and directory tree, and checks file metadata plus bytes/SHA-256. The dedicated Linux Compose job must pass before this restore drill is marked PASS.
+
 ## 16. Limitations and findings
 
 - This repository provides a deployment foundation, not a hosted service. Public DNS, HTTPS certificate issuance/renewal, firewalling, secret custody, off-host backups, retention, and on-call ownership require real operator infrastructure.
 - Public HTTPS cannot be verified without a real domain/certificate and external reachability. Local HTTP/TLS configuration validation is not that evidence.
-- Backup creation and archive inspection are scripted; scheduling, encryption, off-site replication, and retention enforcement are operator-managed. Full restores must be exercised periodically in a disposable target.
-- File volumes and PostgreSQL must be backed up/recovered consistently; no coordinated cross-volume snapshot command is supplied.
+- Coordinated database/storage/staging backup creation and restore are scripted, but scheduling, encryption, off-site replication, and retention enforcement are operator-managed. The new restore drill remains CI-pending; full restores must also be exercised periodically in a disposable target.
+- Project and aggregate storage quotas are logical caps over database-known persistent objects; they do not enforce staging/tmp or physical-volume capacity. File-volume snapshot capacity and backup storage remain operator responsibilities.
 - Pool sizes/timeouts are bounded but are currently code defaults rather than environment overrides; additional API/worker replicas require explicit pool and PostgreSQL `max_connections` capacity tuning.
-- Automated staging retention, managed certificate renewal, CI/CD release automation, high-availability deployment, hard parser CPU/memory sandboxing, and production-scale load certification are outside M11.
+- Automated staging retention, managed certificate renewal, CI/CD release automation, high-availability deployment, aggregate physical-volume enforcement, and production-scale load certification are outside M11. M10's Linux parser sandbox is per-process enforcement, not host/container-escape certification.
 - Optional AI processing requires separately approved provider credentials and outbound access; deterministic processing remains independent of AI.
 
 M11 must not be interpreted as a claim that a public production deployment has been provisioned or certified. See the final M11 verification report for exact PASS, FAIL, and NOT VERIFIED items.
