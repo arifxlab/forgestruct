@@ -1,8 +1,8 @@
 # ForgeStruct — Product Roadmap
 
-**Document Version:** 0.6
+**Document Version:** 0.7
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-18
+**Last Updated:** 2026-12-24
 
 ## 1. Product Vision
 
@@ -48,28 +48,29 @@ The initial development strategy is to deliver complete, working vertical slices
 
 ## 4. Milestone Overview
 
-ForgeStruct is organized into twelve product milestones.
+ForgeStruct's original acceptance scope is milestones M0–M12. Do not begin M13 until every original M0–M12 requirement is accepted with appropriate evidence.
 
 | Milestone | Name | Current status |
 |---|---|---|
-| M0 | Engineering Foundation | In Progress |
-| M1 | Backend Foundation | Completed |
-| M2 | File Management Foundation | In Progress |
-| M3 | File Intelligence and Format Detection | Implemented; closeout pending |
-| M4 | PDF Intelligence | Implemented; Sprint 7 closeout pending |
-| M5 | Document Processing and Extraction | Completed in Sprint 21 |
-| M6 | Transformation Engine | Completed — verified M6 closeout 2026-12-15 |
-| M7 | Asynchronous Processing Infrastructure | Completed |
-| M8 | AI Intelligence Integration | Completed — verified 2026-12-15 |
-| M9 | Search and Retrieval | Completed — verified M9 closeout 2026-12-16 |
-| M10 | Security, Reliability and Scale | Completed — verified M10 closeout 2026-12-16 |
-| M11 | Production Readiness and Release | Implemented — deployment foundation delivered 2026-12-17 |
+| M0 | Engineering Foundation | PARTIAL |
+| M1 | Backend Foundation | PASS |
+| M2 | File Management Foundation | PARTIAL |
+| M3 | File Intelligence and Format Detection | PASS |
+| M4 | PDF Intelligence | PASS |
+| M5 | Document Processing and Extraction | PASS |
+| M6 | Transformation Engine | PASS |
+| M7 | Asynchronous Processing Infrastructure | PARTIAL |
+| M8 | AI Intelligence Integration | PASS |
+| M9 | Search and Retrieval | PASS |
+| M10 | Security, Reliability and Scale | PARTIAL |
+| M11 | Production Readiness and Release | PARTIAL |
+| M12 | Reconstruction and Modernization | PARTIAL |
 
 Milestones describe product capabilities. Sprint numbers describe implementation increments within those milestones; they are not interchangeable.
 
 ## 5. M0 — Engineering Foundation
 
-**Status: In Progress**
+**Status: PARTIAL — see the M0–M12 acceptance matrix**
 
 ### Objectives
 
@@ -88,8 +89,8 @@ Establish a reproducible development environment and maintainable repository.
 
 ### Remaining
 
-- Verify a clean-checkout installation after the hosted CI workflow runs; local Windows `npm ci` was blocked by a locked native dependency file.
-- Verify the final setup instructions on a fresh machine, without relying on existing `.venv`, `node_modules`, or running processes.
+- Verify a clean-checkout installation on a fresh machine without relying on an existing `.venv`, `node_modules`, or running processes.
+- Reconcile the remaining top-level and operator documentation so current setup, migration, and acceptance status agree.
 
 ## 6. M1 — Backend Foundation
 
@@ -112,7 +113,7 @@ Establish the core backend architecture and persistence foundation.
 
 ## 7. M2 — File Management Foundation
 
-**Status: In Progress**
+**Status: PARTIAL — see the M0–M12 acceptance matrix**
 
 ### Objectives
 
@@ -146,6 +147,7 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 - File asset retrieval API.
 - Authenticated original-content retrieval with available-state enforcement, SHA-256/size verification, and post-deletion access revocation.
 - Safe local orphan inventory and explicit dry-run/apply cleanup through the existing storage-write-intent mechanism.
+- Configurable logical per-project and aggregate persistent-storage quotas with PostgreSQL serialization for total-capacity reservations.
 - Separate registration worker process.
 
 ### Remaining
@@ -163,7 +165,7 @@ The completed registration lifecycle does not imply that all operational automat
 
 ## 8. M3 — File Intelligence and Format Detection
 
-**Status: Implemented; closeout pending**
+**Status: PASS — supported detection behavior has CI evidence; extraction support remains format-specific**
 
 ### Objectives
 
@@ -187,7 +189,7 @@ Format recognition does not imply that every recognized format has a complete ex
 
 ## 9. M4 — PDF Intelligence
 
-**Status: Implemented; Sprint 7 closeout pending**
+**Status: PASS — PDF extraction lifecycle has CI evidence; OCR/image extraction remain deferred**
 
 ### Objectives
 
@@ -277,7 +279,7 @@ Expand file intelligence beyond the initial PDF implementation.
 - Workbook properties, 1900/1904 date system, ordered worksheet names/visibility/observed bounds, and typed non-empty/formula cell extraction.
 - Formula text and optional workbook-stored cached results are preserved; formulas are not executed or calculated.
 - Durable admission, worker execution, operation-generic lease renewal, fenced batched persistence, authorized result retrieval, and keyset-paginated cell retrieval reuse the existing processing lifecycle.
-- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and wall-time bounds; parser threads retain capacity and temporary-input ownership until exit.
+- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and process wall-time bounds. Under M10, PDF/DOCX/XLSX parser children and registered transformations also receive Linux kernel/resource isolation; non-Linux runs and production escape boundaries are not certified.
 - Unit, package-security, API, tenant-isolation, cancellation, stale-lease, persistence, and PDF/DOCX regression coverage.
 
 ### Delivered in Sprint 21
@@ -325,13 +327,13 @@ Introduce controlled and verifiable file transformations.
 
 - Transformation chaining, HTML as a source format, other spreadsheet formats, and PDF/DOCX conversions remain outside the declared M6 contract.
 - Inline transformation previews are not promised; generated outputs are downloaded as authorized file assets.
-- Application-level limits do not provide hard OS CPU/RSS sandboxing; deployment-level isolation remains an operational concern.
+- M10 adds Linux Landlock/seccomp and CPU/memory limits to registered transformation child processes. Non-Linux development and production container-escape boundaries remain outside that CI evidence.
 
 Transformations should be composable without creating unnecessary dependencies between format adapters.
 
 ## 12. M7 — Asynchronous Processing Infrastructure
 
-**Status: Complete — M7 acceptance verification passed on 2026-12-15**
+**Status: PARTIAL — durable processing is covered; process-kill recovery and supervision remain open**
 
 ### Objectives
 
@@ -420,7 +422,7 @@ PostgreSQL extraction rows remain the source of truth; no external search engine
 
 ## 15. M10 — Security, Reliability and Scale
 
-**Status: Completed — M10 acceptance verification passed on 2026-12-16**
+**Status: PARTIAL — see the M0–M12 acceptance matrix**
 
 ### Objectives
 
@@ -433,17 +435,20 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Preserved bounded upload staging, format/archive/parser work, search pagination, PostgreSQL-backed operation state, idempotency, leases, fencing, retries, deletion, and purge behavior.
 - Kept PostgreSQL as the source of truth; Redis/Celery remain execution and health infrastructure.
 - Preserved liveness/readiness separation, allowlisted structured logs, request IDs, sanitized errors, and authenticated aggregate metrics.
-- Added request-boundary and configuration regression tests; full backend/frontend, static, build, OpenAPI, migration-consistency, and frontend dependency-audit checks passed. Exact commands/results and independent review are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
+- Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, and registered transformations, reusing one sandbox implementation.
+- Added persistent-object byte accounting, project and aggregate logical quotas, fail-closed handling for unknown sizes, and an operator reconciliation path.
+- Main CI run `51619736766` passed all seven jobs, including the full backend suite, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
 ### Known limitations
 
-- No OS-enforced parser memory/CPU sandbox; DOCX/XLSX threads can outlive caller timeouts and PDF child termination is best-effort.
-- No malware scanning, general storage quotas, automated staging-retention/reconciliation, or global API rate limiter.
-- No representative performance/load benchmark was run; production throughput is not claimed. A Python dependency advisory scan was not verified because no scanner was configured in the project environment.
+- Not every extraction path is isolated in a killable child process; remaining non-isolated paths rely on worker/thread limits.
+- Logical project/aggregate quotas cover database-known persistent objects only; staging/temp and physical host-volume limits are not enforced.
+- No malware scanning, automated staging-retention schedule, or global API rate limiter.
+- No representative performance/load benchmark, formal penetration test, or container-escape certification was run.
 
 ## 16. M11 — Production Readiness and Release
 
-**Status: Deployment foundation delivered — production operation remains environment-dependent**
+**Status: PARTIAL — deployment foundation and a CI restore drill are evidenced; production operation remains environment-dependent**
 
 ### Objectives
 
@@ -454,7 +459,8 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 - Docker Compose deployment for the API, built frontend/reverse proxy, PostgreSQL, Redis, registration worker, and processing worker, using private networks and persistent volumes.
 - Explicit production secret, debug, host allowlist, and persistent storage validation; local development retains local-only sample secrets.
 - Same-origin Nginx `/api` proxying, SPA fallback, request limits, security headers, optional certificate-mounted HTTPS, and service health checks.
-- Explicit Alembic migration service, logical PostgreSQL backup/archive verification, disposable-database restore command, and read-only-by-default storage reconciliation.
+- Explicit Alembic migration service, database-only backup/restore, and a coordinated database/storage/staging backup-set command with checksums and safe disposable restoration.
+- Storage inventory supports read-only checks, unknown local size reconciliation, and explicit orphan cleanup; total quota backup/restore CI uses an isolated Compose project.
 - Separate liveness, infrastructure readiness, and database-backed worker-health diagnostics; restart, backup, restore, HTTPS, and operator runbooks in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).
 - Deployment verification scope and limitations are reported in the M11 runbook; public HTTPS and real production operations still require operator infrastructure, domain/certificates, protected secrets, external backup storage, and ownership.
 
@@ -464,19 +470,9 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 ## 17. Current Development Position
 
-The current implementation is at:
+**M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-**M12.6 — faithful generation implementation in progress; environment-blocked verification and remaining limitations are recorded in [`M12.6_FAITHFUL_RECONSTRUCTION_GENERATION.md`](M12.6_FAITHFUL_RECONSTRUCTION_GENERATION.md).**
-
-M10 adds no queue, index store, service, or database migration. It strengthens the existing authenticated M9 search and persisted processing lifecycle; deterministic processing remains authoritative and AI remains optional and advisory.
-
-**M8 verification passed on 2026-12-15 in a disposable PostgreSQL 17 database: 965 backend tests passed, 15 Windows symbolic-link tests skipped, 102 frontend tests passed, the TypeScript/Vite build and OpenAPI check passed, and targeted Ruff/mypy checks passed. The M8 migration was applied from the M7 head. No paid/live Gemini call or browser journey was performed.**
-
-**M9 verification is recorded in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md). M10 verification and limitations are recorded in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md); no M10 database migration was required.**
-
-### Current verification record
-
-M10's isolated verification ran against disposable PostgreSQL and Redis services: 1,015 backend tests passed and 15 Windows symlink tests were skipped; 115 frontend tests passed; the TypeScript/Vite build, OpenAPI contract check, Ruff, mypy, and `alembic check` passed. `npm audit --audit-level=low` reported no frontend vulnerabilities. No performance benchmark or Python advisory-database scan was run; parser OS-level memory/CPU isolation remains a documented limitation. See [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md) for exact commands, results, risks, and review.
+The latest main CI run `51619736766` passed all seven jobs on 2026-12-24, including backend/frontend checks, Linux parser/runtime acceptance, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. This does not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 ## 18. Delivery Strategy
 
@@ -494,10 +490,10 @@ The goal is a maintainable, extensible platform built through verified engineeri
 
 ## 19. M12.6 — Faithful Reconstruction Generation
 
-**Status: Implementation delivered in an isolated worktree; database/runtime verification remains open.**
+**Status: Implementation merged and CI-verified for its tested scope; M12 overall remains PARTIAL.**
 
 - Deterministic generation consumes the pinned source manifest and exact report/plan revisions, emits a separate React + TypeScript + Vite project, and records normalized paths, per-file hashes, archive hash, provenance, exclusions, uncertainty, and generator/toolchain versions.
 - Static HTML becomes React/TSX where supported; dynamic pages that require source-native script/form behavior remain in the generated source-document frame and are explicitly identified as a limitation.
 - The existing durable processing worker now sequences generation, mandatory isolated security/type/build validation, and eligible packaging. It does not execute user scripts, lifecycle hooks, source build configs, or user-selected commands.
 - Published revisions and packages are immutable and parent-project scoped. Project deletion uses a tombstone and the existing retryable purge worker; output objects are retained until authorized deletion, and project deletion does not complete while dependent storage intents remain.
-- Unit, Ruff, Mypy, offline migration SQL, route-contract, whitespace, and real Docker generated-profile isolation/build checks pass. PostgreSQL integration and generated OpenAPI type regeneration remain unverified because the configured database credentials are rejected and `openapi-typescript` is not installed locally. Do not treat those checks as passing or claim production readiness.
+- Main CI run `51619736766` passed the backend/migration checks, generated-project Docker validation, and authenticated browser workflow; it also passed the coordinated restore drill. Local database/runtime setup limitations are not substituted for CI evidence. Independent held-out adjudication, behavior-equivalence acceptance, cross-account browser coverage, production TLS/network enforcement, and production readiness remain open; see the M0–M12 matrix before starting M13.

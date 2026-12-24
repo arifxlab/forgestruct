@@ -3,11 +3,12 @@
 ## Audit baseline and scope
 
 - **Repository:** `arifxlab/forgestruct`
-- **Target branch/baseline:** `main` at `41cf36bab1aca0cb0a47629414b3ba375dc59d05`.
-- **Baseline verification:** PRs #1–#17 are merged into this baseline. The latest merge is PR #17 (`41cf36bab1aca0cb0a47629414b3ba375dc59d05`); it adds a coordinated database/storage/staging backup and restore drill.
+- **Code-bearing baseline:** `main` at PR #17 commit `41cf36bab1aca0cb0a47629414b3ba375dc59d05`.
+- **Baseline verification:** PRs #1–#17 are merged into the code baseline; PR #17 (`41cf36bab1aca0cb0a47629414b3ba375dc59d05`) adds coordinated database/storage/staging backup and restore. PR #18 is the documentation reconciliation of that baseline.
 - **Audit workspace:** `C:\Projects\forgestruct-m0-m12-pr15-matrix`, branch `junie/m0-m12-matrix-pr15`, created from verified `origin/main`. This documentation increment updates the matrix without changing application code.
-- **Current matrix refresh:** based on PR #17 main in the fresh branch `junie/m0-m12-pr17-matrix`; no application code is changed.
+- **PR #18 matrix refresh:** based on PR #17 main in the fresh branch `junie/m0-m12-pr17-matrix`; no application code was changed.
 - **Scope:** reconcile M0–M12 acceptance evidence, including implementation, automated CI execution, supplemental manual/operational records, known limitations, and follow-up verification.
+- **Current documentation worktree:** `junie/m0-m12-docs-alignment`, based on merged PR #18; changes are documentation-only.
 - **Audit mode:** evidence reconciliation only. No tests or services were run during this documentation increment; cited current execution evidence is from GitHub Actions.
 
 This matrix distinguishes implementation/configuration presence, automated CI evidence, manual or operational acceptance evidence, and production certification. A green CI job proves only the checks it actually ran; skips are not passes, and no CI or supplemental evidence here certifies production deployment or security boundaries.
@@ -89,12 +90,18 @@ GitHub Actions run [51592731674](https://github.com/arifxlab/forgestruct/actions
 - **Runtime and browser:** all six strict Docker/broker runtime tests passed, including the total-quota probe; authenticated browser E2E passed its single synthetic-owner journey. These are ephemeral CI results, not production network/storage evidence or complete browser acceptance.
 - **Scope boundary:** off-host coordinated backup/restore, public HTTPS, deployed VM/firewall enforcement, formal security review, held-out adjudication, and representative capacity remain unverified.
 
-### Latest merged-main CI (PR #17)
+### PR #17 code-bearing main CI
 
 GitHub Actions run [51615398012](https://github.com/arifxlab/forgestruct/actions/runs/51615398012) ran on main merge commit `41cf36bab1aca0cb0a47629414b3ba375dc59d05` and passed all seven jobs. This included backend, both frontend Node matrix jobs, Python dependency security, Dedicated Docker/broker acceptance, Authenticated browser E2E, and the coordinated database/file-storage restore drill.
 
 - **Coordinated restore drill:** `tests/integration/test_database_backup_restore_integration.py` seeded an asset row, published storage intent, staging intent, and matching bytes in the two Compose volumes. The test created and verified a bundle, restored to a new `forgestruct_restore_*` database and separate directories, then verified the restored row, asset size/SHA-256/content, staging intent/file, and unchanged source database. JUnit evidence was retained in `coordinated-database-storage-backup-restore`; the run-scoped Compose volumes and validation token were cleaned up.
 - **Scope boundary:** this proves the tested synthetic bundle/restore path only. It does not establish off-host encryption/retention, scheduled backups, external object-store recovery, public HTTPS, production cutover, or host-volume capacity. The M0–M12 milestone verdicts remain **7 PASS · 6 PARTIAL · 0 NOT VERIFIED**.
+
+### Latest verified main CI after PR #18 documentation reconciliation
+
+GitHub Actions run [51619736766](https://github.com/arifxlab/forgestruct/actions/runs/51619736766) ran on main merge commit `48275481` after PR #18 and passed all seven jobs. PR #18 changed the acceptance documentation only; the passing run re-executed the backend, frontend, security, Docker/broker, browser, and coordinated restore checks against the same application code baseline as PR #17.
+
+This is the latest full main-branch CI evidence used by the current matrix. The synthetic backup/restore scope and its production/off-host limits are detailed under PR #17 above.
 
 ### Merged CI improvements and migration evidence
 
@@ -116,6 +123,7 @@ These records distinguish each merged change and its CI run. The merge commits a
 - **PR #15 — aggregate logical storage quota:** merged as `07119d1870be52f07ba2f14a537b4d56f98d0808`; post-merge run [51592731674](https://github.com/arifxlab/forgestruct/actions/runs/51592731674) passed all six jobs, including concurrent total-quota admission, the reconstruction aggregate-quota runtime probe, migration/backend checks, and browser E2E. It does not impose staging/temporary or physical-volume limits.
 - **PR #16 — matrix refresh after aggregate quota:** merged as `2041c01cbf2d02a62989cd7ab1e507e270757779`; it reconciled acceptance documentation to the PR #15 main baseline without changing milestone verdicts.
 - **PR #17 — coordinated database and file-storage backup/restore:** merged as `41cf36bab1aca0cb0a47629414b3ba375dc59d05`; post-merge run [51615398012](https://github.com/arifxlab/forgestruct/actions/runs/51615398012) passed all seven jobs, including the dedicated restore drill and its uploaded JUnit artifact.
+- **PR #18 — acceptance matrix refresh after coordinated restore:** merged as `48275481`; it updated this matrix and M10 evidence without changing application code or milestone verdicts. Main run [51619736766](https://github.com/arifxlab/forgestruct/actions/runs/51619736766) passed all seven jobs.
 
 ### Historical evidence (not a rerun at the current baseline)
 
@@ -141,8 +149,8 @@ These are separately reported point-in-time results and attempts. They are not r
 - **Acceptance intent:** reproducible project setup, dependency locks, configuration, engineering documentation/tooling, and CI.
 - **Implementation/configuration:** `pyproject.toml`, `uv.lock`, `apps/web/package-lock.json`, `.env.example`, `infrastructure/docker/`, and `.github/workflows/ci.yml`.
 - **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
-- **Execution evidence:** latest main run `51615398012` passed all seven jobs: backend, both frontend Node matrix jobs, Python dependency security, Dedicated Docker/broker acceptance, Authenticated browser E2E, and coordinated backup/restore. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
-- **Not covered / remaining:** a fresh-machine operator setup is not independently demonstrated. Documentation disagrees about current status: `README.md` §Project Status still says M8 is current and hosted CI is pending; `docs/ROADMAP.md` §Current Development Position says M12.6 is in progress; `docs/OPERATIONS.md` retains M5-era migration summaries. **Verdict rationale:** PARTIAL pending setup verification and documentation reconciliation.
+- **Execution evidence:** latest main run `51619736766` passed all seven jobs: backend, both frontend Node matrix jobs, Python dependency security, Dedicated Docker/broker acceptance, Authenticated browser E2E, and coordinated backup/restore. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
+- **Not covered / remaining:** a fresh-machine operator setup is not independently demonstrated, and `docs/OPERATIONS.md` still contains M5-era migration summaries. README and Roadmap status language has been reconciled to this matrix. **Verdict rationale:** PARTIAL pending setup verification and remaining operations-documentation cleanup.
 
 ### M1 — Backend Foundation — PASS
 
@@ -234,7 +242,7 @@ These are separately reported point-in-time results and attempts. They are not r
 
 - **Acceptance intent:** enforce request/upload/parser bounds, authorization, safe errors/logging, database-backed lifecycle reliability, and bounded operational metrics.
 - **Implementation:** `RequestBodyLimitMiddleware`, authentication/role checks, API error/logging controls, Linux parser/transformation process isolation, project and aggregate logical persistent-storage quotas, parser/query bounds, health and metrics. Migration `b7e91f36c4ad` records persistent-object byte sizes.
-- **Automated tests/evidence:** request/config/auth/health tests, parser and transformation adversarial tests, project/global quota concurrency, tombstone/reconciliation tests, processing integrations, and coordinated restore; main CI runs `51592731674` and `51615398012` passed. PR #15’s runtime case verifies reconstruction artifact sizes and global over-quota rejection; PR #17 adds a coordinated storage restore drill. Frontend `npm audit` passed on Node `22.12.0` and `24.x`; recurring Python lockfile scanning uses checksum-verified OSV-Scanner `v2.8.0`. These are bounded CI checks, not production certification or future-vulnerability guarantees.
+- **Automated tests/evidence:** request/config/auth/health tests, parser and transformation adversarial tests, project/global quota concurrency, tombstone/reconciliation tests, processing integrations, and coordinated restore; main CI runs `51592731674` and `51619736766` passed. PR #15’s runtime case verifies reconstruction artifact sizes and global over-quota rejection; PR #17 adds a coordinated storage restore drill. Frontend `npm audit` passed on Node `22.12.0` and `24.x`; recurring Python lockfile scanning uses checksum-verified OSV-Scanner `v2.8.0`. These are bounded CI checks, not production certification or future-vulnerability guarantees.
 - **Not covered / remaining:** no formal penetration test or container-escape certification; logical quotas do not bound staging or physical host volume usage; malware scanning, global API rate limiting, and representative load/capacity benchmarking remain absent. **Verdict rationale:** PARTIAL.
 
 ### M11 — Production Readiness and Release — PARTIAL
@@ -316,7 +324,7 @@ Perform environment-dependent work only in disposable, isolated resources; never
 
 ### Current CI evidence commands and outputs
 
-The commands below are present in `.github/workflows/ci.yml`. Runs `51068147342`, `51107790603`, `51131907952`, `51582953168`, and `51592731674` are historical evidence; PR #17 main run `51615398012` is the latest merged-baseline CI evidence.
+The commands below are present in `.github/workflows/ci.yml`. Runs `51068147342`, `51107790603`, `51131907952`, `51582953168`, `51592731674`, and `51615398012` are historical evidence; PR #18 main run `51619736766` is the latest full main CI run recorded here.
 
 ```powershell
 uv lock --check
@@ -338,7 +346,7 @@ npm run test:e2e --prefix apps/web
 osv-scanner scan source --lockfile=uv.lock --all-packages --format=json --output-file=artifacts/security/osv-results.json
 ```
 
-The backend JUnit/coverage, per-Node frontend JUnit, Python security, dedicated runtime, browser E2E, and coordinated backup/restore JUnit outputs are uploaded as artifacts even when corresponding tests or scans fail. The default checker call enforces approved skip accountability for the ordinary backend suite; the dedicated validation job separately runs six selected tests and invokes `scripts/check_backend_junit_skips.py --require-all-passed` against its runtime JUnit. The backup/restore job separately requires its restore test to appear and pass with no skip/failure/error. These are CI execution checks, not proof of deployed infrastructure boundaries. The browser job retains Playwright JUnit/traces; its JUnit gate passed in runs `51131907952`, `51582953168`, and `51615398012`. The workflow's OSV job verifies scanner release checksums and fails closed on download, verification, scan, or advisory-service errors.
+The backend JUnit/coverage, per-Node frontend JUnit, Python security, dedicated runtime, browser E2E, and coordinated backup/restore JUnit outputs are uploaded as artifacts even when corresponding tests or scans fail. The default checker call enforces approved skip accountability for the ordinary backend suite; the dedicated validation job separately runs six selected tests and invokes `scripts/check_backend_junit_skips.py --require-all-passed` against its runtime JUnit. The backup/restore job separately requires its restore test to appear and pass with no skip/failure/error. These are CI execution checks, not proof of deployed infrastructure boundaries. The browser job retains Playwright JUnit/traces; its JUnit gate passed in runs `51131907952`, `51582953168`, `51615398012`, and `51619736766`. The workflow's OSV job verifies scanner release checksums and fails closed on download, verification, scan, or advisory-service errors.
 
 The dedicated job's selected pytest command was:
 
@@ -373,4 +381,4 @@ The benchmark command reruns synthetic development assertions; it does **not** a
 
 ## Final acceptance statement
 
-At current baseline `41cf36bab1aca0cb0a47629414b3ba375dc59d05`, GitHub Actions run [51615398012](https://github.com/arifxlab/forgestruct/actions/runs/51615398012) passed all seven jobs: backend, both frontend Node matrix jobs, Python dependency security, dedicated Docker/broker acceptance, authenticated browser E2E, and coordinated backup/restore. The ordinary backend suite retains its approved skip-accountability gate; the backup drill verified a synthetic database row and matching storage/staging data, and the single Playwright journey passed. The populated synthetic M11→M12 plus quota migration regression passed with the documented scope. Cross-account/object-level tenant isolation, broad workflow coverage, production restore, and behavior equivalence remain unverified. Project and aggregate logical quotas do not establish physical-volume limits. Held-out benchmark adjudication remains BLOCKED and the executor security assessment remains PARTIAL. The overall M0–M12 verdict remains **PARTIAL**: **7 PASS, 6 PARTIAL, 0 NOT VERIFIED milestones**. Hosted-runner results do **not** establish remote worker-to-broker TLS, production VM/network isolation, container-escape resistance, public HTTPS, off-host recovery, production certification, complete operational readiness, or reconstruction behavior equivalence.
+The current code-bearing baseline is PR #17 commit `41cf36bab1aca0cb0a47629414b3ba375dc59d05`; PR #18 updated acceptance documentation only. Main CI run [51619736766](https://github.com/arifxlab/forgestruct/actions/runs/51619736766) passed all seven jobs: backend, both frontend Node matrix jobs, Python dependency security, dedicated Docker/broker acceptance, authenticated browser E2E, and coordinated backup/restore. The ordinary backend suite retains its approved skip-accountability gate; the backup drill verified a synthetic database row and matching storage/staging data, and the single Playwright journey passed. The populated synthetic M11→M12 plus quota migration regression passed with the documented scope. Cross-account/object-level tenant isolation, broad workflow coverage, production restore, and behavior equivalence remain unverified. Project and aggregate logical quotas do not establish physical-volume limits. Held-out benchmark adjudication remains BLOCKED and the executor security assessment remains PARTIAL. The overall M0–M12 verdict remains **PARTIAL**: **7 PASS, 6 PARTIAL, 0 NOT VERIFIED milestones**. Hosted-runner results do **not** establish remote worker-to-broker TLS, production VM/network isolation, container-escape resistance, public HTTPS, off-host recovery, production certification, complete operational readiness, or reconstruction behavior equivalence.

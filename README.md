@@ -333,7 +333,9 @@ uv run alembic check
 
 ## Project Status
 
-**Current implementation:** M8 — optional AI intelligence is integrated with durable asynchronous processing. M0/M2 stabilization remains in progress; do not begin M9 until the limitations in [`docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md`](docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md) are closed. Hard parser memory/CPU isolation and full project reconstruction remain deferred.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #17 (`41cf36b`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+
+PR #18 main CI run [51619736766](https://github.com/arifxlab/forgestruct/actions/runs/51619736766) passed all seven jobs, including backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, and the coordinated database/storage/staging restore drill. CI does not establish production deployment, off-host recovery, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
@@ -353,41 +355,18 @@ uv run alembic check
 - Deterministic DOCX, XLSX, CSV, and TXT extraction and project inventory.
 - Durable transformations and PostgreSQL-backed worker lifecycle with leases, fencing, retries, and recovery.
 - Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
+- Linux parser/transformation process isolation and logical project/aggregate storage quotas for persistent objects.
+- Coordinated database/storage/staging backup sets with disposable restore verification in CI.
 
 ### Current verification
 
-**Last verified:** 2026-12-15, Windows x64, Python 3.12.14, Node 24.19.0.
+**Latest verified baseline:** `main` at `48275481`; CI run `51619736766` completed successfully on 2026-12-24. The run reports seven passing jobs. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data in a disposable restore target.
 
-| Check | Result |
-|---|---|
-| Full backend suite on disposable PostgreSQL 17/Redis | 1,000 passed, 15 Windows symlink skips, 0 failed |
-| Frontend Vitest suite | 113 passed across 23 files |
-| TypeScript and Vite production build | Passed; 137 modules transformed |
-| OpenAPI contract check | Passed: 46 paths, 57 operations, 81 schemas, 180 local references |
-| Frontend dependency audit | 0 vulnerabilities; patched React Router 7.18.7 and Vitest 5.1.2 |
-| Ruff lint and format checks | Passed across `backend` and `tests`; 264 files formatted, no exclusions |
-| Mypy | Passed; 154 source files |
-| Fresh database migration | Passed through `c8d41e7f2a90`; `alembic check` reports no schema drift or cycle warning |
-| CI workflow | Added for Python and Node 22.12/24; hosted GitHub execution remains pending |
-| Clean frontend reinstall | `npm ci` could not replace locked native `lightningcss`/Rollup files in the existing Windows worktree; no process was force-killed |
-| Gemini live request | Not run; no API credential was available |
-
-All 15 skips are Windows symbolic-link creation checks. Integration coverage includes PostgreSQL claim/completion/fencing and deterministic mock-provider analysis; no paid Gemini request was made. Edge covered a partial local journey, but the complete controlled replay (including deletion and worker interruption) was not completed; see the stabilization closeout.
-
-The focused checks overlap with the full-suite result. Migrations were applied only to disposable databases; the shared development database was not modified. No clean frontend reinstall, complete browser replay, live Gemini integration, or OS-level parser sandbox is claimed; see [`docs/OPERATIONS.md`](docs/OPERATIONS.md) and the [final stabilization closeout](docs/M0_M8_FINAL_STABILIZATION_CLOSEOUT.md).
+These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including public HTTPS, cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
 
 ## Roadmap
 
-M9 remains planned and must not begin until M0–M8 stabilization acceptance is complete.
-
-Planned areas include:
-
-- Search and retrieval capabilities beyond current project inventory.
-- Additional transformation pairs and workflows.
-- Broader security, reliability, and production readiness.
-- Full universal software project reconstruction and future AI provider adapters.
-
-See [`docs/ROADMAP.md`](docs/ROADMAP.md) for milestone details.
+M13 is out of scope and has not started. Complete all original M0–M12 acceptance requirements, including unresolved operational and external criteria, before beginning M13. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](docs/M0_M12_ACCEPTANCE_MATRIX.md) and [`docs/ROADMAP.md`](docs/ROADMAP.md) for the current verdicts and remaining work.
 
 ## Engineering Principles
 

@@ -1,6 +1,6 @@
 # ForgeStruct Operations Guide
 
-This guide documents the currently implemented development and operational procedures. It does not claim production certification or OS-level sandboxing.
+This guide documents implemented development and operational procedures but does not claim production certification. See `docs/M10_SECURITY_RELIABILITY_SCALE.md` for the tested Linux parser/transformation sandbox scope and its limits.
 
 ## Configuration and secrets
 
