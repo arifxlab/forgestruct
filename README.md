@@ -333,9 +333,9 @@ uv run alembic check
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #17 (`41cf36b`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #20 (`ab234265`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
-PR #18 main CI run [51619736766](https://github.com/arifxlab/forgestruct/actions/runs/51619736766) passed all seven jobs, including backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, and the coordinated database/storage/staging restore drill. CI does not establish production deployment, off-host recovery, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
+PR #20 main CI run [51628923043](https://github.com/arifxlab/forgestruct/actions/runs/51628923043) passed all seven jobs, including backend/frontend checks, Linux parser/transformation runtime acceptance, authenticated browser E2E, coordinated database/storage/staging restore, and backup-retention tests. CI does not establish production deployment, off-host recovery, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
@@ -357,10 +357,11 @@ PR #18 main CI run [51619736766](https://github.com/arifxlab/forgestruct/actions
 - Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
 - Linux parser/transformation process isolation and logical project/aggregate storage quotas for persistent objects.
 - Coordinated database/storage/staging backup sets with disposable restore verification in CI.
+- Dry-run-first retention pruning for verified backup sets with a configurable minimum keep count.
 
 ### Current verification
 
-**Latest verified baseline:** `main` at `48275481`; CI run `51619736766` completed successfully on 2026-12-24. The run reports seven passing jobs. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data in a disposable restore target.
+**Latest verified baseline:** `main` at `ab234265`; CI run `51628923043` completed successfully on 2026-12-24. All seven jobs passed. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey; the coordinated restore drill verified a synthetic database row and matching storage/staging data in a disposable restore target; retention tests verified dry-run, minimum-keep, and corrupt-set protection.
 
 These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including public HTTPS, cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
 
