@@ -51,11 +51,6 @@ from backend.app.services.xlsx_csv_transformer import (
 _MAXIMUM_OUTPUT_BYTES = 1_048_576
 
 
-@pytest.fixture(autouse=True)
-def open_transformation_process_admission() -> None:
-    start_transformation_process_executions()
-
-
 def _settings(**overrides: object) -> Settings:
     values: dict[str, object] = {
         "app_env": "testing",

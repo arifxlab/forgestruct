@@ -724,7 +724,11 @@ async def execute_transformation_in_sandbox(
 
     cancellation = threading.Event()
     with _STATE_LOCK:
-        if not _ACCEPTING or not _ADMISSION.acquire(blocking=False):
+        if not _ACCEPTING:
+            raise TransformationProcessInfrastructureError(
+                "Transformation process admission is closed for shutdown."
+            )
+        if not _ADMISSION.acquire(blocking=False):
             raise TransformationProcessOverloadedError(
                 "All isolated transformation process slots are currently occupied."
             )
