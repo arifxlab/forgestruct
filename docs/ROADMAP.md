@@ -474,6 +474,8 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 The latest main CI run `51619736766` passed all seven jobs on 2026-12-24, including backend/frontend checks, Linux parser/runtime acceptance, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. This does not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
+PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
+
 ## 18. Delivery Strategy
 
 ForgeStruct follows a working-software-first delivery strategy:
