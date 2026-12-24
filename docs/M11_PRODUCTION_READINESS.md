@@ -262,7 +262,7 @@ See §15 for the actual runtime evidence and explicit non-verification. Repeat d
 
 **PASS — coordinated database/storage/staging restore:** PR #17 run `51615398012` and PR #22 main run `51646714002` passed the dedicated Compose drill. It seeded a synthetic database asset and published storage/staging intents, created matching volume files, restored into a unique `forgestruct_restore_*` database and separate directories, then verified the restored row, file metadata/bytes/SHA-256, staging intent/file, and unchanged source database. This is a repeatable synthetic CI drill, not an off-host or production restore.
 
-**PENDING CI — S3-compatible off-host transport candidate:** the current PR adds boto3 publication/download with the manifest committed last and an isolated S3-compatible emulator round trip before the disposable restore. Do not treat this as verified until the dedicated S3 integration job passes. It does not configure production bucket credentials, KMS policy, object versioning, lifecycle retention, or an external off-host destination.
+**PASS — S3-compatible emulator transport:** PR #24 run `51667891377` passed the dedicated backup/restore job. The integration test published the three verified artifacts to an isolated S3-compatible Silo service with the manifest last, downloaded and verified the set, restored it into a new database/filesystem tree, and checked row/file integrity. The test uses synthetic credentials and no server-side encryption; it does not verify a production provider, KMS policy, object versioning, lifecycle retention, or an external off-host destination.
 
 ## 16. Limitations and findings
 
