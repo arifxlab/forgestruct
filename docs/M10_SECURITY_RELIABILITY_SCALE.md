@@ -1,8 +1,8 @@
 # ForgeStruct M10 — Security, Reliability and Scale
 
-**Status:** In progress — Linux PDF, DOCX, XLSX parser and registered transformation containment implemented; project-scoped persistent-storage quotas implemented; broader M10 acceptance remains open
+**Status:** In progress — Linux parser/transformation containment and project-scoped persistent-storage quotas are implemented and CI verified; broader M10 acceptance remains open
 
-**Baseline:** M9 at `5b8beb5e2fe965b66ff3293b035c0ea3b5a79a8a`
+**Baseline:** `main` at `68d3af3a3bc01e27a131a92e114db233c1e3eb62` (PR #13)
 **Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
 
 ## Gap assessment
@@ -108,13 +108,13 @@ This is a logical per-project application quota. It does not bound uploads befor
 
 | Check | Result |
 |---|---|
-| PostgreSQL and ASGI registration/transformation integration | **PASS** — 18 tests, including an authenticated empty-project HTTP upload, concurrent quota admission, unknown-size rejection, tombstone reservation, transformed-output byte accounting, and over-quota worker failure |
+| PostgreSQL and ASGI storage-quota integration | **PASS** — 18 tests, including authenticated upload, concurrent admission, unknown-size rejection, tombstone reservation, transformed-output accounting, and over-quota worker failure |
 | Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
 | Ruff on changed Python files | **PASS** — all checks passed |
-| Targeted mypy on changed source files | **PASS** — 14 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
-| Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; the isolated downgrade test and populated legacy replay were blocked locally by the loopback test-database guard and remain CI requirements |
-| Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
-| Dedicated Docker/broker runtime acceptance | **FAIL on pre-fix PR commits** — paired runs `51578467772` and `51578475619` failed a post-reconstruction upload with `ProjectStorageUsageUnknownError`; the current fix accounts for all three reconstruction artifacts and asserts both exact sizes and quota rejection, but still needs a fresh CI run |
+| Targeted mypy on changed source files | **PASS locally** — 14 files, no issues; main-branch CI also passed full-project mypy |
+| Alembic state and model check | **PASS** — local head/check passed; main CI ran the populated M11→M12 plus quota migration regression and `alembic check` |
+| Full backend suite | **PASS in main CI** — run [51582953168](https://github.com/arifxlab/forgestruct/actions/runs/51582953168); local full collection remained unavailable because the configured interpreter lacked `docker` and `requests` |
+| Dedicated Docker/broker runtime acceptance | **PASS in main CI** — run [51582953168](https://github.com/arifxlab/forgestruct/actions/runs/51582953168); all six acceptance tests passed, including the reconstruction artifact quota probe |
 
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 
@@ -137,7 +137,7 @@ npm run check:api
 npm audit --audit-level=low
 ```
 
-The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32` head. The additive migration records known persistent-object sizes and adds a non-negative-size constraint; `alembic check` on the local test database found no model drift. The full backend suite and Linux branch-CI evidence remain pending for this increment.
+PR #13 (`68d3af3a3bc01e27a131a92e114db233c1e3eb62`) adds migration `b7e91f36c4ad` after the prior `f0b64a179c32` head. It records known persistent-object sizes and preserves unknown legacy tombstone/orphan sizes as unknown; the inventory reconciler can repair local objects. The populated migration regression, full backend suite, and Linux runtime acceptance passed in main CI run `51582953168`. This is application-level project accounting, not aggregate-volume enforcement or production storage verification.
 
 ## Final security and architecture review
 
@@ -148,8 +148,8 @@ The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32`
 - **Duplicate/failed worker or Redis outage:** PostgreSQL operations, leases, fencing, idempotency, and recovery remain authoritative; Redis is not the persistent state store. No new Redis-dependent correctness path was added.
 - **Stale deletion/search data:** Existing availability predicates and purge behavior remain in place and are covered by the database-backed suite.
 - **Sensitive response/log exposure:** No new sensitive values are returned or logged; body-limit errors use the common safe envelope.
-- **Migration compatibility:** The quota-size migration is additive; the local database is already at its head and `alembic check` reports no drift. The corrected deleted-asset/orphan backfill has not been replayed locally and remains a required CI check.
-- **M0–M9 compatibility:** Focused PostgreSQL/config tests and changed-file quality checks pass locally; full backend collection and branch-CI verification remain pending.
+- **Migration compatibility:** The quota-size migration is additive; local `alembic check` reports no drift, and main CI exercised the populated legacy backfill with active, tombstoned, and unknown orphan intents.
+- **M0–M9 compatibility:** Focused tests and changed-file quality checks passed locally; full backend and migration checks passed in main CI run `51582953168`.
 
 ## Remaining risks
 
