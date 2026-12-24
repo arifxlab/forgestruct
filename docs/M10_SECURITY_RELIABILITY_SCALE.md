@@ -108,13 +108,13 @@ The per-project and total limits apply to logical, database-known persistent obj
 
 | Check | Result |
 |---|---|
-| PostgreSQL and ASGI registration/transformation integration | **PASS** — 19 tests, including authenticated upload, concurrent project/global quota admission, unknown-size rejection, tombstone reservation, transformed-output accounting, and over-quota worker failure |
-| Configuration unit tests | **PASS** — 85 tests, including the 10 GiB project and 1 TiB total defaults with bounded overrides |
+| PostgreSQL and ASGI registration/transformation integration | **PASS** — 20 tests, including authenticated upload, concurrent project/global/staging quota admission, unknown-size rejection, tombstone reservation, transformed-output accounting, and over-quota worker failure |
+| Configuration unit tests | **PASS** — 85 tests, including the 10 GiB project, 1 TiB persistent-total, and 2 GiB staging defaults with bounded overrides |
 | Ruff on changed Python files | **PASS** — all checks passed |
-| Targeted mypy on changed source files | **PASS locally** — 14 files, no issues; full-project typing passed in PR #15 CI |
+| Backend type checking | **PASS** — mypy reports no issues in 191 backend source files locally; PR #22 CI also passed full backend typing |
 | Alembic state and model check | **PASS** — local head/check passed; PR #15 backend CI passed migration regression and `alembic check`; isolated downgrade testing remains unavailable locally due the loopback database guard |
-| Full backend suite | **PASS in PR #15 CI** — runs `51589233550` and `51589203126`; local full collection was unavailable because the configured interpreter lacked `docker` and `requests` |
-| Dedicated Docker/broker runtime acceptance | **PASS in PR #15 CI** — runs `51589233550` and `51589203126`; runtime JUnit reports 6 passed, 0 skipped, 0 failures, including the reconstruction aggregate-quota probe |
+| Full backend suite | **PASS in PR #22 CI** — run `51646714002`; local full collection was unavailable because the configured interpreter lacked `docker` and `requests` |
+| Dedicated Docker/broker runtime acceptance | **PASS in PR #22 CI** — run `51646714002`; runtime JUnit reports 6 passed, 0 skipped, 0 failures, including reconstruction artifact accounting |
 
 ### Aggregate logical storage quota increment — PR #15
 
@@ -124,11 +124,11 @@ The focused local suite passed **117 tests**, including two simultaneous 6-byte 
 
 Project and total persistent quotas count database-known permanent objects; the separate staging quota covers database-known incoming/ready reservations. None accounts for untracked/out-of-band files, multipart/tmp spooling, filesystem allocation/overhead, retained object-store versions, backups, replicas, or production host capacity. Operators must reconcile unknown objects and separately enforce physical-volume and backup limits.
 
-### Aggregate staging reservation quota increment — PR #22 candidate
+### Aggregate staging reservation quota increment — PR #22
 
 `STAGING_TOTAL_QUOTA_BYTES` defaults to 2 GiB and caps aggregate incoming/ready staging reservations across projects. The API reserves each request's configured per-file maximum before staging writes; incoming/ready hard-link pairs count once. Inspection reconciles both intents to the actual staged size before registration completes, and failed/abandoned objects retain their reservation until cleanup is confirmed. PostgreSQL advisory transaction locking serializes concurrent reservations; unknown staging sizes fail closed and can be reconciled by the read-only local inventory path when matching regular files exist.
 
-The local isolated-database suite passed **147 tests** (one Docker-only backup/restore test skipped by its dedicated-job guard); it includes concurrent 6-byte reservations under a 10-byte staging cap. Ruff lint/format and targeted mypy passed. Main/CI verification for this increment remains pending.
+The local isolated-database suite passed **147 tests** (one Docker-only backup/restore test skipped by its dedicated-job guard); it includes concurrent 6-byte reservations under a 10-byte staging cap. Ruff lint/format and targeted mypy passed. Main CI run `51646714002` passed the staging reservation regression and full backend suite.
 
 This is a logical cap over database-known staged file bytes. It does not cap multipart parser spooling, OS temporary directories, inode overhead, filesystem allocation, or host volume usage; the existing request-body limits and Compose tmpfs/memory settings remain separate controls.
 
@@ -173,7 +173,7 @@ Severity reflects the current bounded local application design, not a production
 
 - **Critical: none identified.**
 - **High: none identified.**
-- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project and aggregate logical durable-object accounting is implemented, but aggregate staging/temporary physical-storage quotas, automated staging reconciliation, and malware scanning are not.
+- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project, aggregate persistent, and staging logical quotas are implemented; aggregate physical staging/tmp-volume quotas, automated cleanup/reconciliation schedules, and malware scanning are not.
 - **Low:** No global per-user/API rate limiter beyond existing authentication/admission controls; no representative performance/load benchmark.
 
 These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF, Office, and registered-transformation per-process kernel controls. Production-host behavior, aggregate staging/volume capacity, and deployment configuration remain unverified. Deployments processing hostile files at scale must maintain finite host and temporary-storage quotas and operational malware/retention policies before production exposure.

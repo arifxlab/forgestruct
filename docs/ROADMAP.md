@@ -436,13 +436,13 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Kept PostgreSQL as the source of truth; Redis/Celery remain execution and health infrastructure.
 - Preserved liveness/readiness separation, allowlisted structured logs, request IDs, sanitized errors, and authenticated aggregate metrics.
 - Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, and registered transformations, reusing one sandbox implementation.
-- Added persistent-object byte accounting, project and aggregate logical quotas, fail-closed handling for unknown sizes, and an operator reconciliation path.
-- Main CI run `51619736766` passed all seven jobs, including the full backend suite, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
+- Added persistent-object byte accounting, project and aggregate persistent quotas, a global staging reservation cap, fail-closed handling for unknown sizes, and an operator reconciliation path.
+- PR #22 main CI run `51646714002` passed all seven jobs, including the full backend suite, staging reservation concurrency, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
 ### Known limitations
 
 - Not every extraction path is isolated in a killable child process; remaining non-isolated paths rely on worker/thread limits.
-- Logical project/aggregate quotas cover database-known persistent objects only; staging/temp and physical host-volume limits are not enforced.
+- Persistent-object quotas cover database-known assets and intents; staging quota covers incoming/ready reservations. Multipart/temp spooling and physical host-volume limits are not enforced.
 - No malware scanning, automated staging-retention schedule, or global API rate limiter.
 - No representative performance/load benchmark, formal penetration test, or container-escape certification was run.
 
@@ -466,7 +466,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 ### Deferred beyond M11
 
-- Automated staging-retention scheduling, managed certificate renewal, CI/CD release automation, multi-host orchestration, and production-scale load/performance certification.
+- Scheduled staging cleanup and backup pruning, managed certificate renewal, CI/CD release automation, multi-host orchestration, and production-scale load/performance certification remain open.
 
 ## 17. Current Development Position
 
@@ -475,6 +475,8 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 The latest main CI run `51619736766` passed all seven jobs on 2026-12-24, including backend/frontend checks, Linux parser/runtime acceptance, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. This does not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
+
+PR #22 supersedes the PR #20 verification above: main CI run `51646714002` passed all seven jobs, including aggregate staging reservations. Physical storage, off-host retention, and production restore remain open.
 
 ## 18. Delivery Strategy
 
