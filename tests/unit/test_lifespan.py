@@ -32,6 +32,9 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     def start_xlsx_parser_executions() -> None:
         events.append("start-xlsx")
 
+    def start_transformation_process_executions() -> None:
+        events.append("start-transformations")
+
     async def shutdown_parser_executions(parser_name: str, timeout_seconds: float) -> int:
         assert timeout_seconds == settings.processing_pdf_shutdown_drain_seconds
         events.append(f"drain-{parser_name}")
@@ -57,6 +60,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     )
     monkeypatch.setattr(
         lifespan_module,
+        "start_transformation_process_executions",
+        start_transformation_process_executions,
+    )
+    monkeypatch.setattr(
+        lifespan_module,
         "shutdown_pdf_parser_executions",
         lambda timeout: shutdown_parser_executions("pdf", timeout),
     )
@@ -70,6 +78,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
         "shutdown_xlsx_parser_executions",
         lambda timeout: shutdown_parser_executions("xlsx", timeout),
     )
+    monkeypatch.setattr(
+        lifespan_module,
+        "shutdown_transformation_process_executions",
+        lambda timeout: shutdown_parser_executions("transformations", timeout),
+    )
     monkeypatch.setattr(lifespan_module, "close_redis_connection", close_redis)
     monkeypatch.setattr(lifespan_module, "dispose_database_engine", dispose_database)
 
@@ -79,10 +92,12 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     assert events == [
         "start-docx",
         "start-xlsx",
+        "start-transformations",
         "running",
         "drain-pdf",
         "drain-docx",
         "drain-xlsx",
+        "drain-transformations",
         "redis",
         "database",
     ]

@@ -31,6 +31,12 @@ def parser_shutdown_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processing_module, "shutdown_pdf_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_docx_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_xlsx_parser_executions", drain_parser)
+    monkeypatch.setattr(
+        processing_module,
+        "shutdown_transformation_process_executions",
+        drain_parser,
+    )
+    monkeypatch.setattr(processing_module, "start_transformation_process_executions", Mock())
 
 
 def build_settings() -> Settings:
@@ -105,6 +111,11 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
         "shutdown_xlsx_parser_executions",
         shutdown_parser_executions,
     )
+    monkeypatch.setattr(
+        processing_module,
+        "shutdown_transformation_process_executions",
+        shutdown_parser_executions,
+    )
     monkeypatch.setattr(processing_module, "dispose_database_engine", dispose_database)
 
     with caplog.at_level(logging.INFO, logger="forgestruct.processing_worker"):
@@ -112,7 +123,7 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
 
     assert len(worker_calls) == 1
     assert len(signal_changes) == 4
-    assert cleanup_order == ["drain", "drain", "drain", "dispose"]
+    assert cleanup_order == ["drain", "drain", "drain", "drain", "dispose"]
     assert [call.args[2] for call in processing_worker_registry.await_args_list] == [
         WorkerState.READY,
         WorkerState.STOPPING,

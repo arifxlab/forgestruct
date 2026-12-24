@@ -74,6 +74,7 @@ def run_parser_process(
     *,
     timeout_seconds: float,
     cancellation: Event,
+    cwd: Path | None = None,
 ) -> int:
     if timeout_seconds <= 0:
         raise ValueError("Parser process timeout must be positive.")
@@ -89,6 +90,7 @@ def run_parser_process(
             env=_child_environment(),
             close_fds=True,
             start_new_session=os.name != "nt",
+            cwd=cwd,
         )
     except OSError as error:
         raise ParserProcessError("The isolated parser process could not be started.") from error
