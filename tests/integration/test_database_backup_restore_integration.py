@@ -117,7 +117,7 @@ async def test_database_and_file_volumes_restore_as_one_backup_set(tmp_path: Pat
     database_backup.restore_backup_set(backup_set, target_database, restored_root)
 
     database_url = make_url(settings.database_url.get_secret_value()).set(
-        drivername="postgresql",
+        drivername="postgresql+asyncpg",
         database=target_database,
     )
     restore_engine = create_async_engine(database_url.render_as_string(hide_password=False))
