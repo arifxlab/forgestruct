@@ -2,7 +2,7 @@
 
 **Status:** In progress — Linux parser/transformation containment and project/aggregate logical storage quotas are implemented and CI verified; broader M10 acceptance remains open
 
-**Baseline:** M9 at `5b8beb5e2fe965b66ff3293b035c0ea3b5a79a8a`
+**Baseline:** `main` at `68d3af3a3bc01e27a131a92e114db233c1e3eb62` (PR #13)
 **Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
 
 ## Gap assessment
@@ -109,7 +109,7 @@ The per-project and total limits apply to logical, database-known persistent obj
 | Check | Result |
 |---|---|
 | PostgreSQL and ASGI registration/transformation integration | **PASS** — 19 tests, including authenticated upload, concurrent project/global quota admission, unknown-size rejection, tombstone reservation, transformed-output accounting, and over-quota worker failure |
-| Configuration unit tests | **PASS** — 85 tests, including the 10 GiB default and bounded override |
+| Configuration unit tests | **PASS** — 85 tests, including the 10 GiB project and 1 TiB total defaults with bounded overrides |
 | Ruff on changed Python files | **PASS** — all checks passed |
 | Targeted mypy on changed source files | **PASS locally** — 14 files, no issues; full-project typing passed in PR #15 CI |
 | Alembic state and model check | **PASS** — local head/check passed; PR #15 backend CI passed migration regression and `alembic check`; isolated downgrade testing remains unavailable locally due the loopback database guard |
@@ -145,7 +145,7 @@ npm run check:api
 npm audit --audit-level=low
 ```
 
-The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32` head. The additive migration records known persistent-object sizes and adds a non-negative-size constraint; `alembic check` on the local test database found no model drift. The full backend suite and Linux branch-CI evidence remain pending for this increment.
+PR #13 (`68d3af3a3bc01e27a131a92e114db233c1e3eb62`) adds migration `b7e91f36c4ad` after the prior `f0b64a179c32` head. It records known persistent-object sizes and preserves unknown legacy tombstone/orphan sizes as unknown; the inventory reconciler can repair local objects. The populated migration regression, full backend suite, and Linux runtime acceptance passed in main CI run `51582953168`. This is application-level project accounting, not aggregate-volume enforcement or production storage verification.
 
 ## Final security and architecture review
 
@@ -156,8 +156,8 @@ The quota increment adds migration `b7e91f36c4ad` after the prior `f0b64a179c32`
 - **Duplicate/failed worker or Redis outage:** PostgreSQL operations, leases, fencing, idempotency, and recovery remain authoritative; Redis is not the persistent state store. No new Redis-dependent correctness path was added.
 - **Stale deletion/search data:** Existing availability predicates and purge behavior remain in place and are covered by the database-backed suite.
 - **Sensitive response/log exposure:** No new sensitive values are returned or logged; body-limit errors use the common safe envelope.
-- **Migration compatibility:** The quota-size migration is additive; the local database is already at its head and `alembic check` reports no drift. The corrected deleted-asset/orphan backfill has not been replayed locally and remains a required CI check.
-- **M0–M9 compatibility:** Focused PostgreSQL/config tests and changed-file quality checks pass locally; full backend collection and branch-CI verification remain pending.
+- **Migration compatibility:** The quota-size migration is additive; local `alembic check` reports no drift, and main CI exercised the populated legacy backfill with active, tombstoned, and unknown orphan intents.
+- **M0–M9 compatibility:** Focused tests and changed-file quality checks passed locally; full backend and migration checks passed in main CI run `51582953168`.
 
 ## Remaining risks
 
@@ -165,7 +165,7 @@ Severity reflects the current bounded local application design, not a production
 
 - **Critical: none identified.**
 - **High: none identified.**
-- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project-scoped durable-object accounting is implemented, but aggregate staging/temporary-storage quotas, automated staging reconciliation, and malware scanning are not.
+- **Medium:** The Linux sandbox now covers PDF, DOCX, XLSX, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project and aggregate logical durable-object accounting is implemented, but aggregate staging/temporary physical-storage quotas, automated staging reconciliation, and malware scanning are not.
 - **Low:** No global per-user/API rate limiter beyond existing authentication/admission controls; no representative performance/load benchmark.
 
 These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF, Office, and registered-transformation per-process kernel controls. Production-host behavior, aggregate staging/volume capacity, and deployment configuration remain unverified. Deployments processing hostile files at scale must maintain finite host and temporary-storage quotas and operational malware/retention policies before production exposure.
