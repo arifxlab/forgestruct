@@ -114,6 +114,7 @@ This is a logical per-project application quota. It does not bound uploads befor
 | Targeted mypy on changed source files | **PASS** — 12 files, no issues; imported-module errors were suppressed because full-project typing is blocked by unavailable `docker`/`requests` stubs in the configured environment |
 | Alembic state and model check | **PASS locally** — current database reports `b7e91f36c4ad` as head and `alembic check` reports no drift; the isolated downgrade test and populated legacy replay were blocked locally by the loopback test-database guard and remain CI requirements |
 | Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
+| Dedicated Docker/broker runtime acceptance | **FAIL — investigating** — paired PR runs `51578467772` and `51578475619` passed setup but failed the post-reconstruction corpus upload with `ProjectStorageUsageUnknownError`; the next CI run will report identifier-free intent relation shapes |
 
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 

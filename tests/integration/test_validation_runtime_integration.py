@@ -31,6 +31,8 @@ from backend.app.models.enums import (
     ReconstructionMode,
     ReconstructionStage,
     ReconstructionStrategy,
+    StorageWriteIntentObjectKind,
+    StorageWriteIntentState,
     WorkspaceRole,
 )
 from backend.app.models.file_asset import FileAsset
@@ -43,6 +45,7 @@ from backend.app.models.reconstruction import (
     ReconstructionRepairAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
@@ -1107,9 +1110,51 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
                     files={"upload": (Path(source_path).name, content_bytes, content_type)},
                     headers={"Idempotency-Key": f"m12.9-multifile-{uuid4()}"},
                 )
+                unknown_intent_shapes: list[tuple[str, bool, bool, bool, bool, bool, bool]] = []
+                if upload_response.status_code != 202:
+                    async with session_factory() as session:
+                        unknown_intent_rows = (
+                            await session.execute(
+                                select(
+                                    StorageWriteIntent.state,
+                                    StorageWriteIntent.is_orphan_cleanup,
+                                    StorageWriteIntent.project_id,
+                                    StorageWriteIntent.file_asset_id,
+                                    StorageWriteIntent.registration_operation_id,
+                                    StorageWriteIntent.transformation_id,
+                                    StorageWriteIntent.reconstruction_job_id,
+                                ).where(
+                                    StorageWriteIntent.object_kind
+                                    == StorageWriteIntentObjectKind.PERSISTENT_STORAGE,
+                                    StorageWriteIntent.state != StorageWriteIntentState.PURGED,
+                                    StorageWriteIntent.size_bytes.is_(None),
+                                )
+                            )
+                        ).all()
+                    unknown_intent_shapes = [
+                        (
+                            state.value,
+                            is_orphan_cleanup,
+                            project_id is not None,
+                            file_asset_id is not None,
+                            registration_operation_id is not None,
+                            transformation_id is not None,
+                            reconstruction_job_id is not None,
+                        )
+                        for (
+                            state,
+                            is_orphan_cleanup,
+                            project_id,
+                            file_asset_id,
+                            registration_operation_id,
+                            transformation_id,
+                            reconstruction_job_id,
+                        ) in unknown_intent_rows
+                    ]
                 assert upload_response.status_code == 202, (
                     f"{upload_response.text}; quota error types: "
-                    f"{quota_error_types[quota_log_start:]}"
+                    f"{quota_error_types[quota_log_start:]}; "
+                    f"unknown intent shapes: {unknown_intent_shapes}"
                 )
                 registration_id = UUID(upload_response.json()["id"])
                 registration_result = await registration_worker.run_once()
