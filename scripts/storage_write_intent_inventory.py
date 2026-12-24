@@ -647,6 +647,7 @@ async def run_inventory(
     cleanup_orphans: bool = False,
     apply_cleanup: bool = False,
     reconcile_sizes: bool = False,
+    require_known_sizes: bool = False,
     minimum_age: timedelta = timedelta(days=1),
 ) -> int:
     from backend.app.core.config import get_settings
@@ -777,6 +778,11 @@ async def run_inventory(
             print(f"Non-local persistent intents not reconciled: {nonlocal_unknown_size_count}")
         elif unknown_size_intents:
             print("No unknown sizes changed; pass --reconcile-sizes to reconcile local objects.")
+            if require_known_sizes:
+                print(
+                    "Known-size requirement failed; reconcile or purge "
+                    "unresolved intents before backup."
+                )
         if record_orphans:
             print(f"Orphan-cleanup intents recorded: {recorded_count}")
         elif reconcile_sizes:
@@ -820,6 +826,7 @@ async def run_inventory(
                 or cleanup_report.missing_assets
                 or cleanup_report.failed
                 or (reconcile_sizes and (unresolved_size_count or nonlocal_unknown_size_count))
+                or (require_known_sizes and unknown_size_intents)
             )
         )
     finally:
@@ -852,6 +859,11 @@ def main() -> None:
         ),
     )
     parser.add_argument(
+        "--require-known-sizes",
+        action="store_true",
+        help="Return nonzero if any persistent intent has an unknown byte size.",
+    )
+    parser.add_argument(
         "--minimum-age-seconds",
         type=int,
         default=86_400,
@@ -862,6 +874,15 @@ def main() -> None:
         parser.error("--minimum-age-seconds cannot be negative.")
     if arguments.apply_cleanup and not arguments.cleanup_orphans:
         parser.error("--apply-cleanup requires --cleanup-orphans.")
+    if arguments.require_known_sizes and (
+        arguments.record_orphans
+        or arguments.cleanup_orphans
+        or arguments.apply_cleanup
+        or arguments.reconcile_sizes
+    ):
+        parser.error(
+            "--require-known-sizes is read-only and cannot be combined with mutating flags."
+        )
     raise SystemExit(
         asyncio.run(
             run_inventory(
@@ -869,6 +890,7 @@ def main() -> None:
                 cleanup_orphans=arguments.cleanup_orphans,
                 apply_cleanup=arguments.apply_cleanup,
                 reconcile_sizes=arguments.reconcile_sizes,
+                require_known_sizes=arguments.require_known_sizes,
                 minimum_age=timedelta(seconds=arguments.minimum_age_seconds),
             )
         )

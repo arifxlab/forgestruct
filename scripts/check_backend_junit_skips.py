@@ -24,6 +24,13 @@ _RUNTIME_TESTS = (
     "tests.integration.test_validation_runtime_integration::"
     "test_standalone_html_upload_reconstruct_validate_and_download_package",
 )
+_BACKUP_SET_RESTORE_TEST = (
+    "tests.integration.test_database_backup_restore_integration::"
+    "test_database_and_file_volumes_restore_as_one_backup_set"
+)
+_BACKUP_SET_RESTORE_SKIP_REASON = (
+    "Set FORGESTRUCT_BACKUP_SET_RESTORE_TEST=1 for the dedicated Compose restore drill."
+)
 EXPECTED_INFRASTRUCTURE_TEST_IDS = frozenset((_COMPOSE_TEST, *_RUNTIME_TESTS))
 
 _COMPOSE_ENV_REASON = (
@@ -39,10 +46,16 @@ class AccountabilityResult:
     passed: int = 0
     failed: int = 0
     approved_skip_categories: tuple[tuple[str, str], ...] = ()
+    additional_approved_skip_categories: tuple[tuple[str, str], ...] = ()
     errors: tuple[str, ...] = ()
 
 
 def _approved_reason_category(test_id: str, reason: str) -> str | None:
+    if test_id == _BACKUP_SET_RESTORE_TEST:
+        if reason == _BACKUP_SET_RESTORE_SKIP_REASON:
+            return "dedicated-backup-restore-job-required"
+        return None
+
     if test_id == _COMPOSE_TEST:
         if reason == _COMPOSE_ENV_REASON:
             return "broker-test-container-not-configured"
@@ -67,12 +80,18 @@ def check_junit_report(path: Path, *, require_all_passed: bool = False) -> Accou
 
     cases_by_id: dict[str, list[ET.Element]] = defaultdict(list)
     errors: list[str] = []
+    additional_approved_skips: list[tuple[str, str]] = []
     for case in root.iter("testcase"):
         test_id = f"{case.get('classname', '')}::{case.get('name', '')}"
         cases_by_id[test_id].append(case)
         skipped = case.find("skipped")
         if skipped is not None and test_id not in EXPECTED_INFRASTRUCTURE_TEST_IDS:
-            errors.append(f"Unapproved skipped test: {test_id}")
+            reason = skipped.get("message", "").strip() or "".join(skipped.itertext()).strip()
+            category = _approved_reason_category(test_id, reason)
+            if category is None:
+                errors.append(f"Unapproved skipped test: {test_id}")
+            else:
+                additional_approved_skips.append((test_id, category))
 
     skipped_count = 0
     passed_count = 0
@@ -125,6 +144,7 @@ def check_junit_report(path: Path, *, require_all_passed: bool = False) -> Accou
         passed=passed_count,
         failed=failed_count,
         approved_skip_categories=tuple(approved_categories),
+        additional_approved_skip_categories=tuple(additional_approved_skips),
         errors=tuple(errors),
     )
 
@@ -161,6 +181,12 @@ def render_summary(result: AccountabilityResult, *, require_all_passed: bool = F
         lines.extend(("", "### Approved infrastructure skips"))
         lines.extend(
             f"- `{test_id}`: `{category}`" for test_id, category in result.approved_skip_categories
+        )
+    if result.additional_approved_skip_categories:
+        lines.extend(("", "### Other approved environment-gated skips"))
+        lines.extend(
+            f"- `{test_id}`: `{category}`"
+            for test_id, category in result.additional_approved_skip_categories
         )
     if result.errors:
         lines.extend(("", "### Accountability errors"))
