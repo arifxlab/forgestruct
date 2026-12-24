@@ -109,6 +109,13 @@ docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
 
 The set contains `database.dump`, `storage.tar.gz`, `staging.tar.gz`, and a checksum manifest. It is assembled while writers are stopped; a read-only `--require-known-sizes` inventory gate checks database/file references before snapshotting, the database dump is checked with `pg_restore --list`, and archive paths/types are validated. Copy verified sets to access-controlled, encrypted off-host storage and enforce retention externally; this repository does not schedule backups or provide off-host credentials.
 
+Retention is an explicit, dry-run-first operation. Run it with the same Compose project and protected environment file as the backup sets; verification uses the running PostgreSQL service. Application writers do not need to be running. The tool verifies complete bundles, refuses to prune if a recognized bundle is corrupt, and keeps at least the configured minimum:
+
+```powershell
+uv run python scripts/database_backup.py prune-backup-sets --root D:\forgestruct-backups --retention-days 90 --minimum-keep 3
+uv run python scripts/database_backup.py prune-backup-sets --root D:\forgestruct-backups --retention-days 90 --minimum-keep 3 --apply
+```
+
 Test a restore into a new disposable database and separate directories; this does not change the active database or named volumes:
 
 ```powershell
