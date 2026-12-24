@@ -696,10 +696,10 @@ jobs:
             tests/unit/test_backend_skip_accountability.py \
             tests/integration/test_database_backup_restore_integration.py
           uv run mypy --follow-imports=silent \
-            scripts/database_backup.py \
-            scripts/backup_set_s3.py \
-            scripts/check_backend_junit_skips.py \
-            scripts/storage_write_intent_inventory.py
+            -m scripts.database_backup \
+            -m scripts.backup_set_s3 \
+            -m scripts.check_backend_junit_skips \
+            -m scripts.storage_write_intent_inventory
       - name: Verify runner-local Docker and Compose
         id: docker_preflight
         run: |
