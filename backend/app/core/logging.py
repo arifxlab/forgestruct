@@ -25,7 +25,7 @@ _SAFE_EVENTS = frozenset(
         "processing_worker_iteration_failed",
         "processing_worker_started",
         "processing_worker_stopped",
-        "project_storage_quota_rejected",
+        "storage_quota_rejected",
         "readiness_dependency_unavailable",
         "registration_attempts_exhausted",
         "registration_operation_processed",

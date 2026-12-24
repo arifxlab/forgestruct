@@ -3,6 +3,10 @@ from uuid import UUID, uuid4
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from backend.app.core.config import (
+    DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
+    DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
+)
 from backend.app.models.enums import (
     FileRegistrationStatus,
     IngestionStatus,
@@ -59,7 +63,8 @@ async def admit_file_registration(
     storage_backend: str,
     ingestion_batch_id: UUID | None = None,
     declared_media_type: str | None = None,
-    storage_project_quota_bytes: int = 10737418240,
+    storage_project_quota_bytes: int = DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
+    storage_total_quota_bytes: int = DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
 ) -> FileRegistrationOperation:
     """Persist a durable registration intent for an already-staged object.
 
@@ -245,6 +250,7 @@ async def admit_file_registration(
             project_id=project_id,
             additional_bytes=actual_metadata.size_bytes,
             quota_bytes=storage_project_quota_bytes,
+            total_quota_bytes=storage_total_quota_bytes,
         )
 
         staging_intents = (

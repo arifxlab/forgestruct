@@ -267,6 +267,7 @@ async def create_reconstruction_output_package(
                 storage_key=storage_key,
                 size_bytes=len(package_build.archive_bytes),
                 quota_bytes=effective_settings.storage_project_quota_bytes,
+                total_quota_bytes=effective_settings.storage_total_quota_bytes,
             )
         with TemporaryDirectory(prefix="forgestruct-package-") as temporary_directory:
             package_path = Path(temporary_directory) / "output-package.zip"

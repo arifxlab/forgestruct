@@ -501,6 +501,7 @@ async def generate_reconstruction_project(
                 manifest_storage_key=identity.manifest_storage_key,
                 manifest_size_bytes=len(result.manifest_bytes),
                 quota_bytes=effective_settings.storage_project_quota_bytes,
+                total_quota_bytes=effective_settings.storage_total_quota_bytes,
             )
         with TemporaryDirectory(prefix="forgestruct-generation-") as temporary_directory:
             archive_path = Path(temporary_directory) / "project.zip"

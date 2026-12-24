@@ -58,6 +58,7 @@ def registration_client(
     app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
         max_upload_size_bytes=1024,
         storage_project_quota_bytes=10737418240,
+        storage_total_quota_bytes=1099511627776,
         storage_backend="local",
     )
     app.dependency_overrides[get_staging_backend] = lambda: staging
@@ -188,7 +189,7 @@ def test_file_registration_logs_quota_error_category_without_exposing_details(
     quota_records = [
         record
         for record in caplog.records
-        if record.getMessage() == "File registration rejected by project storage quota"
+        if record.getMessage() == "File registration rejected by storage quota"
     ]
     assert len(quota_records) == 1
     assert quota_records[0].quota_error_type == "ProjectStorageQuotaExceededError"

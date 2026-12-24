@@ -41,6 +41,7 @@ from backend.app.services.file_registration_admission import (
     admit_file_registration,
 )
 from backend.app.services.project_storage_quota import (
+    GlobalStorageQuotaExceededError,
     ProjectStorageQuotaExceededError,
     ProjectStorageUsageUnknownError,
     ensure_project_storage_capacity,
@@ -220,6 +221,7 @@ async def admit_with_independent_session(
     staged_object,
     idempotency_key: str,
     storage_project_quota_bytes: int = 10737418240,
+    storage_total_quota_bytes: int = 1099511627776,
 ) -> FileRegistrationOperation:
     async with AsyncSessionFactory() as session:
         return await admit_file_registration(
@@ -232,6 +234,7 @@ async def admit_with_independent_session(
             storage_backend="local",
             declared_media_type="application/pdf",
             storage_project_quota_bytes=storage_project_quota_bytes,
+            storage_total_quota_bytes=storage_total_quota_bytes,
         )
 
 
@@ -772,6 +775,48 @@ async def test_concurrent_admissions_cannot_exceed_project_storage_quota(
         assert len(successful_operations) == 1
         assert len(failures) == 1
         assert isinstance(failures[0], ProjectStorageQuotaExceededError)
+    finally:
+        await cleanup_committed_projects(workspace_id, project_ids)
+        await cleanup_staging_intents(staging_keys)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_concurrent_admissions_cannot_exceed_global_storage_quota(
+    tmp_path: Path,
+) -> None:
+    workspace_id, project_ids = await create_committed_projects(2)
+    staging_keys: set[str] = set()
+    try:
+        staging = LocalDurableStaging(tmp_path / "staging")
+        staged_objects = [
+            await make_staged_object(staging, b"123456"),
+            await make_staged_object(staging, b"abcdef"),
+        ]
+        staging_keys = {staged.staging_key for staged in staged_objects}
+        results = await asyncio.gather(
+            *(
+                admit_with_independent_session(
+                    staging,
+                    project_id=project_id,
+                    staged_object=staged_object,
+                    idempotency_key=f"global-quota-concurrent-{index}",
+                    storage_project_quota_bytes=10,
+                    storage_total_quota_bytes=10,
+                )
+                for index, (project_id, staged_object) in enumerate(
+                    zip(project_ids, staged_objects, strict=True)
+                )
+            ),
+            return_exceptions=True,
+        )
+
+        successful_operations = [
+            result for result in results if isinstance(result, FileRegistrationOperation)
+        ]
+        failures = [result for result in results if isinstance(result, BaseException)]
+        assert len(successful_operations) == 1
+        assert len(failures) == 1
+        assert isinstance(failures[0], GlobalStorageQuotaExceededError)
     finally:
         await cleanup_committed_projects(workspace_id, project_ids)
         await cleanup_staging_intents(staging_keys)

@@ -116,6 +116,14 @@ This is a logical per-project application quota. It does not bound uploads befor
 | Full backend suite | **NOT VERIFIED locally** — collection stopped because the configured interpreter lacked `docker` and `requests`; branch CI is still required |
 | Dedicated Docker/broker runtime acceptance | **FAIL on pre-fix PR commits** — paired runs `51578467772` and `51578475619` failed a post-reconstruction upload with `ProjectStorageUsageUnknownError`; the current fix accounts for all three reconstruction artifacts and asserts both exact sizes and quota rejection, but still needs a fresh CI run |
 
+### Aggregate logical storage quota increment — isolated worktree
+
+`STORAGE_TOTAL_QUOTA_BYTES` defaults to 1 TiB and is bounded to 1 PiB. Each persistent-object reservation first checks the existing per-project limit, then acquires a PostgreSQL transaction advisory lock and checks aggregate active asset sizes plus outstanding persistent-write reservations across projects. Registration, XLSX/CSV transformation, and reconstruction archive/manifest/package writers pass the configured limit; unknown persistent sizes fail closed until reconciled. The API returns HTTP 507 and records only the quota error class; workers mark quota exhaustion as permanent and unknown usage as retryable.
+
+The focused local suite passed **117 tests**, including two simultaneous 6-byte registrations against separate projects and a 10-byte total quota; one succeeds and one is rejected. Ruff lint/format and targeted mypy also passed. The Docker/reconstruction runtime case now lowers only the aggregate limit after generating all three artifacts and asserts a later upload is rejected as `GlobalStorageQuotaExceededError`; it remains unexecuted locally and requires the next isolated CI run.
+
+This remains a logical quota over database-known persistent objects. It does not account for untracked/out-of-band files, staging and temporary objects, filesystem allocation/overhead, retained object-store versions, backups, replicas, or production host capacity. Operations must reconcile unknown objects and separately enforce physical-volume and backup limits.
+
 Backend commands (run with the test-only disposable PostgreSQL/Redis environment configured):
 
 ```powershell
