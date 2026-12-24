@@ -12,6 +12,8 @@ from sqlalchemy.exc import ArgumentError
 
 _EXPECTED_EMAIL = "browser-e2e@example.test"
 _EXPECTED_WORKSPACE_NAME = "Browser E2E Workspace"
+_EXPECTED_SECOND_EMAIL = "browser-e2e-isolated@example.test"
+_EXPECTED_SECOND_WORKSPACE_NAME = "Browser E2E Isolated Workspace"
 _EXPECTED_PASSWORD = re.compile(r"[0-9a-f]{64}\Z")
 
 
@@ -21,6 +23,8 @@ def validate_browser_e2e_target(
     email: str,
     password: str,
     workspace_name: str,
+    second_email: str,
+    second_password: str,
 ) -> None:
     try:
         database = make_url(database_url)
@@ -40,6 +44,9 @@ def validate_browser_e2e_target(
         or email != _EXPECTED_EMAIL
         or _EXPECTED_PASSWORD.fullmatch(password) is None
         or workspace_name != _EXPECTED_WORKSPACE_NAME
+        or second_email != _EXPECTED_SECOND_EMAIL
+        or _EXPECTED_PASSWORD.fullmatch(second_password) is None
+        or second_password == password
     ):
         raise RuntimeError(
             "Browser E2E account provisioning is restricted to synthetic isolated test data."
@@ -59,17 +66,27 @@ async def provision_browser_e2e_account() -> None:
     email = os.environ["BROWSER_E2E_EMAIL"]
     password = os.environ["BROWSER_E2E_PASSWORD"]
     workspace_name = os.environ["BROWSER_E2E_WORKSPACE_NAME"]
+    second_email = os.environ["BROWSER_E2E_SECOND_EMAIL"]
+    second_password = os.environ["BROWSER_E2E_SECOND_PASSWORD"]
     validate_browser_e2e_target(
         settings.app_env,
         settings.database_url.get_secret_value(),
         email,
         password,
         workspace_name,
+        second_email,
+        second_password,
     )
 
     user_id = uuid5(NAMESPACE_URL, f"forgestruct-browser-e2e:user:{email}")
     workspace_id = uuid5(NAMESPACE_URL, f"forgestruct-browser-e2e:workspace:{email}")
+    second_user_id = uuid5(NAMESPACE_URL, f"forgestruct-browser-e2e:user:{second_email}")
+    second_workspace_id = uuid5(
+        NAMESPACE_URL,
+        f"forgestruct-browser-e2e:workspace:{second_email}",
+    )
     password_hash = await asyncio.to_thread(hash_password, password)
+    second_password_hash = await asyncio.to_thread(hash_password, second_password)
     try:
         async with AsyncSessionFactory() as session, session.begin():
             user = User(id=user_id, email=email, password_hash=password_hash)
@@ -79,14 +96,37 @@ async def provision_browser_e2e_account() -> None:
                 user=user,
                 role=WorkspaceRole.OWNER,
             )
-            session.add_all([user, workspace, membership])
+            second_user = User(
+                id=second_user_id,
+                email=second_email,
+                password_hash=second_password_hash,
+            )
+            second_workspace = Workspace(
+                id=second_workspace_id,
+                name=_EXPECTED_SECOND_WORKSPACE_NAME,
+            )
+            second_membership = WorkspaceMembership(
+                workspace=second_workspace,
+                user=second_user,
+                role=WorkspaceRole.OWNER,
+            )
+            session.add_all(
+                [
+                    user,
+                    workspace,
+                    membership,
+                    second_user,
+                    second_workspace,
+                    second_membership,
+                ]
+            )
     finally:
         await dispose_database_engine()
 
 
 async def main() -> None:
     await provision_browser_e2e_account()
-    print("Provisioned synthetic browser E2E owner in the isolated test database.")
+    print("Provisioned synthetic browser E2E owners in the isolated test database.")
 
 
 if __name__ == "__main__":

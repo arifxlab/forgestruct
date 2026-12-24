@@ -477,10 +477,12 @@ jobs:
           postgres_password="$(openssl rand -hex 32)"
           secret_key="$(openssl rand -hex 32)"
           browser_password="$(openssl rand -hex 32)"
+          browser_second_password="$(openssl rand -hex 32)"
           database_url="postgresql+asyncpg://forgestruct_browser_e2e:${postgres_password}@postgres:5432/forgestruct_browser_e2e"
           echo "::add-mask::$postgres_password"
           echo "::add-mask::$secret_key"
           echo "::add-mask::$browser_password"
+          echo "::add-mask::$browser_second_password"
           echo "::add-mask::$database_url"
           [[ "$(sudo stat -c '%u:%g' "$secret_dir")" == "10001:10001" ]]
           [[ "$(sudo stat -c '%a' "$secret_dir")" == "700" ]]
@@ -497,6 +499,8 @@ jobs:
             printf 'SECRET_KEY=%s\n' "$secret_key"
             printf 'DATABASE_URL=%s\n' "$database_url"
             printf 'BROWSER_E2E_PASSWORD=%s\n' "$browser_password"
+            printf 'BROWSER_E2E_SECOND_EMAIL=browser-e2e-isolated@example.test\n'
+            printf 'BROWSER_E2E_SECOND_PASSWORD=%s\n' "$browser_second_password"
             printf 'POSTGRES_PORT=15432\nREDIS_PORT=16379\n'
             printf 'FORGESTRUCT_HTTP_BIND_ADDRESS=127.0.0.1\nFORGESTRUCT_HTTP_PORT=18080\n'
           } >> "$GITHUB_ENV"
@@ -562,6 +566,8 @@ jobs:
           docker compose --file "$compose_file" exec -T \
             -e BROWSER_E2E_EMAIL="$BROWSER_E2E_EMAIL" \
             -e BROWSER_E2E_PASSWORD="$BROWSER_E2E_PASSWORD" \
+            -e BROWSER_E2E_SECOND_EMAIL="$BROWSER_E2E_SECOND_EMAIL" \
+            -e BROWSER_E2E_SECOND_PASSWORD="$BROWSER_E2E_SECOND_PASSWORD" \
             -e BROWSER_E2E_WORKSPACE_NAME="$BROWSER_E2E_WORKSPACE_NAME" \
             api python -m scripts.provision_browser_e2e_account
       - name: Type-check browser tests
