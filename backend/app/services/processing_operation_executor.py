@@ -34,6 +34,9 @@ from backend.app.services.csv_asset_extraction import extract_file_asset_csv
 from backend.app.services.csv_extraction import (
     CsvExtractionResult,
     CsvMalformedError,
+    CsvParserAdmissionClosedError,
+    CsvParserOverloadedError,
+    CsvProcessingInfrastructureError,
     CsvResourceLimitError,
     CsvUnsupportedEncodingError,
 )
@@ -533,6 +536,18 @@ def _classify_failure(
             "Modernization analysis failed and will be retried.",
         )
     if operation_type == ProcessingOperationType.CSV_EXTRACTION:
+        if isinstance(error, (CsvParserOverloadedError, CsvParserAdmissionClosedError)):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "CSV_PARSER_OVERLOADED",
+                "CSV parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, CsvProcessingInfrastructureError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "CSV_PROCESSING_INFRASTRUCTURE_ERROR",
+                "CSV parser isolation failed temporarily.",
+            )
         if isinstance(error, CsvResourceLimitError):
             return (
                 ProcessingFailureDisposition.PERMANENT,

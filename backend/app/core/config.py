@@ -136,14 +136,17 @@ class Settings(BaseSettings):
 
     # CSV processing safety
     processing_csv_max_input_bytes: int = Field(default=104857600, gt=0, le=536870912)
-    processing_csv_max_rows: int = Field(default=100000, gt=0)
-    processing_csv_max_columns: int = Field(default=10000, gt=0)
-    processing_csv_max_cells: int = Field(default=1000000, gt=0)
-    processing_csv_max_cell_bytes: int = Field(default=1048576, gt=0)
-    processing_csv_max_output_bytes: int = Field(default=20971520, gt=0)
+    processing_csv_max_rows: int = Field(default=100000, gt=0, le=1000000)
+    processing_csv_max_columns: int = Field(default=10000, gt=0, le=100000)
+    processing_csv_max_cells: int = Field(default=1000000, gt=0, le=10000000)
+    processing_csv_max_cell_bytes: int = Field(default=1048576, gt=0, le=16777216)
+    processing_csv_max_output_bytes: int = Field(default=20971520, gt=0, le=104857600)
+    processing_csv_max_memory_bytes: int = Field(default=536870912, gt=0, le=2147483648)
+    processing_csv_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
     processing_csv_timeout_seconds: float = Field(
         default=120.0,
         gt=0.0,
+        le=600.0,
         allow_inf_nan=False,
     )
 

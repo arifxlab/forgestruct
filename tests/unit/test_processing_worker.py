@@ -29,9 +29,11 @@ def parser_shutdown_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
         return 0
 
     monkeypatch.setattr(processing_module, "shutdown_pdf_parser_executions", drain_parser)
+    monkeypatch.setattr(processing_module, "shutdown_csv_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_docx_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_xlsx_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_txt_parser_executions", drain_parser)
+    monkeypatch.setattr(processing_module, "start_csv_parser_executions", Mock())
     monkeypatch.setattr(processing_module, "start_txt_parser_executions", Mock())
     monkeypatch.setattr(
         processing_module,
@@ -91,6 +93,9 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
         assert timeout_seconds == settings.processing_pdf_shutdown_drain_seconds
         return 0
 
+    def start_csv_parser_executions() -> None:
+        cleanup_order.append("start-csv")
+
     def start_txt_parser_executions() -> None:
         cleanup_order.append("start-txt")
 
@@ -103,12 +108,22 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
     monkeypatch.setattr(processing_module, "ProcessingOperationWorker", FakeWorker)
     monkeypatch.setattr(
         processing_module,
+        "start_csv_parser_executions",
+        start_csv_parser_executions,
+    )
+    monkeypatch.setattr(
+        processing_module,
         "start_txt_parser_executions",
         start_txt_parser_executions,
     )
     monkeypatch.setattr(
         processing_module,
         "shutdown_pdf_parser_executions",
+        shutdown_parser_executions,
+    )
+    monkeypatch.setattr(
+        processing_module,
+        "shutdown_csv_parser_executions",
         shutdown_parser_executions,
     )
     monkeypatch.setattr(
@@ -139,7 +154,9 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
     assert len(worker_calls) == 1
     assert len(signal_changes) == 4
     assert cleanup_order == [
+        "start-csv",
         "start-txt",
+        "drain",
         "drain",
         "drain",
         "drain",

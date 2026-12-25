@@ -406,6 +406,25 @@ def apply_office_parser_sandbox(
     )
 
 
+def apply_csv_parser_sandbox(
+    source_path: Path,
+    result_path: Path,
+    *,
+    memory_bytes: int,
+    cpu_seconds: int,
+    output_bytes: int,
+) -> None:
+    """Confine a Linux CSV parser child to bounded resources and paths."""
+
+    _apply_parser_sandbox(
+        (source_path,),
+        result_path,
+        memory_bytes=memory_bytes,
+        cpu_seconds=cpu_seconds,
+        output_bytes=output_bytes,
+    )
+
+
 def apply_text_parser_sandbox(
     source_path: Path,
     result_path: Path,

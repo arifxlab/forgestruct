@@ -26,6 +26,9 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     settings = build_settings()
     events: list[str] = []
 
+    def start_csv_parser_executions() -> None:
+        events.append("start-csv")
+
     def start_docx_parser_executions() -> None:
         events.append("start-docx")
 
@@ -53,6 +56,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     monkeypatch.setattr(lifespan_module, "configure_logging", Mock())
     monkeypatch.setattr(
         lifespan_module,
+        "start_csv_parser_executions",
+        start_csv_parser_executions,
+    )
+    monkeypatch.setattr(
+        lifespan_module,
         "start_docx_parser_executions",
         start_docx_parser_executions,
     )
@@ -75,6 +83,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
         lifespan_module,
         "shutdown_pdf_parser_executions",
         lambda timeout: shutdown_parser_executions("pdf", timeout),
+    )
+    monkeypatch.setattr(
+        lifespan_module,
+        "shutdown_csv_parser_executions",
+        lambda timeout: shutdown_parser_executions("csv", timeout),
     )
     monkeypatch.setattr(
         lifespan_module,
@@ -103,12 +116,14 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
         events.append("running")
 
     assert events == [
+        "start-csv",
         "start-docx",
         "start-xlsx",
         "start-txt",
         "start-transformations",
         "running",
         "drain-pdf",
+        "drain-csv",
         "drain-docx",
         "drain-xlsx",
         "drain-txt",

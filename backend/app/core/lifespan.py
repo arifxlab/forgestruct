@@ -9,6 +9,10 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import configure_logging, get_logger
 from backend.app.core.redis import close_redis_connection
 from backend.app.db.session import dispose_database_engine
+from backend.app.services.csv_extraction import (
+    shutdown_csv_parser_executions,
+    start_csv_parser_executions,
+)
 from backend.app.services.docx_extraction import (
     shutdown_docx_parser_executions,
     start_docx_parser_executions,
@@ -35,6 +39,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
     """Manage application-wide infrastructure and logging lifecycle."""
 
     settings = get_settings()
+    start_csv_parser_executions()
     start_docx_parser_executions()
     start_xlsx_parser_executions()
     start_txt_parser_executions()
@@ -61,40 +66,43 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
             await shutdown_pdf_parser_executions(settings.processing_pdf_shutdown_drain_seconds)
         finally:
             try:
-                await shutdown_docx_parser_executions(
-                    settings.processing_pdf_shutdown_drain_seconds
-                )
+                await shutdown_csv_parser_executions(settings.processing_pdf_shutdown_drain_seconds)
             finally:
                 try:
-                    await shutdown_xlsx_parser_executions(
+                    await shutdown_docx_parser_executions(
                         settings.processing_pdf_shutdown_drain_seconds
                     )
                 finally:
                     try:
-                        await shutdown_txt_parser_executions(
+                        await shutdown_xlsx_parser_executions(
                             settings.processing_pdf_shutdown_drain_seconds
                         )
                     finally:
                         try:
-                            await shutdown_transformation_process_executions(
+                            await shutdown_txt_parser_executions(
                                 settings.processing_pdf_shutdown_drain_seconds
                             )
                         finally:
                             try:
-                                logger.info(
-                                    "Closing Redis connections",
-                                    extra={"event": "redis_connection_close"},
+                                await shutdown_transformation_process_executions(
+                                    settings.processing_pdf_shutdown_drain_seconds
                                 )
-                                await close_redis_connection()
                             finally:
                                 try:
                                     logger.info(
-                                        "Disposing database engine",
-                                        extra={"event": "database_engine_dispose"},
+                                        "Closing Redis connections",
+                                        extra={"event": "redis_connection_close"},
                                     )
-                                    await dispose_database_engine()
+                                    await close_redis_connection()
                                 finally:
-                                    logger.info(
-                                        "Application shutdown completed",
-                                        extra={"event": "application_shutdown"},
-                                    )
+                                    try:
+                                        logger.info(
+                                            "Disposing database engine",
+                                            extra={"event": "database_engine_dispose"},
+                                        )
+                                        await dispose_database_engine()
+                                    finally:
+                                        logger.info(
+                                            "Application shutdown completed",
+                                            extra={"event": "application_shutdown"},
+                                        )

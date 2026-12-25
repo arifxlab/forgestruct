@@ -118,6 +118,21 @@ def test_txt_parser_resource_limits_have_bounded_overrides() -> None:
         build_settings(processing_txt_timeout_seconds=600.1)
 
 
+def test_csv_parser_resource_limits_have_bounded_overrides() -> None:
+    settings = build_settings()
+
+    assert settings.processing_csv_max_memory_bytes == 536870912
+    assert settings.processing_csv_cpu_limit_seconds == 60
+    with pytest.raises(ValidationError):
+        build_settings(processing_csv_max_memory_bytes=2147483649)
+    with pytest.raises(ValidationError):
+        build_settings(processing_csv_cpu_limit_seconds=601)
+    with pytest.raises(ValidationError):
+        build_settings(processing_csv_timeout_seconds=600.1)
+    with pytest.raises(ValidationError):
+        build_settings(processing_csv_max_rows=1000001)
+
+
 def test_project_storage_quota_has_a_safe_default_and_bounded_override() -> None:
     defaults = build_settings()
     custom = build_settings(storage_project_quota_bytes=52428800)
