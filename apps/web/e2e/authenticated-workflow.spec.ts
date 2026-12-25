@@ -44,7 +44,13 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
     return new URL(response.url()).pathname === "/api/auth/login" && request.method() === "POST";
   });
   await page.getByRole("button", { name: "Sign in" }).click();
-  expect((await loginResponsePromise).status()).toBe(200);
+  const loginResponse = await loginResponsePromise;
+  expect(loginResponse.status()).toBe(200);
+  const loginPayload = (await loginResponse.json()) as { access_token?: unknown };
+  if (typeof loginPayload.access_token !== "string") {
+    throw new Error("The synthetic owner did not receive an access token.");
+  }
+  const ownerAccessToken = loginPayload.access_token;
   await expect(page).not.toHaveURL(/\/login$/);
   await expect(page.getByRole("navigation", { name: "Primary" })).toBeVisible();
   await expect(page.getByText(email, { exact: true })).toBeVisible();
@@ -66,6 +72,14 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   const projectCard = page.locator("li").filter({
     has: page.getByRole("link", { name: projectName, exact: true }),
   });
+  const projectFilesHref = await projectCard.getByRole("link", { name: "Files", exact: true })
+    .getAttribute("href");
+  const projectId = projectFilesHref?.match(
+    /^\/workspaces\/[0-9a-f-]+\/projects\/([0-9a-f-]+)\/files$/i,
+  )?.[1];
+  if (!projectId) {
+    throw new Error("The synthetic project route did not contain an ID.");
+  }
   await projectCard.getByRole("link", { name: "Files", exact: true }).click();
   await expect(page.getByRole("heading", { name: projectName })).toBeVisible();
   await page.getByLabel("Choose file").setInputFiles({
@@ -84,6 +98,105 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
 
   await page.getByRole("link", { name: "Back to project files" }).click();
   await expect(page.getByText("index.html", { exact: true })).toBeVisible();
+  await page.getByLabel("Choose file").setInputFiles({
+    name: "private-notes.txt",
+    mimeType: "text/plain",
+    buffer: Buffer.from("Private cross-account extraction result."),
+  });
+  const registrationResponsePromise = page.waitForResponse((response) => {
+    const request = response.request();
+    return new URL(response.url()).pathname === `/api/projects/${projectId}/files`
+      && request.method() === "POST";
+  });
+  await page.getByRole("button", { name: "Upload" }).click();
+  const registrationResponse = await registrationResponsePromise;
+  expect(registrationResponse.status()).toBe(202);
+  const registrationPayload = (await registrationResponse.json()) as { id?: unknown };
+  if (typeof registrationPayload.id !== "string") {
+    throw new Error("The synthetic TXT registration did not return an ID.");
+  }
+  const registrationId = registrationPayload.id;
+  await expect(page.getByRole("heading", { name: "File registration" })).toBeVisible();
+  await expect(page.getByText("Status: completed", { exact: true })).toBeVisible({ timeout: 120_000 });
+  await page.getByRole("link", { name: "Back to project files" }).click();
+  const fileListing = await page.evaluate(async ({ targetProjectId, accessToken }) => {
+    const response = await fetch(`/api/projects/${targetProjectId}/files`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as {
+        items?: Array<{ id?: unknown; original_filename?: unknown }>;
+      },
+    };
+  }, { targetProjectId: projectId, accessToken: ownerAccessToken });
+  expect(fileListing.status).toBe(200);
+  const txtAssetId = fileListing.payload.items?.find(
+    (item) => item.original_filename === "private-notes.txt",
+  )?.id;
+  if (typeof txtAssetId !== "string") {
+    throw new Error("The registered TXT asset was not present in the project file list.");
+  }
+  const txtAdmission = await page.evaluate(async ({ fileAssetId, accessToken }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/txt-extraction`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown },
+    };
+  }, { fileAssetId: txtAssetId, accessToken: ownerAccessToken });
+  expect(txtAdmission.status).toBe(202);
+  if (typeof txtAdmission.payload.id !== "string") {
+    throw new Error("The TXT extraction operation did not return an ID.");
+  }
+  const txtProcessingOperationId = txtAdmission.payload.id;
+  await expect.poll(async () => page.evaluate(async ({ operationId, accessToken }) => {
+    const response = await fetch(`/api/processing-operations/${operationId}`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    if (!response.ok) {
+      return `HTTP ${response.status}`;
+    }
+    const payload = await response.json() as { status?: unknown };
+    return typeof payload.status === "string" ? payload.status : "invalid";
+  }, { operationId: txtProcessingOperationId, accessToken: ownerAccessToken }), {
+    timeout: 120_000,
+  }).toBe("completed");
+  const txtResult = await page.evaluate(async ({ fileAssetId, accessToken }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/txt-extraction`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { items?: Array<{ text?: unknown }> },
+    };
+  }, { fileAssetId: txtAssetId, accessToken: ownerAccessToken });
+  expect(txtResult.status).toBe(200);
+  expect(txtResult.payload.items?.map((item) => item.text)).toContain(
+    "Private cross-account extraction result.",
+  );
+  const ownerResourceStatuses = await page.evaluate(async ({
+    projectId: targetProjectId,
+    registrationId: targetRegistrationId,
+    fileAssetId,
+    accessToken,
+  }) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const paths = [
+      `/api/projects/${targetProjectId}/file-registrations/${targetRegistrationId}`,
+      `/api/files/${fileAssetId}`,
+      `/api/files/${fileAssetId}/content`,
+    ];
+    return Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status));
+  }, {
+    projectId,
+    registrationId,
+    fileAssetId: txtAssetId,
+    accessToken: ownerAccessToken,
+  });
+  expect(ownerResourceStatuses).toEqual([200, 200, 200]);
   await page.getByRole("link", { name: "← All projects" }).click();
   const createdProject = page.locator("li").filter({
     has: page.getByRole("link", { name: projectName, exact: true }),
@@ -143,21 +256,37 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
 
   const crossTenantStatuses = await page.evaluate(
-    async ({ workspaceId: ownerWorkspaceId, accessToken }) => {
-      const request = async (targetWorkspaceId: string): Promise<number> => {
-        const response = await fetch(`/api/workspaces/${targetWorkspaceId}/projects`, {
+    async ({ workspaceId: ownerWorkspaceId, projectId: ownerProjectId, registrationId: ownerRegistrationId,
+      fileAssetId, operationId, accessToken }) => {
+      const request = async (path: string, method = "GET"): Promise<number> => {
+        const response = await fetch(path, {
+          method,
           headers: { Authorization: `Bearer ${accessToken}` },
         });
         return response.status;
       };
       return Promise.all([
-        request(ownerWorkspaceId),
-        request("00000000-0000-4000-8000-000000000001"),
+        request(`/api/workspaces/${ownerWorkspaceId}/projects`),
+        request("/api/workspaces/00000000-0000-4000-8000-000000000001/projects"),
+        request(`/api/projects/${ownerProjectId}/files`),
+        request(`/api/projects/${ownerProjectId}/file-registrations/${ownerRegistrationId}`),
+        request(`/api/files/${fileAssetId}`),
+        request(`/api/files/${fileAssetId}/content`),
+        request(`/api/files/${fileAssetId}/txt-extraction`),
+        request(`/api/processing-operations/${operationId}`),
+        request(`/api/files/${fileAssetId}/txt-extraction`, "POST"),
       ]);
     },
-    { workspaceId, accessToken: secondLoginPayload.access_token },
+    {
+      workspaceId,
+      projectId,
+      registrationId,
+      fileAssetId: txtAssetId,
+      operationId: txtProcessingOperationId,
+      accessToken: secondLoginPayload.access_token,
+    },
   );
-  expect(crossTenantStatuses).toEqual([404, 404]);
+  expect(crossTenantStatuses).toEqual(Array(9).fill(404));
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);
