@@ -236,6 +236,26 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   expect(downloadPath).not.toBeNull();
   expect((await stat(downloadPath as string)).size).toBeGreaterThan(0);
 
+  const viewerMembership = await page.evaluate(async ({ ownerWorkspaceId, viewerEmail, accessToken }) => {
+    const response = await fetch(`/api/workspaces/${ownerWorkspaceId}/members`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({ email: viewerEmail, role: "viewer" }),
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown },
+    };
+  }, { ownerWorkspaceId: workspaceId, viewerEmail: secondEmail, accessToken: ownerAccessToken });
+  expect(viewerMembership.status).toBe(201);
+  if (typeof viewerMembership.payload.id !== "string") {
+    throw new Error("The owner could not add the synthetic viewer to the project workspace.");
+  }
+  const viewerMembershipId = viewerMembership.payload.id;
+
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);
   await expect(page.getByRole("heading", { name: "Sign in to ForgeStruct" })).toBeVisible();
@@ -253,7 +273,66 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   if (typeof secondLoginPayload.access_token !== "string") {
     throw new Error("The isolated second synthetic user did not receive an access token.");
   }
+  const secondAccessToken = secondLoginPayload.access_token;
   await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
+
+  const viewerReadStatuses = await page.evaluate(async ({ workspaceId: ownerWorkspaceId,
+    projectId: ownerProjectId, registrationId: ownerRegistrationId, fileAssetId, operationId,
+    accessToken }) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const paths = [
+      `/api/workspaces/${ownerWorkspaceId}/projects`,
+      `/api/projects/${ownerProjectId}/files`,
+      `/api/projects/${ownerProjectId}/file-registrations/${ownerRegistrationId}`,
+      `/api/files/${fileAssetId}`,
+      `/api/files/${fileAssetId}/content`,
+      `/api/files/${fileAssetId}/txt-extraction`,
+      `/api/processing-operations/${operationId}`,
+    ];
+    return Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status));
+  }, {
+    workspaceId,
+    projectId,
+    registrationId,
+    fileAssetId: txtAssetId,
+    operationId: txtProcessingOperationId,
+    accessToken: secondAccessToken,
+  });
+  expect(viewerReadStatuses).toEqual(Array(7).fill(200));
+
+  const viewerWriteStatuses = await page.evaluate(async ({ workspaceId: ownerWorkspaceId,
+    fileAssetId, accessToken }) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const extractionResponse = await fetch(`/api/files/${fileAssetId}/txt-extraction`, {
+      method: "POST",
+      headers,
+    });
+    const membershipResponse = await fetch(`/api/workspaces/${ownerWorkspaceId}/members`, {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ email: "unprovisioned@example.test", role: "viewer" }),
+    });
+    return [extractionResponse.status, membershipResponse.status];
+  }, {
+    workspaceId,
+    fileAssetId: txtAssetId,
+    accessToken: secondAccessToken,
+  });
+  expect(viewerWriteStatuses).toEqual([403, 403]);
+
+  const removedViewerStatus = await page.evaluate(async ({ ownerWorkspaceId,
+    membershipId, ownerAccessToken }) => {
+    const response = await fetch(`/api/workspaces/${ownerWorkspaceId}/members/${membershipId}`, {
+      method: "DELETE",
+      headers: { Authorization: `Bearer ${ownerAccessToken}` },
+    });
+    return response.status;
+  }, {
+    ownerWorkspaceId: workspaceId,
+    membershipId: viewerMembershipId,
+    ownerAccessToken,
+  });
+  expect(removedViewerStatus).toBe(204);
 
   const crossTenantStatuses = await page.evaluate(
     async ({ workspaceId: ownerWorkspaceId, projectId: ownerProjectId, registrationId: ownerRegistrationId,
@@ -283,7 +362,7 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
       registrationId,
       fileAssetId: txtAssetId,
       operationId: txtProcessingOperationId,
-      accessToken: secondLoginPayload.access_token,
+      accessToken: secondAccessToken,
     },
   );
   expect(crossTenantStatuses).toEqual(Array(9).fill(404));
