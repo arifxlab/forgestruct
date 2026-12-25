@@ -236,6 +236,23 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   expect(downloadPath).not.toBeNull();
   expect((await stat(downloadPath as string)).size).toBeGreaterThan(0);
 
+  const ownerManagementLogin = await page.evaluate(async ({ ownerEmail, ownerPassword }) => {
+    const response = await fetch("/api/auth/login", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ email: ownerEmail, password: ownerPassword }),
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { access_token?: unknown },
+    };
+  }, { ownerEmail: email, ownerPassword: password });
+  expect(ownerManagementLogin.status).toBe(200);
+  if (typeof ownerManagementLogin.payload.access_token !== "string") {
+    throw new Error("The owner could not refresh credentials for membership management.");
+  }
+  const ownerManagementToken = ownerManagementLogin.payload.access_token;
+
   const viewerMembership = await page.evaluate(async ({ ownerWorkspaceId, viewerEmail, accessToken }) => {
     const response = await fetch(`/api/workspaces/${ownerWorkspaceId}/members`, {
       method: "POST",
@@ -249,7 +266,7 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
       status: response.status,
       payload: await response.json() as { id?: unknown },
     };
-  }, { ownerWorkspaceId: workspaceId, viewerEmail: secondEmail, accessToken: ownerAccessToken });
+  }, { ownerWorkspaceId: workspaceId, viewerEmail: secondEmail, accessToken: ownerManagementToken });
   expect(viewerMembership.status).toBe(201);
   if (typeof viewerMembership.payload.id !== "string") {
     throw new Error("The owner could not add the synthetic viewer to the project workspace.");
@@ -330,7 +347,7 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
   }, {
     ownerWorkspaceId: workspaceId,
     membershipId: viewerMembershipId,
-    ownerAccessToken,
+    ownerAccessToken: ownerManagementToken,
   });
   expect(removedViewerStatus).toBe(204);
 
