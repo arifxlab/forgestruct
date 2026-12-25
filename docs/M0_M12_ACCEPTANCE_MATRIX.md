@@ -4,12 +4,12 @@
 
 - **Repository:** `arifxlab/forgestruct`
 - **Code-bearing baseline:** `main` at PR #27 merge commit `927fca304d65858a6e9ea50a70382a963ffe74b1`.
-- **Documentation baseline:** PR #25 (`873289a`) aligned README/Roadmap status and reran the full CI workflow without application-code changes.
-- **Baseline verification:** PRs #1–#27 are merged. PR #17 adds coordinated database/storage/staging restore, PR #20 local backup-set retention, PR #22 aggregate staging reservations, PR #24 S3-compatible emulator transport, and PR #27 adds a two-owner browser authorization assertion.
+- **Documentation baseline:** PR #28 (`8197703`) reconciled the M0–M12 matrix with PR #27 evidence; PR #25 had earlier aligned README/Roadmap status. Neither changed application code.
+- **Baseline verification:** PRs #1–#27 are merged into the code baseline; PR #28 additionally reconciled operational documentation without application-code changes. PR #17 adds coordinated restore, PR #20 local backup-set retention, PR #22 aggregate staging reservations, PR #24 S3-compatible emulator transport, and PR #27 adds a second-owner browser authorization assertion.
 - **Audit workspace:** `C:\Projects\forgestruct-m0-m12-pr15-matrix`, branch `junie/m0-m12-matrix-pr15`, created from verified `origin/main`. This documentation increment updates the matrix without changing application code.
 - **PR #18 matrix refresh:** reconciled M0–M12 evidence against the PR #17 code baseline; no application code was changed.
 - **Scope:** reconcile M0–M12 acceptance evidence, including implementation, automated CI execution, supplemental manual/operational records, known limitations, and follow-up verification.
-- **Current documentation worktree:** `junie/m0-m12-pr27-docs-20261224`, based on verified PR #27 main; this matrix update is documentation-only.
+- **Current documentation worktree:** `junie/m0-m12-ops-docs-20261224`, based on verified PR #28 main; this matrix update is documentation-only.
 - **Audit mode:** evidence reconciliation only. No tests or services were run during this documentation increment; cited current execution evidence is from GitHub Actions.
 
 This matrix distinguishes implementation/configuration presence, automated CI evidence, manual or operational acceptance evidence, and production certification. A green CI job proves only the checks it actually ran; skips are not passes, and no CI or supplemental evidence here certifies production deployment or security boundaries.
@@ -25,7 +25,7 @@ Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criter
 
 | Milestone | Intended capability | Verdict | Principal remaining caveat |
 |---|---|---|---|
-| M0 | Engineering foundation and reproducible development | PARTIAL | Fresh-machine setup is not independently demonstrated; `docs/OPERATIONS.md` still contains M5-era migration summaries. |
+| M0 | Engineering foundation and reproducible development | PARTIAL | Fresh-machine setup is not independently demonstrated. |
 | M1 | Backend foundation, persistence, health, and migrations | PASS | Does not certify public production deployment. |
 | M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PARTIAL | Project, aggregate persistent, and staging logical quotas are enforced; backend cross-tenant denial has integration evidence. Scheduled cleanup, physical storage limits, recovery, deletion/purge, and browser-level cross-account coverage remain open. |
 | M3 | Content-based file-format detection | PASS | Detection is not the same as extraction support. |
@@ -116,9 +116,13 @@ GitHub Actions run [51646714002](https://github.com/arifxlab/forgestruct/actions
 
 GitHub Actions run [51669534443](https://github.com/arifxlab/forgestruct/actions/runs/51669534443) ran on main merge commit `a933b561f8282d163db3b67befc14544ac39faf0` and passed all seven jobs. The coordinated backup/restore job published a verified bundle to the run-scoped S3-compatible Silo emulator, downloaded it, and restored the database plus storage/staging objects into a disposable target; JUnit and artifacts were retained. This is emulator CI evidence only, not production S3, cloud IAM/KMS, object versioning/lifecycle, or off-host recovery certification.
 
-### Latest verified main CI (PR #27)
+### Prior verified main CI (PR #27)
 
 GitHub Actions run [51683372130](https://github.com/arifxlab/forgestruct/actions/runs/51683372130) ran on main merge commit `927fca304d65858a6e9ea50a70382a963ffe74b1` and passed all seven jobs. The authenticated browser JUnit reports one passed journey including a second-owner request for the first owner's workspace and a nonexistent workspace; both returned 404. The run also passed backend/frontend checks, all six Docker/broker tests, S3-compatible restore, retention, and dependency scanning.
+
+### Latest verified main CI (PR #28 documentation reconciliation)
+
+GitHub Actions run [51687424949](https://github.com/arifxlab/forgestruct/actions/runs/51687424949) ran on PR #28 main merge `8197703` and passed all seven jobs against the same PR #27 application code. It repeated the two-owner browser denial, staging quota, S3-compatible restore, parser/runtime, backend, frontend, and dependency-security checks.
 
 ### Merged CI improvements and migration evidence
 
@@ -150,6 +154,7 @@ These records distinguish each merged change and its CI run. The merge commits a
 - **PR #25 — README/Roadmap status reconciliation:** merged as `873289a`; it aligned project status with the M0–M12 matrix. Main run `51674030804` passed all seven jobs against the PR #24 code baseline.
 - **PR #26 — M0–M12 evidence refresh:** merged as `db3c15718d907102856073a10473edeb2f8368b8`; it reconciled acceptance evidence without application-code changes or verdict upgrades.
 - **PR #27 — authenticated cross-workspace browser denial:** merged as `927fca304d65858a6e9ea50a70382a963ffe74b1`; main run `51683372130` passed all seven jobs and the second-owner workspace 404 probe.
+- **PR #28 — matrix and Operations documentation refresh:** merged as `8197703`; it retained the 7 PASS / 6 PARTIAL verdicts and main run `51687424949` passed all seven jobs against unchanged PR #27 application code.
 
 ### Historical evidence (not a rerun at the current baseline)
 
@@ -175,8 +180,8 @@ These are separately reported point-in-time results and attempts. They are not r
 - **Acceptance intent:** reproducible project setup, dependency locks, configuration, engineering documentation/tooling, and CI.
 - **Implementation/configuration:** `pyproject.toml`, `uv.lock`, `apps/web/package-lock.json`, `.env.example`, `infrastructure/docker/`, and `.github/workflows/ci.yml`.
 - **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
-- **Execution evidence:** PR #27 main run `51683372130` passed all seven jobs: backend, both frontend Node matrix jobs, Python dependency security, Dedicated Docker/broker acceptance, Authenticated browser E2E with cross-workspace denial, coordinated backup/restore, backup-retention verification, staging reservation checks, and S3-compatible transport tests. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
-- **Not covered / remaining:** a fresh-machine operator setup is not independently demonstrated, and `docs/OPERATIONS.md` still contains M5-era migration summaries. README and Roadmap status language has been reconciled to this matrix. **Verdict rationale:** PARTIAL pending setup verification and remaining operations-documentation cleanup.
+- **Execution evidence:** PR #28 main run `51687424949` passed all seven jobs on the PR #27 code baseline, including backend/frontend checks, parser/runtime acceptance, browser authorization probe, coordinated restore, and S3-compatible emulator verification. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
+- **Not covered / remaining:** a fresh-machine operator setup is not independently demonstrated. README, Roadmap, and Operations migration/status language has been reconciled to this matrix, but no clean-machine setup rehearsal was recorded. **Verdict rationale:** PARTIAL pending setup verification.
 
 ### M1 — Backend Foundation — PASS
 
@@ -406,6 +411,8 @@ uv run pytest -q tests/integration/test_validation_compose_broker_integration.py
 The benchmark command reruns synthetic development assertions; it does **not** adjudicate the held-out case. The Playwright command proves only its one synthetic-owner journey, not cross-account isolation, reconstruction equivalence, or formal penetration/container-escape certification. M11's documented isolated deployment and backup commands are in `docs/M11_PRODUCTION_READINESS.md` §§1, 7, and 15; use a unique Compose project and disposable data, and restore only to a new `forgestruct_restore_` target.
 
 ## Final acceptance statement (PR #27)
+
+PR #28’s documentation-only main run `51687424949` passed all seven jobs against the same PR #27 code baseline; it does not change the milestone verdicts or the production/independent-evidence gaps below.
 
 At current code-bearing baseline `927fca304d65858a6e9ea50a70382a963ffe74b1`, GitHub Actions run [51683372130](https://github.com/arifxlab/forgestruct/actions/runs/51683372130) passed all seven jobs. The browser test includes a second-owner workspace-project 404 check; it does not establish full multi-user lifecycle coverage. The overall M0–M12 verdict remains **PARTIAL**: **7 PASS, 6 PARTIAL, 0 NOT VERIFIED milestones**. Public production S3/KMS/lifecycle, off-host recovery, physical storage capacity, deployed TLS/network isolation, independent reconstruction adjudication, and container-escape resistance remain unverified. M13 has not started.
 
