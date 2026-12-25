@@ -1,3 +1,4 @@
+import os
 from contextlib import AbstractAsyncContextManager
 from pathlib import Path
 from types import SimpleNamespace, TracebackType
@@ -7,7 +8,7 @@ from uuid import uuid4
 import pytest
 from backend.app.core.config import Settings
 from backend.app.models.enums import FileAssetStatus
-from backend.app.services import csv_asset_extraction
+from backend.app.services import csv_asset_extraction, csv_extraction
 from backend.app.services.csv_asset_extraction import extract_file_asset_csv
 from backend.app.services.csv_extraction import CsvResourceLimitError
 
@@ -97,6 +98,44 @@ async def test_csv_asset_extraction_uses_temporary_copy_and_preserves_original(
     assert source.read_bytes() == original_bytes
     assert storage.copy_path is not None
     assert not storage.copy_path.exists()
+
+
+@pytest.mark.asyncio
+async def test_csv_asset_parser_does_not_run_in_the_service_process(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    source = tmp_path / "stored-original.csv"
+    source.write_bytes(b"first,second\n1,2\n")
+    storage = CopyStorage(source)
+    parser_process_ids: list[int] = []
+    parse_csv = csv_extraction.parse_csv
+
+    def record_parser_process(path: Path, settings: Settings | None = None):
+        parser_process_ids.append(os.getpid())
+        return parse_csv(path, settings)
+
+    monkeypatch.setattr(csv_extraction, "parse_csv", record_parser_process)
+    monkeypatch.setattr(
+        csv_asset_extraction,
+        "parse_csv",
+        record_parser_process,
+        raising=False,
+    )
+    monkeypatch.setattr(
+        csv_asset_extraction,
+        "create_storage_backend_for",
+        Mock(return_value=storage),
+    )
+
+    result = await extract_file_asset_csv(
+        AssetSession(available_asset(size_bytes=len(source.read_bytes()))),  # type: ignore[arg-type]
+        uuid4(),
+        build_settings(),
+    )
+
+    assert result.rows == (("first", "second"), ("1", "2"))
+    assert parser_process_ids == []
 
 
 @pytest.mark.asyncio

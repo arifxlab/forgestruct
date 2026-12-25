@@ -27,6 +27,9 @@ from backend.app.services import processing_operation_executor as executor_modul
 from backend.app.services.csv_extraction import (
     CsvExtractionResult,
     CsvMalformedError,
+    CsvParserAdmissionClosedError,
+    CsvParserOverloadedError,
+    CsvProcessingInfrastructureError,
     CsvResourceLimitError,
     CsvUnsupportedEncodingError,
 )
@@ -576,6 +579,21 @@ def test_xlsx_failure_classification_uses_safe_stable_codes(
 @pytest.mark.parametrize(
     ("error", "disposition", "error_code"),
     [
+        (
+            CsvParserOverloadedError("internal capacity detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "CSV_PARSER_OVERLOADED",
+        ),
+        (
+            CsvParserAdmissionClosedError("internal shutdown detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "CSV_PARSER_OVERLOADED",
+        ),
+        (
+            CsvProcessingInfrastructureError("private sandbox detail"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "CSV_PROCESSING_INFRASTRUCTURE_ERROR",
+        ),
         (
             CsvUnsupportedEncodingError("private encoding detail"),
             ProcessingFailureDisposition.PERMANENT,

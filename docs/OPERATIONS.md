@@ -39,6 +39,15 @@ Security and runtime settings:
 | `PROCESSING_PDF_MAX_OUTPUT_BYTES` | `20971520` | Maximum total extracted UTF-8 text (20 MiB) |
 | `PROCESSING_PDF_TIMEOUT_SECONDS` | `120` | Wall-clock parser timeout; termination and kill are attempted with bounded waits, but a surviving child remains owned by the reaper |
 | `PROCESSING_PDF_SHUTDOWN_DRAIN_SECONDS` | `5.0` | Per-process shutdown drain deadline; finite values `>= 0` are accepted, and expiry leaves unresolved work tracked |
+| `PROCESSING_CSV_MAX_INPUT_BYTES` | `104857600` | Maximum CSV input size (100 MiB) |
+| `PROCESSING_CSV_MAX_ROWS` | `100000` | Maximum parsed records |
+| `PROCESSING_CSV_MAX_COLUMNS` | `10000` | Maximum columns in one record |
+| `PROCESSING_CSV_MAX_CELLS` | `1000000` | Maximum total parsed cells |
+| `PROCESSING_CSV_MAX_CELL_BYTES` | `1048576` | Maximum individual cell size (1 MiB) |
+| `PROCESSING_CSV_MAX_OUTPUT_BYTES` | `20971520` | Maximum serialized result size estimate (20 MiB) |
+| `PROCESSING_CSV_MAX_MEMORY_BYTES` | `536870912` | Per-child address-space limit (512 MiB) |
+| `PROCESSING_CSV_CPU_LIMIT_SECONDS` | `60` | Per-child operating-system CPU-time limit |
+| `PROCESSING_CSV_TIMEOUT_SECONDS` | `120.0` | Child-process wall-clock deadline; timeout/cancellation terminates and reaps the parser before temporary input ownership is released |
 | `PROCESSING_DOCX_MAX_INPUT_BYTES` | `104857600` | Maximum DOCX input size (100 MiB) |
 | `PROCESSING_DOCX_MAX_ARCHIVE_ENTRIES` | `4096` | Maximum OOXML package entry count |
 | `PROCESSING_DOCX_MAX_ARCHIVE_UNCOMPRESSED_BYTES` | `134217728` | Maximum combined expanded package size (128 MiB) |
@@ -70,7 +79,7 @@ Security and runtime settings:
 | `PROCESSING_TXT_TIMEOUT_SECONDS` | `60.0` | Child-process wall-clock deadline; timeout/cancellation terminates and reaps the parser before temporary input ownership is released |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
 
-PDF, DOCX, XLSX, TXT, and registered deterministic transformations use bounded, supervised child processes. Linux applies shared Landlock/seccomp policies and CPU, address-space, file-size, and descriptor limits; configured deadlines terminate and reap children before releasing their inputs. TXT parser admission is bounded to two child processes per service process. CSV extraction remains in-process and uses cooperative size, row, output, and deadline limits. In staging/production, inability to establish the required Linux parser sandbox fails closed; non-Linux development runs do not receive Linux kernel isolation. TXT Linux enforcement probes passed PR #31 main CI run `51802255526`; no container-escape or production-host certification is claimed. Admission is per process and total capacity multiplies across replicas. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
+PDF, DOCX, XLSX, CSV, TXT, and registered deterministic transformations use bounded, supervised child processes. Linux applies shared Landlock/seccomp policies and CPU, address-space, file-size, and descriptor limits; configured deadlines terminate and reap children before releasing their inputs. CSV and TXT parser admission is bounded to two child processes per service process. In staging/production, inability to establish the required Linux parser sandbox fails closed; non-Linux development runs do not receive Linux kernel isolation. TXT Linux enforcement probes passed PR #31 main CI run `51802255526`; CSV Linux sandbox probes await PR #33 CI. No container-escape or production-host certification is claimed. Admission is per process and total capacity multiplies across replicas. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
 
 PDF parser execution ownership is process-wide. Admission is bounded to four worker threads and eight total executions (running plus queued); excess work is rejected immediately as a retryable infrastructure failure. The registry retains accepted work independently of its asyncio caller, including input temporary directories. One reaper thread owns surviving child handles and result directories, checking child exit at a fixed 0.1-second interval; it does not create a thread per child. Reaper startup makes at most two attempts per trigger; a later drain retries when unresolved children remain. Startup failure is logged and leaves the child, result directory, and admission slot tracked. A persistent survivor remains tracked and retains its resources and admission capacity until exit and cleanup are confirmed.
 

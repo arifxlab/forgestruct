@@ -10,6 +10,10 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import WorkerState, WorkerType
+from backend.app.services.csv_extraction import (
+    shutdown_csv_parser_executions,
+    start_csv_parser_executions,
+)
 from backend.app.services.docx_extraction import (
     shutdown_docx_parser_executions,
     start_docx_parser_executions,
@@ -124,6 +128,7 @@ async def run_worker() -> None:
     """Run the processing worker until SIGINT or SIGTERM requests shutdown."""
 
     settings = get_settings()
+    start_csv_parser_executions()
     start_docx_parser_executions()
     start_xlsx_parser_executions()
     start_txt_parser_executions()
@@ -197,6 +202,7 @@ async def run_worker() -> None:
             cleanup_errors.append(("draining PDF parser executions", drain_error))
 
         for parser_name, shutdown_parser in (
+            ("CSV", shutdown_csv_parser_executions),
             ("DOCX", shutdown_docx_parser_executions),
             ("XLSX", shutdown_xlsx_parser_executions),
             ("TXT", shutdown_txt_parser_executions),

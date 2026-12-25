@@ -1,7 +1,5 @@
 import asyncio
-import tempfile
 from contextlib import suppress
-from pathlib import Path
 from uuid import UUID
 
 from sqlalchemy import select
@@ -12,8 +10,9 @@ from backend.app.models.enums import FileAssetStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.services.csv_extraction import (
     CsvExtractionResult,
+    CsvInputDirectory,
     CsvResourceLimitError,
-    parse_csv,
+    extract_csv_isolated,
 )
 from backend.app.services.pdf_asset_extraction import (
     FileAssetNotAvailableError,
@@ -43,7 +42,7 @@ async def extract_file_asset_csv(
     file_asset_id: UUID,
     settings: Settings | None = None,
 ) -> CsvExtractionResult:
-    """Parse a bounded CSV from a temporary copy of an available immutable asset."""
+    """Parse CSV from an immutable asset copy in a bounded child process."""
 
     async with session.begin():
         asset = await session.scalar(select(FileAsset).where(FileAsset.id == file_asset_id))
@@ -70,8 +69,9 @@ async def extract_file_asset_csv(
         )
 
     storage = create_storage_backend_for(storage_backend_name, effective_settings)
-    with tempfile.TemporaryDirectory(prefix="forgestruct-csv-input-") as temporary_directory:
-        temporary_csv = Path(temporary_directory) / "asset.csv"
+    input_directory = CsvInputDirectory()
+    try:
+        temporary_csv = input_directory.path / "asset.csv"
         copy_task = asyncio.create_task(storage.copy_to(storage_key, temporary_csv))
         await _await_without_abandoning(copy_task)
 
@@ -81,9 +81,10 @@ async def extract_file_asset_csv(
                 "CSV input exceeds the configured size limit.",
             )
 
-        parse_task = asyncio.create_task(
-            asyncio.to_thread(parse_csv, temporary_csv, effective_settings)
+        return await extract_csv_isolated(
+            temporary_csv,
+            effective_settings,
+            input_directory=input_directory,
         )
-        result = await _await_without_abandoning(parse_task)
-
-    return result
+    finally:
+        input_directory.cleanup_if_caller_owned()
