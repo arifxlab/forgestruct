@@ -4,13 +4,13 @@
 
 - **Repository:** `arifxlab/forgestruct`
 - **Code-bearing baseline:** `main` at PR #27 merge commit `927fca304d65858a6e9ea50a70382a963ffe74b1`.
-- **Documentation baseline:** PR #28 (`8197703`) reconciled the M0–M12 matrix with PR #27 evidence; PR #25 had earlier aligned README/Roadmap status. Neither changed application code.
-- **Baseline verification:** PRs #1–#27 are merged into the code baseline; PR #28 additionally reconciled operational documentation without application-code changes. PR #17 adds coordinated restore, PR #20 local backup-set retention, PR #22 aggregate staging reservations, PR #24 S3-compatible emulator transport, and PR #27 adds a second-owner browser authorization assertion.
-- **Audit workspace:** `C:\Projects\forgestruct-m0-m12-pr15-matrix`, branch `junie/m0-m12-matrix-pr15`, created from verified `origin/main`. This documentation increment updates the matrix without changing application code.
+- **Documentation baseline:** PR #29 (`2b62507`) reconciled the M0–M12 matrix and Operations documentation with PR #28; PR #25 had earlier aligned README/Roadmap status. PRs #28–#29 did not change application code.
+- **Baseline verification:** PRs #1–#27 are merged into the code baseline; PR #29 post-merge run `51792515952` passed all seven jobs on the unchanged PR #27 code. PR #17 adds coordinated restore, PR #20 local backup-set retention, PR #22 aggregate staging reservations, PR #24 S3-compatible emulator transport, and PR #27 adds a second-owner browser authorization assertion.
+- **Audit workspace:** `C:\Projects\forgestruct-m7-worker-restart-20261225`, branch `junie/m7-worker-restart-20261225`, created from verified `origin/main`. This increment adds M7 process-kill/restart integration coverage and reconciles acceptance documentation.
 - **PR #18 matrix refresh:** reconciled M0–M12 evidence against the PR #17 code baseline; no application code was changed.
 - **Scope:** reconcile M0–M12 acceptance evidence, including implementation, automated CI execution, supplemental manual/operational records, known limitations, and follow-up verification.
-- **Current documentation worktree:** `junie/m0-m12-ops-docs-20261224`, based on verified PR #28 main; this matrix update is documentation-only.
-- **Audit mode:** evidence reconciliation only. No tests or services were run during this documentation increment; cited current execution evidence is from GitHub Actions.
+- **Current worktree:** `junie/m7-worker-restart-20261225`, based on PR #29 main. The new subprocess recovery test is intended to run in the Linux backend CI job; it does not use production services or credentials.
+- **Verification scope:** PR #29 post-merge run `51792515952` verifies the prior baseline. The new process-kill/restart scenario must pass this increment's CI before merge; no production recovery claim is made.
 
 This matrix distinguishes implementation/configuration presence, automated CI evidence, manual or operational acceptance evidence, and production certification. A green CI job proves only the checks it actually ran; skips are not passes, and no CI or supplemental evidence here certifies production deployment or security boundaries.
 
@@ -32,7 +32,7 @@ Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criter
 | M4 | PDF extraction and persisted lifecycle | PASS | OCR, scanned-page recognition, image extraction, and embeddings are deferred. |
 | M5 | Structured extraction for supported document formats | PASS | Format limits and parser thread/resource isolation remain. |
 | M6 | Eight registered file transformations | PASS | The browser journey does not exercise all eight transformation pairs; exact-baseline all-pairs browser coverage is not demonstrated. |
-| M7 | Durable asynchronous processing, leases, retries, recovery, cancellation | PARTIAL | Exact-baseline kill/restart recovery and operational supervision are not demonstrated. |
+| M7 | Durable asynchronous processing, leases, retries, recovery, cancellation | PARTIAL | Process-kill/restart recovery is exercised by a new integration test; operational supervision, alerting, and time-series export remain unverified. |
 | M8 | Optional provider-independent AI analysis | PASS | Live provider/account behavior and an authenticated browser AI workflow are not demonstrated. |
 | M9 | Authenticated project-scoped lexical search | PASS | No production-corpus load/latency benchmark or authenticated browser search journey. |
 | M10 | Security, reliability, bounds, and scale | PARTIAL | Linux parser/transformation isolation and project/persistent/staging logical quotas have CI evidence; production enforcement, formal security review, physical capacity, and load testing remain open. |
@@ -120,13 +120,13 @@ GitHub Actions run [51669534443](https://github.com/arifxlab/forgestruct/actions
 
 GitHub Actions run [51683372130](https://github.com/arifxlab/forgestruct/actions/runs/51683372130) ran on main merge commit `927fca304d65858a6e9ea50a70382a963ffe74b1` and passed all seven jobs. The authenticated browser JUnit reports one passed journey including a second-owner request for the first owner's workspace and a nonexistent workspace; both returned 404. The run also passed backend/frontend checks, all six Docker/broker tests, S3-compatible restore, retention, and dependency scanning.
 
-### Latest verified main CI (PR #28 documentation reconciliation)
+### Latest verified main CI (PR #29 documentation reconciliation)
 
-GitHub Actions run [51687424949](https://github.com/arifxlab/forgestruct/actions/runs/51687424949) ran on PR #28 main merge `8197703` and passed all seven jobs against the same PR #27 application code. It repeated the two-owner browser denial, staging quota, S3-compatible restore, parser/runtime, backend, frontend, and dependency-security checks.
+GitHub Actions run [51792515952](https://github.com/arifxlab/forgestruct/actions/runs/51792515952) ran on PR #29 main merge `2b62507` and passed all seven jobs against the same PR #27 application code. It repeated the two-owner browser denial, staging quota, S3-compatible restore, parser/runtime, backend, frontend, and dependency-security checks.
 
 ### Merged CI improvements and migration evidence
 
-These records distinguish each merged change and its CI run. The merge commits are part of the current `927fca3…` baseline; each cited run remains evidence for its own commit and executed scope.
+These records distinguish each merged change and its CI run. PR #27 remains the code-bearing baseline (`927fca3…`); documentation-only PRs #28–#29 follow it. Each cited run remains evidence for its own commit and executed scope.
 
 - **PR #2 — CI reports and Python dependency scan:** merged as `e0eb92a87a5b971b121846f3e562a948532e22da`; post-merge run [51035445394](https://github.com/arifxlab/forgestruct/actions/runs/51035445394) passed. It added backend JUnit/coverage artifacts, Node-version-specific frontend JUnit artifacts, and the recurring pinned OSV-Scanner lockfile job. The official v2.8.0 release checksum manifest and Linux binary are verified in the workflow. The separate recorded point-in-time audit at `2026-12-22 12:32:07.4853270 +05:00` covered all 78 locked package records (direct, transitive, development, optional, and platform-conditional entries) and reported zero applicable findings. No future or unknown-vulnerability guarantee follows from that clean result.
 - **PR #3 — populated M11→M12 migration regression:** merged as `630d9d0ea9ee23d5439c5a7c19350e92e991d334`; post-merge run [51047771486](https://github.com/arifxlab/forgestruct/actions/runs/51047771486) passed, including execution of the new regression against CI's disposable PostgreSQL service. The test begins at verified M11 head `a9f11c72e6d4`, seeds synthetic M11 relational records, then upgrades through all six M12 revisions to `f0b64a179c32`. It asserts preservation and file identity/hash, report/plan lineage, expected processing-operation backfill, validated foreign keys, Alembic current/heads, and no pending Alembic operations; it drops its unique test database. The run reported **1,308 passed, 6 skipped**; those six were the Docker/broker checks, not migration skips. This is repeatable synthetic CI evidence, not production-scale data or physical-file recovery evidence.
@@ -155,6 +155,7 @@ These records distinguish each merged change and its CI run. The merge commits a
 - **PR #26 — M0–M12 evidence refresh:** merged as `db3c15718d907102856073a10473edeb2f8368b8`; it reconciled acceptance evidence without application-code changes or verdict upgrades.
 - **PR #27 — authenticated cross-workspace browser denial:** merged as `927fca304d65858a6e9ea50a70382a963ffe74b1`; main run `51683372130` passed all seven jobs and the second-owner workspace 404 probe.
 - **PR #28 — matrix and Operations documentation refresh:** merged as `8197703`; it retained the 7 PASS / 6 PARTIAL verdicts and main run `51687424949` passed all seven jobs against unchanged PR #27 application code.
+- **PR #29 — Operations and acceptance documentation reconciliation:** merged as `2b62507`; it retained the 7 PASS / 6 PARTIAL verdicts, and main run `51792515952` passed all seven jobs against unchanged PR #27 application code.
 
 ### Historical evidence (not a rerun at the current baseline)
 
@@ -180,7 +181,7 @@ These are separately reported point-in-time results and attempts. They are not r
 - **Acceptance intent:** reproducible project setup, dependency locks, configuration, engineering documentation/tooling, and CI.
 - **Implementation/configuration:** `pyproject.toml`, `uv.lock`, `apps/web/package-lock.json`, `.env.example`, `infrastructure/docker/`, and `.github/workflows/ci.yml`.
 - **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
-- **Execution evidence:** PR #28 main run `51687424949` passed all seven jobs on the PR #27 code baseline, including backend/frontend checks, parser/runtime acceptance, browser authorization probe, coordinated restore, and S3-compatible emulator verification. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
+- **Execution evidence:** PR #29 main run `51792515952` passed all seven jobs on the unchanged PR #27 code baseline, including backend/frontend checks, parser/runtime acceptance, browser authorization probe, coordinated restore, and S3-compatible emulator verification. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
 - **Not covered / remaining:** a fresh-machine operator setup is not independently demonstrated. README, Roadmap, and Operations migration/status language has been reconciled to this matrix, but no clean-machine setup rehearsal was recorded. **Verdict rationale:** PARTIAL pending setup verification.
 
 ### M1 — Backend Foundation — PASS
@@ -249,9 +250,9 @@ These are separately reported point-in-time results and attempts. They are not r
 
 - **Acceptance intent:** durable operation state, claims, leases/renewal, retries, recovery, cancellation, fencing, concurrency, worker health, and operator visibility.
 - **Implementation:** PostgreSQL-backed registration/processing operations and workers, claim/completion/failure services, write intents and purge worker, and worker-process registry. Relevant migrations: `6448b1dfa444`, `ab18cd27ef90`, and `7a34d9c2e501`.
-- **Automated tests:** unit operation/lease/executor tests; PostgreSQL integration `tests/integration/test_processing_operation_admission_integration.py`, `test_processing_operation_claim_integration.py`, `test_processing_operation_completion_integration.py`, `test_processing_operation_failure_integration.py`, `test_processing_operation_lease_integration.py`, `test_processing_operation_worker_concurrency_integration.py`, `test_processing_operation_worker_failure_integration.py`, `test_processing_worker_registry_integration.py`, and operator API tests.
-- **Test types/evidence:** unit and PostgreSQL concurrency/lifecycle integration; latest merged-baseline backend suite passed.
-- **Not covered / remaining:** automated failure/retry/fencing tests provide meaningful coverage, but deliberate mid-operation kill-and-restart at the exact baseline is not demonstrated. Process supervision, alerting, and time-series export are documented as deferred. **Verdict rationale:** durable core is evidenced; operational recovery remains partial.
+- **Automated tests:** unit operation/lease/executor tests; PostgreSQL integration `tests/integration/test_processing_operation_admission_integration.py`, `test_processing_operation_claim_integration.py`, `test_processing_operation_completion_integration.py`, `test_processing_operation_failure_integration.py`, `test_processing_operation_lease_integration.py`, `test_processing_operation_worker_concurrency_integration.py`, `test_processing_operation_worker_failure_integration.py::test_worker_process_restart_reclaims_expired_lease`, `test_processing_worker_registry_integration.py`, and operator API tests.
+- **Test types/evidence:** unit and PostgreSQL concurrency/lifecycle integration. The new subprocess case kills a worker after its claim, waits for database lease expiry, then verifies a new process reclaims the operation and persists one PDF extraction.
+- **Not covered / remaining:** the subprocess case covers a synthetic PDF job and lease-based recovery only. Process supervision, alerting, and time-series export are documented as deferred; production watchdog behavior remains unverified. **Verdict rationale:** durable core is evidenced; operational recovery remains partial.
 
 ### M8 — AI Intelligence Integration — PASS
 
@@ -310,7 +311,7 @@ These are separately reported point-in-time results and attempts. They are not r
 | Upload validation, storage, metadata, authorization | M2 tests and storage/auth integrations; request bounds and project/persistent-total/staging quotas under M10; PR #8/#13/#15/#22/#27 browser/runtime runs | Logical admission is enforced and tested, but the browser journey is one owner plus one workspace-denial probe; no operational physical-storage reconciliation/repair or host-volume enforcement is evidenced. |
 | Extraction and supported formats | M3–M5 format detection and PDF/DOCX/XLSX/CSV/TXT services/tests | Tested extraction scope has CI evidence; OCR, scanned PDFs, images, additional spreadsheet formats, and stronger resource isolation are deferred/unverified. |
 | Eight transformations | M6 adapters/engine/API/frontend and integration tests; pair list above | Automated backend/frontend CI passed; PR #8 does not exercise any all-pairs browser acceptance, which remains open. |
-| Durable workflows, retry/recovery, cancellation, concurrency | M7 operations, lease, worker, failure, and concurrency tests | Strong unit/database integration evidence; exact-baseline process-kill recovery and operational supervision not demonstrated. |
+| Durable workflows, retry/recovery, cancellation, concurrency | M7 operations, lease, worker, failure, concurrency, and subprocess restart tests | CI exercises lease expiry and recovery after killing a synthetic worker process; production supervision and operational alerting remain open. |
 | Search/retrieval | M9 search service/API, GIN indexes, project-scoped authorization tests | Lexical behavior has CI evidence; no browser search workflow or corpus-scale performance benchmark. |
 | Authentication/authorization | `tests/unit/test_auth.py`, `tests/integration/test_auth_authorization_integration.py`, workspace-owner tests, PR #8/#13/#15/#22/#27 browser runs | Backend integration covers owner/admin/viewer roles and cross-workspace file/content/extraction/operation/AI denial with indistinguishable 404s; PR #27 adds a second-owner workspace-list 404. Browser coverage beyond that probe, self-registration/password reset/MFA/identity-provider flows, and production enforcement remain unverified. |
 | API contracts and frontend integration | OpenAPI parity, frontend Vitest/build on Node 22/24, retained frontend JUnit, PR #8/#13/#15/#22/#27 browser workflows | Main CI passed the frontend matrix and browser journey; one second-owner workspace-denial check passed, but the journey does not cover all user workflows or prove exhaustive tenant isolation. |
@@ -340,7 +341,6 @@ These are separately reported point-in-time results and attempts. They are not r
 - A generated revision ZIP download verifies artifact retrieval, not reconstruction behavior equivalence or output quality.
 - No account self-registration, password-reset, MFA, or identity-provider flow was established by the reviewed evidence.
 - Modernization is bounded/static analysis, not automatic refactoring; held-out comparative-quality claims remain disabled.
-- `docs/OPERATIONS.md` retains M5-era migration summaries and needs a separate operational-documentation reconciliation; README and Roadmap status now align with the M0–M12 matrix.
 
 ## Prioritized verification sequence
 
@@ -355,7 +355,7 @@ Perform environment-dependent work only in disposable, isolated resources; never
 
 ### Current CI evidence commands and outputs
 
-The commands below are present in `.github/workflows/ci.yml`. Runs `51068147342`, `51107790603`, `51131907952`, `51582953168`, `51592731674`, `51615398012`, `51619736766`, `51628923043`, `51646714002`, and `51669534443` are historical evidence; PR #27 main run `51683372130` is the latest full main CI run recorded here.
+The commands below are present in `.github/workflows/ci.yml`. Runs `51068147342`, `51107790603`, `51131907952`, `51582953168`, `51592731674`, `51615398012`, `51619736766`, `51628923043`, `51646714002`, and `51669534443` are historical evidence; PR #29 main run `51792515952` is the latest full main CI run recorded here, on the unchanged PR #27 code baseline.
 
 ```powershell
 uv lock --check
@@ -410,9 +410,9 @@ uv run pytest -q tests/integration/test_validation_compose_broker_integration.py
 
 The benchmark command reruns synthetic development assertions; it does **not** adjudicate the held-out case. The Playwright command proves only its one synthetic-owner journey, not cross-account isolation, reconstruction equivalence, or formal penetration/container-escape certification. M11's documented isolated deployment and backup commands are in `docs/M11_PRODUCTION_READINESS.md` §§1, 7, and 15; use a unique Compose project and disposable data, and restore only to a new `forgestruct_restore_` target.
 
-## Final acceptance statement (PR #27)
+## Final acceptance statement (latest code-bearing baseline PR #27)
 
-PR #28’s documentation-only main run `51687424949` passed all seven jobs against the same PR #27 code baseline; it does not change the milestone verdicts or the production/independent-evidence gaps below.
+PR #29’s documentation-only main run `51792515952` passed all seven jobs against the same PR #27 code baseline; it does not change the milestone verdicts or the production/independent-evidence gaps below.
 
 At current code-bearing baseline `927fca304d65858a6e9ea50a70382a963ffe74b1`, GitHub Actions run [51683372130](https://github.com/arifxlab/forgestruct/actions/runs/51683372130) passed all seven jobs. The browser test includes a second-owner workspace-project 404 check; it does not establish full multi-user lifecycle coverage. The overall M0–M12 verdict remains **PARTIAL**: **7 PASS, 6 PARTIAL, 0 NOT VERIFIED milestones**. Public production S3/KMS/lifecycle, off-host recovery, physical storage capacity, deployed TLS/network isolation, independent reconstruction adjudication, and container-escape resistance remain unverified. M13 has not started.
 
