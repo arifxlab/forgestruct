@@ -25,7 +25,7 @@ Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criter
 
 | Milestone | Intended capability | Verdict | Principal remaining caveat |
 |---|---|---|---|
-| M0 | Engineering foundation and reproducible development | PARTIAL | Fresh-machine setup is not independently demonstrated; `docs/OPERATIONS.md` still contains M5-era migration summaries. |
+| M0 | Engineering foundation and reproducible development | PARTIAL | Fresh-machine setup is not independently demonstrated. |
 | M1 | Backend foundation, persistence, health, and migrations | PASS | Does not certify public production deployment. |
 | M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PARTIAL | Project, aggregate persistent, and staging logical quotas are enforced; backend cross-tenant denial has integration evidence. Scheduled cleanup, physical storage limits, recovery, deletion/purge, and browser-level cross-account coverage remain open. |
 | M3 | Content-based file-format detection | PASS | Detection is not the same as extraction support. |
