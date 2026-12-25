@@ -105,6 +105,19 @@ def test_supports_custom_max_upload_size() -> None:
     assert settings.max_upload_size_bytes == 52428800
 
 
+def test_txt_parser_resource_limits_have_bounded_overrides() -> None:
+    settings = build_settings()
+
+    assert settings.processing_txt_max_memory_bytes == 536870912
+    assert settings.processing_txt_cpu_limit_seconds == 60
+    with pytest.raises(ValidationError):
+        build_settings(processing_txt_max_memory_bytes=2147483649)
+    with pytest.raises(ValidationError):
+        build_settings(processing_txt_cpu_limit_seconds=601)
+    with pytest.raises(ValidationError):
+        build_settings(processing_txt_timeout_seconds=600.1)
+
+
 def test_project_storage_quota_has_a_safe_default_and_bounded_override() -> None:
     defaults = build_settings()
     custom = build_settings(storage_project_quota_bytes=52428800)

@@ -172,12 +172,15 @@ class Settings(BaseSettings):
     )
 
     # Plain-text processing safety
-    processing_txt_max_input_bytes: int = Field(default=20971520, gt=0)
-    processing_txt_max_output_bytes: int = Field(default=20971520, gt=0)
-    processing_txt_max_lines: int = Field(default=100000, gt=0)
+    processing_txt_max_input_bytes: int = Field(default=20971520, gt=0, le=104857600)
+    processing_txt_max_output_bytes: int = Field(default=20971520, gt=0, le=104857600)
+    processing_txt_max_lines: int = Field(default=100000, gt=0, le=1000000)
+    processing_txt_max_memory_bytes: int = Field(default=536870912, gt=0, le=2147483648)
+    processing_txt_cpu_limit_seconds: int = Field(default=60, gt=0, le=600)
     processing_txt_timeout_seconds: float = Field(
         default=60.0,
         gt=0.0,
+        le=600.0,
         allow_inf_nan=False,
     )
 

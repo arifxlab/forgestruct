@@ -31,6 +31,8 @@ def parser_shutdown_hooks(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(processing_module, "shutdown_pdf_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_docx_parser_executions", drain_parser)
     monkeypatch.setattr(processing_module, "shutdown_xlsx_parser_executions", drain_parser)
+    monkeypatch.setattr(processing_module, "shutdown_txt_parser_executions", drain_parser)
+    monkeypatch.setattr(processing_module, "start_txt_parser_executions", Mock())
     monkeypatch.setattr(
         processing_module,
         "shutdown_transformation_process_executions",
@@ -89,6 +91,9 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
         assert timeout_seconds == settings.processing_pdf_shutdown_drain_seconds
         return 0
 
+    def start_txt_parser_executions() -> None:
+        cleanup_order.append("start-txt")
+
     async def dispose_database() -> None:
         cleanup_order.append("dispose")
 
@@ -96,6 +101,11 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
     monkeypatch.setattr(processing_module, "configure_logging", Mock())
     monkeypatch.setattr("backend.app.workers.processing.signal.signal", set_signal_handler)
     monkeypatch.setattr(processing_module, "ProcessingOperationWorker", FakeWorker)
+    monkeypatch.setattr(
+        processing_module,
+        "start_txt_parser_executions",
+        start_txt_parser_executions,
+    )
     monkeypatch.setattr(
         processing_module,
         "shutdown_pdf_parser_executions",
@@ -113,6 +123,11 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
     )
     monkeypatch.setattr(
         processing_module,
+        "shutdown_txt_parser_executions",
+        shutdown_parser_executions,
+    )
+    monkeypatch.setattr(
+        processing_module,
         "shutdown_transformation_process_executions",
         shutdown_parser_executions,
     )
@@ -123,7 +138,15 @@ async def test_worker_stops_after_signal_without_claiming_again_and_disposes_eng
 
     assert len(worker_calls) == 1
     assert len(signal_changes) == 4
-    assert cleanup_order == ["drain", "drain", "drain", "drain", "dispose"]
+    assert cleanup_order == [
+        "start-txt",
+        "drain",
+        "drain",
+        "drain",
+        "drain",
+        "drain",
+        "dispose",
+    ]
     assert [call.args[2] for call in processing_worker_registry.await_args_list] == [
         WorkerState.READY,
         WorkerState.STOPPING,

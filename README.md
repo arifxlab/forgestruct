@@ -333,9 +333,9 @@ uv run alembic check
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #27 (`927fca3`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #30 (`ede0f38`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
-PR #29 documentation-main run [51792515952](https://github.com/arifxlab/forgestruct/actions/runs/51792515952) passed all seven jobs on the PR #27 code baseline, including the second-owner cross-workspace 404 browser assertion. It also reran backend/frontend checks, Linux parser/transformation runtime acceptance, coordinated restore, backup retention, and the S3-compatible emulator transport. CI does not establish full multi-user lifecycle coverage, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
+PR #30 main run [51794649239](https://github.com/arifxlab/forgestruct/actions/runs/51794649239) passed all seven jobs, including PostgreSQL worker process-restart recovery and the second-owner cross-workspace 404 browser assertion. It also reran backend/frontend checks, Linux parser/transformation runtime acceptance, coordinated restore, backup retention, and the S3-compatible emulator transport. CI does not establish full multi-user lifecycle coverage, production S3/KMS/lifecycle, public HTTPS, container-escape resistance, independent reconstruction quality, or physical storage capacity. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
@@ -362,7 +362,7 @@ PR #29 documentation-main run [51792515952](https://github.com/arifxlab/forgestr
 
 ### Current verification
 
-**Latest code-bearing baseline:** PR #27 (`927fca304d65858a6e9ea50a70382a963ffe74b1`). PR #29 main run [51792515952](https://github.com/arifxlab/forgestruct/actions/runs/51792515952) passed all seven jobs on the unchanged code baseline. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey with a second-owner workspace-denial probe; the coordinated restore drill verified a synthetic database row and matching storage/staging data; retention tests protected the minimum set and aborted on corrupt bundles; the S3-compatible emulator round trip published, downloaded, and restored a bundle.
+**Latest code-bearing baseline:** PR #30 (`ede0f38e635b160e072d4e6b10c017c0a5615f5b`). PR #30 main run [51794649239](https://github.com/arifxlab/forgestruct/actions/runs/51794649239) passed all seven jobs, including worker process-restart recovery. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E passed one synthetic-owner journey with a second-owner workspace-denial probe; the coordinated restore drill verified a synthetic database row and matching storage/staging data; retention tests protected the minimum set and aborted on corrupt bundles; the S3-compatible emulator round trip published, downloaded, and restored a bundle.
 
 These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including worker supervision, public HTTPS, broader cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
 

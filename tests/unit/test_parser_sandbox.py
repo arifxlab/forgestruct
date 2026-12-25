@@ -12,6 +12,7 @@ import pytest
 from backend.app.services.parser_sandbox import (
     apply_office_parser_sandbox,
     apply_pdf_parser_sandbox,
+    apply_text_parser_sandbox,
     apply_transformation_sandbox,
     prevent_parent_process_inspection,
 )
@@ -32,6 +33,15 @@ def _apply_sandbox(source_path: str, result_path: str, parser_kind: str, cpu_sec
             cpu_seconds=cpu_seconds,
             output_bytes=4096,
             file_size_bytes=scratch_file_limit,
+        )
+        return
+    if parser_kind == "text":
+        apply_text_parser_sandbox(
+            Path(source_path),
+            Path(result_path),
+            memory_bytes=_MEMORY_LIMIT_BYTES,
+            cpu_seconds=cpu_seconds,
+            output_bytes=4096,
         )
         return
     apply_sandbox = (
@@ -159,7 +169,7 @@ def _cpu_limit_probe(source_path: str, result_path: str, parser_kind: str) -> No
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel sandbox controls are required")
-@pytest.mark.parametrize("parser_kind", ["pdf", "office", "transformation"])
+@pytest.mark.parametrize("parser_kind", ["pdf", "office", "text", "transformation"])
 def test_parser_sandbox_enforces_filesystem_network_memory_and_output_limits(
     tmp_path: Path,
     parser_kind: str,
@@ -214,7 +224,7 @@ def test_parser_sandbox_enforces_filesystem_network_memory_and_output_limits(
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux kernel CPU limits are required")
-@pytest.mark.parametrize("parser_kind", ["pdf", "office", "transformation"])
+@pytest.mark.parametrize("parser_kind", ["pdf", "office", "text", "transformation"])
 def test_parser_sandbox_terminates_cpu_bound_child(
     tmp_path: Path,
     parser_kind: str,
