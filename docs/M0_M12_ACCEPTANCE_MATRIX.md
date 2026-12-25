@@ -9,8 +9,8 @@
 - **Audit workspace:** `C:\Projects\forgestruct-m0-m12-next-20261225`, branch `junie/m0-m12-next-20261225`, created from verified `origin/main`. This increment adds M10 TXT parser isolation and reconciles acceptance documentation.
 - **PR #18 matrix refresh:** reconciled M0–M12 evidence against the PR #17 code baseline; no application code was changed.
 - **Scope:** reconcile M0–M12 acceptance evidence, including implementation, automated CI execution, supplemental manual/operational records, known limitations, and follow-up verification.
-- **Current worktree:** `junie/m0-m12-next-20261225`, based on PR #30 main. The new TXT Linux sandbox probes await backend CI; no production services or credentials are used.
-- **Verification scope:** PR #30 post-merge run `51794649239` verifies the prior baseline, including M7 worker restart recovery. TXT Linux enforcement and production runtime behavior remain unverified.
+- **Current worktree:** `junie/m0-m12-next-20261225`, based on PR #30 main. PR #31 backend CI run `51800120676` executed the new TXT Linux sandbox probes; no production services or credentials were used.
+- **Verification scope:** PR #30 post-merge run `51794649239` verifies M7 worker restart recovery; PR #31 run `51800120676` verifies TXT Linux sandbox enforcement. Production runtime behavior remains unverified.
 
 This matrix distinguishes implementation/configuration presence, automated CI evidence, manual or operational acceptance evidence, and production certification. A green CI job proves only the checks it actually ran; skips are not passes, and no CI or supplemental evidence here certifies production deployment or security boundaries.
 
@@ -35,7 +35,7 @@ Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criter
 | M7 | Durable asynchronous processing, leases, retries, recovery, cancellation | PARTIAL | PR #30 CI verified PostgreSQL process-kill/restart recovery; operational supervision, alerting, and time-series export remain unverified. |
 | M8 | Optional provider-independent AI analysis | PASS | Live provider/account behavior and an authenticated browser AI workflow are not demonstrated. |
 | M9 | Authenticated project-scoped lexical search | PASS | No production-corpus load/latency benchmark or authenticated browser search journey. |
-| M10 | Security, reliability, bounds, and scale | PARTIAL | PDF/Office/transformation isolation and project/persistent/staging logical quotas have CI evidence; TXT Linux enforcement awaits this increment's CI. Production enforcement, formal security review, physical capacity, and load testing remain open. |
+| M10 | Security, reliability, bounds, and scale | PARTIAL | PDF/Office/transformation isolation, TXT Linux probes, and project/persistent/staging logical quotas have CI evidence. Production enforcement, formal security review, physical capacity, and load testing remain open. |
 | M11 | Self-hosted deployment and operator readiness | PARTIAL | Coordinated restore, retention CLI, and S3-compatible emulator transport have CI evidence; public HTTPS, production S3/KMS/lifecycle, off-host operational retention, and production restore remain unverified. |
 | M12 | Reconstruction workflow and bounded modernization analysis | PARTIAL | Six Docker/broker tests and an authenticated browser journey with a second-owner cross-workspace denial passed in ephemeral-runner CI; deployed VM/TLS boundaries, full cross-account browser coverage, held-out adjudication, and behavior equivalence remain open. |
 
@@ -275,7 +275,7 @@ These are separately reported point-in-time results and attempts. They are not r
 
 - **Acceptance intent:** enforce request/upload/parser bounds, authorization, safe errors/logging, database-backed lifecycle reliability, and bounded operational metrics.
 - **Implementation:** `RequestBodyLimitMiddleware`, authentication/role checks, API error/logging controls, Linux PDF/Office/TXT parser and transformation process isolation, project and aggregate logical persistent-storage quotas, parser/query bounds, health and metrics. CSV extraction remains in-process with cooperative bounds. Migration `b7e91f36c4ad` records persistent-object byte sizes.
-- **Automated tests/evidence:** existing request/config/auth/health, PDF/Office/transformation adversarial, quota, restore, and retention checks have CI evidence. TXT child-process behavior passes Windows unit tests; its Linux sandbox probes await this increment's CI. PostgreSQL worker-restart recovery passed PR #30 main CI; Windows local unit tests cannot verify Linux enforcement. Frontend `npm audit` passed on Node `22.12.0` and `24.x`; recurring Python lockfile scanning uses checksum-verified OSV-Scanner `v2.8.0`. CI remains distinct from production certification or future-vulnerability guarantees.
+- **Automated tests/evidence:** existing request/config/auth/health, PDF/Office/transformation adversarial, quota, restore, and retention checks have CI evidence. TXT child-process behavior passes Windows unit tests; its Linux sandbox probes passed PR #31 backend CI run `51800120676`. PostgreSQL worker-restart recovery passed PR #30 main CI; production enforcement remains unverified. Frontend `npm audit` passed on Node `22.12.0` and `24.x`; recurring Python lockfile scanning uses checksum-verified OSV-Scanner `v2.8.0`. CI remains distinct from production certification or future-vulnerability guarantees.
 - **Not covered / remaining:** no formal penetration test or container-escape certification; logical quotas do not bound staging or physical host volume usage; malware scanning, global API rate limiting, and representative load/capacity benchmarking remain absent. **Verdict rationale:** PARTIAL.
 
 ### M11 — Production Readiness and Release — PARTIAL
@@ -310,7 +310,7 @@ These are separately reported point-in-time results and attempts. They are not r
 |---|---|---|
 | Project/workspace and file lifecycle | M2 registration, content, storage, authorization, deletion/purge APIs/services and integration tests; PR #8/#13/#15/#22/#27 authenticated/runtime evidence | Project, aggregate persistent, and staging logical quotas and reconstruction storage accounting have CI evidence; backend cross-tenant API denial and one browser workspace-denial probe have evidence. Scheduled cleanup, reconciliation, controlled interruption recovery, deletion/purge browser flow, physical-volume limits, and full multi-user browser coverage remain open. |
 | Upload validation, storage, metadata, authorization | M2 tests and storage/auth integrations; request bounds and project/persistent-total/staging quotas under M10; PR #8/#13/#15/#22/#27 browser/runtime runs | Logical admission is enforced and tested, but the browser journey is one owner plus one workspace-denial probe; no operational physical-storage reconciliation/repair or host-volume enforcement is evidenced. |
-| Extraction and supported formats | M3–M5 format detection and PDF/DOCX/XLSX/CSV/TXT services/tests | TXT child isolation and its Linux probes await CI; CSV retains cooperative in-process bounds. OCR, scanned PDFs, images, and additional spreadsheet formats remain unsupported. |
+| Extraction and supported formats | M3–M5 format detection and PDF/DOCX/XLSX/CSV/TXT services/tests | TXT child isolation and Linux probes passed PR #31 backend CI; CSV retains cooperative in-process bounds. OCR, scanned PDFs, images, and additional spreadsheet formats remain unsupported. |
 | Eight transformations | M6 adapters/engine/API/frontend and integration tests; pair list above | Automated backend/frontend CI passed; PR #8 does not exercise any all-pairs browser acceptance, which remains open. |
 | Durable workflows, retry/recovery, cancellation, concurrency | M7 operations, lease, worker, failure, concurrency, and subprocess restart tests | PR #30 CI verified process-kill/restart recovery; production supervision and operational alerting remain open. |
 | Search/retrieval | M9 search service/API, GIN indexes, project-scoped authorization tests | Lexical behavior has CI evidence; no browser search workflow or corpus-scale performance benchmark. |
@@ -336,7 +336,7 @@ These are separately reported point-in-time results and attempts. They are not r
 
 - No representative throughput, latency, load, or capacity test.
 - No scheduled staging retention or automated periodic storage reconciliation; operational repair and alternate storage backends are not present.
-- CSV extraction remains cooperatively bounded in-process; TXT child-process kernel enforcement awaits Linux CI.
+- CSV extraction remains cooperatively bounded in-process; production TXT enforcement is not demonstrated.
 - Production cloud encryption/replication, scheduled backup/retention, and production restore remain unverified. PR #20 adds a local dry-run-first prune command, and PR #24 tests S3-compatible transport against an emulator; neither configures a production scheduler or cloud bucket policy.
 - The baseline has one authenticated synthetic-owner browser journey (PR #8 and #13); multi-user tenant isolation, complete lifecycle, all-pairs transformations, and search/AI browser workflows are not demonstrated.
 - A generated revision ZIP download verifies artifact retrieval, not reconstruction behavior equivalence or output quality.
