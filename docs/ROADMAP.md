@@ -89,7 +89,7 @@ Establish a reproducible development environment and maintainable repository.
 
 ### Remaining
 
-- Verify a clean-checkout installation on a fresh machine without relying on an existing `.venv`, `node_modules`, or running processes; current setup, migration, and acceptance wording is reconciled across README, Roadmap, Operations, Security, and the acceptance matrix.
+- Verify a clean-checkout installation on an independently provisioned machine without relying on an existing `.venv`, `node_modules`, or running processes. A same-host PR #38 worktree install passed local checks but did not exercise a clean Compose startup or independent environment; current status wording is reconciled across project documentation.
 
 ## 6. M1 — Backend Foundation
 
@@ -472,7 +472,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 **M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-The latest merged-main CI run recorded here, `51820786784`, passed all seven jobs against PR #37's merge commit, including viewer read/write authorization, membership revocation, post-revocation 404s, CSV Linux sandbox enforcement, PostgreSQL-backed CSV processing, TXT enforcement, worker process-restart recovery, backend/frontend checks, dependency security, and the coordinated database/storage/staging restore drill. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
+The latest merged-main CI run recorded here, `51837245697`, passed all seven jobs against PR #41's merge commit, including viewer read/write authorization, membership revocation, TXT purge, CSV Linux sandbox enforcement, PostgreSQL-backed CSV processing, worker process-restart recovery, backend/frontend checks, dependency security, and the coordinated database/storage/staging restore drill. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
 
@@ -482,7 +482,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #37 main run `51820786784` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
+PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
 
 ## 18. Delivery Strategy
 
