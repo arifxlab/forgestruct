@@ -1,4 +1,7 @@
+import asyncio
 import hashlib
+import os
+import sys
 from collections.abc import AsyncGenerator
 from dataclasses import dataclass
 from datetime import datetime
@@ -13,6 +16,7 @@ from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import FileAssetStatus, ProcessingOperationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
@@ -51,6 +55,44 @@ def build_pdf_with_marker(marker: str) -> bytes:
     output = BytesIO()
     writer.write(output)
     return output.getvalue() + f"\n% {marker}\n".encode()
+
+
+_WORKER_RESTART_CHILD_SCRIPT = """
+import asyncio
+import os
+from pathlib import Path
+
+from backend.app.core.config import get_settings
+from backend.app.db.session import AsyncSessionFactory
+from backend.app.services import processing_operation_executor
+from backend.app.services.processing_operation_worker import ProcessingOperationWorker
+
+
+async def block_pdf_extraction(*args: object, **kwargs: object) -> None:
+    Path(os.environ["FORGESTRUCT_WORKER_TEST_STARTED_FILE"]).touch()
+    await asyncio.Event().wait()
+
+
+async def main() -> None:
+    if os.environ["FORGESTRUCT_WORKER_TEST_BLOCK"] == "1":
+        processing_operation_executor.extract_file_asset_pdf = block_pdf_extraction
+
+    settings = get_settings().model_copy(
+        update={"storage_local_path": os.environ["FORGESTRUCT_WORKER_TEST_STORAGE_ROOT"]}
+    )
+    worker = ProcessingOperationWorker(
+        AsyncSessionFactory,
+        settings,
+        worker_id=os.environ["FORGESTRUCT_WORKER_TEST_ID"],
+    )
+    result = await worker.run_once()
+    if os.environ["FORGESTRUCT_WORKER_TEST_BLOCK"] == "0":
+        if result is None or result.outcome.value != "completed":
+            raise RuntimeError("restarted worker did not complete the expired operation")
+
+
+asyncio.run(main())
+"""
 
 
 def processing_settings(storage_root: Path) -> Settings:
@@ -319,4 +361,122 @@ async def test_worker_persists_permanent_malformed_pdf_failure(
         assert operation.last_error == "The PDF could not be parsed as a valid document."
         assert document_marker not in operation.last_error
     finally:
+        await cleanup_stored_pdf_operation(fixture)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_worker_process_restart_reclaims_expired_lease(tmp_path: Path) -> None:
+    storage_root = tmp_path / "permanent-storage"
+    staging_root = tmp_path / "staging"
+    fixture = await create_stored_pdf_operation(
+        build_pdf_with_marker("worker-restart-recovery"),
+        storage_root=storage_root,
+        staging_root=staging_root,
+        filename="worker-restart.pdf",
+    )
+    started_file = tmp_path / "worker-started"
+    repo_root = Path(__file__).resolve().parents[2]
+    first_worker_id = f"worker-restart-killed-{uuid4()}"
+    second_worker_id = f"worker-restart-recovered-{uuid4()}"
+    worker_environment = os.environ.copy()
+    worker_environment.update(
+        {
+            "FORGESTRUCT_WORKER_TEST_STARTED_FILE": str(started_file),
+            "FORGESTRUCT_WORKER_TEST_STORAGE_ROOT": str(storage_root),
+            "PROCESSING_WORKER_LEASE_SECONDS": "5",
+            "PROCESSING_WORKER_LEASE_RENEWAL_SECONDS": "4",
+        }
+    )
+    first_worker: asyncio.subprocess.Process | None = None
+    restarted_worker: asyncio.subprocess.Process | None = None
+
+    try:
+        first_environment = worker_environment | {
+            "FORGESTRUCT_WORKER_TEST_BLOCK": "1",
+            "FORGESTRUCT_WORKER_TEST_ID": first_worker_id,
+        }
+        first_worker = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _WORKER_RESTART_CHILD_SCRIPT,
+            cwd=repo_root,
+            env=first_environment,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        loop = asyncio.get_running_loop()
+        start_deadline = loop.time() + 15
+        while not started_file.exists() and first_worker.returncode is None:
+            if loop.time() >= start_deadline:
+                break
+            await asyncio.sleep(0.05)
+
+        assert started_file.exists(), (
+            "worker subprocess did not enter the claimed PDF extraction; "
+            f"exit code: {first_worker.returncode}"
+        )
+        async with AsyncSessionFactory() as session:
+            claimed_operation = await session.get(ProcessingOperation, fixture.operation_id)
+        assert claimed_operation is not None
+        assert claimed_operation.status == ProcessingOperationStatus.PROCESSING
+        assert claimed_operation.attempt_count == 1
+        assert claimed_operation.lease_owner == first_worker_id
+        assert claimed_operation.lease_expires_at is not None
+
+        first_worker.kill()
+        await asyncio.wait_for(first_worker.wait(), timeout=10)
+        assert first_worker.returncode != 0
+
+        lease_deadline = loop.time() + 15
+        lease_expired = False
+        while loop.time() < lease_deadline:
+            async with AsyncSessionFactory() as session:
+                operation = await session.get(ProcessingOperation, fixture.operation_id)
+                database_now = await session.scalar(select(func.clock_timestamp()))
+            assert operation is not None
+            assert database_now is not None
+            if (
+                operation.lease_expires_at is not None
+                and operation.lease_expires_at <= database_now
+            ):
+                lease_expired = True
+                break
+            await asyncio.sleep(0.05)
+        assert lease_expired, "killed worker lease did not expire within the bounded wait"
+
+        second_environment = worker_environment | {
+            "FORGESTRUCT_WORKER_TEST_BLOCK": "0",
+            "FORGESTRUCT_WORKER_TEST_ID": second_worker_id,
+        }
+        restarted_worker = await asyncio.create_subprocess_exec(
+            sys.executable,
+            "-c",
+            _WORKER_RESTART_CHILD_SCRIPT,
+            cwd=repo_root,
+            env=second_environment,
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.DEVNULL,
+        )
+        exit_code = await asyncio.wait_for(restarted_worker.wait(), timeout=45)
+        assert exit_code == 0
+
+        operation, _, _ = await read_persisted_state(fixture, storage_root=storage_root)
+        assert operation.status == ProcessingOperationStatus.COMPLETED
+        assert operation.attempt_count == 2
+        assert operation.lease_owner is None
+        assert operation.lease_expires_at is None
+        async with AsyncSessionFactory() as session:
+            extraction_count = await session.scalar(
+                select(func.count())
+                .select_from(PdfExtraction)
+                .where(PdfExtraction.file_asset_id == fixture.asset_id)
+            )
+        assert extraction_count == 1
+    finally:
+        for worker_process in (first_worker, restarted_worker):
+            if worker_process is None:
+                continue
+            if worker_process.returncode is None:
+                worker_process.kill()
+            await asyncio.wait_for(worker_process.wait(), timeout=10)
         await cleanup_stored_pdf_operation(fixture)
