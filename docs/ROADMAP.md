@@ -278,7 +278,7 @@ Expand file intelligence beyond the initial PDF implementation.
 - Workbook properties, 1900/1904 date system, ordered worksheet names/visibility/observed bounds, and typed non-empty/formula cell extraction.
 - Formula text and optional workbook-stored cached results are preserved; formulas are not executed or calculated.
 - Durable admission, worker execution, operation-generic lease renewal, fenced batched persistence, authorized result retrieval, and keyset-paginated cell retrieval reuse the existing processing lifecycle.
-- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and process wall-time bounds. Under M10, PDF/DOCX/XLSX/TXT/CSV parser children and registered transformations use the shared Linux sandbox; TXT probes passed PR #31 main CI, and CSV probes await PR #32 Linux CI. Non-Linux runs/production escape boundaries are not certified.
+- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and process wall-time bounds. Under M10, PDF/DOCX/XLSX/TXT/CSV parser children and registered transformations use the shared Linux sandbox; TXT probes passed PR #31 main CI, and CSV probes await PR #33 Linux CI. Non-Linux runs/production escape boundaries are not certified.
 - Unit, package-security, API, tenant-isolation, cancellation, stale-lease, persistence, and PDF/DOCX regression coverage.
 
 ### Delivered in Sprint 21
@@ -435,13 +435,13 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Preserved bounded upload staging, format/archive/parser work, search pagination, PostgreSQL-backed operation state, idempotency, leases, fencing, retries, deletion, and purge behavior.
 - Kept PostgreSQL as the source of truth; Redis/Celery remain execution and health infrastructure.
 - Preserved liveness/readiness separation, allowlisted structured logs, request IDs, sanitized errors, and authenticated aggregate metrics.
-- Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, TXT, CSV, and registered transformations, reusing one sandbox implementation. TXT enforcement passed PR #31 main CI run `51802255526`; CSV enforcement awaits PR #32 Linux CI.
+- Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, TXT, CSV, and registered transformations, reusing one sandbox implementation. TXT enforcement passed PR #31 main CI run `51802255526`; CSV enforcement awaits PR #33 Linux CI.
 - Added persistent-object byte accounting, project and aggregate persistent quotas, a global staging reservation cap, fail-closed handling for unknown sizes, and an operator reconciliation path.
 - PR #22 main CI run `51646714002` passed all seven jobs, including the full backend suite, staging reservation concurrency, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
 ### Known limitations
 
-- CSV extraction uses a bounded child process with finite parser/resource limits; Linux sandbox enforcement awaits PR #32 CI.
+- CSV extraction uses a bounded child process with finite parser/resource limits; Linux sandbox enforcement awaits PR #33 CI.
 - Persistent-object quotas cover database-known assets and intents; staging quota covers incoming/ready reservations. Multipart/temp spooling and physical host-volume limits are not enforced.
 - No malware scanning, automated staging-retention schedule, or global API rate limiter.
 - No representative performance/load benchmark, formal penetration test, or container-escape certification was run.
@@ -472,7 +472,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 **M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-The latest merged-main CI run recorded here, `51802255526`, passed all seven jobs against PR #31's merge commit, including TXT Linux sandbox enforcement, the PostgreSQL worker process-restart recovery test, backend/frontend checks, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. The current PR #32 increment adds CSV child-process isolation; its Linux enforcement awaits CI. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
+The latest merged-main CI run recorded here, `51802255526`, passed all seven jobs against PR #31's merge commit, including TXT Linux sandbox enforcement, the PostgreSQL worker process-restart recovery test, backend/frontend checks, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. The current PR #33 increment adds CSV child-process isolation; its Linux enforcement awaits CI. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
 
@@ -482,7 +482,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, and PR #31 added TXT parser-process isolation and refreshed acceptance evidence. PR #31 main run `51802255526` passed all seven jobs, including recovery and Linux TXT enforcement. PR #32 adds CSV child-process isolation with Linux verification pending. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
+PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, and PR #31 added TXT parser-process isolation and refreshed acceptance evidence. PR #31 main run `51802255526` passed all seven jobs, including recovery and Linux TXT enforcement. PR #33 adds CSV child-process isolation with Linux verification pending. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
 
 ## 18. Delivery Strategy
 
