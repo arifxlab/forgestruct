@@ -428,7 +428,7 @@ test("authenticates, processes files, verifies roles, and completes file purge",
   expect(refreshedFileList.payload.items?.some(
     (item) => item.original_filename === "private-notes.txt",
   )).toBe(true);
-  await expect(page.getByText("private-notes.txt", { exact: true })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: "private-notes.txt", exact: true })).toBeVisible();
 
   const deletionResponsePromise = page.waitForResponse((response) => {
     const request = response.request();
@@ -449,7 +449,7 @@ test("authenticates, processes files, verifies roles, and completes file purge",
     page.getByText("Stored file content and derived data have been removed.", { exact: true }),
   ).toBeVisible();
   await page.getByRole("link", { name: "Back to project files" }).click();
-  await expect(page.getByText("private-notes.txt", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("rowheader", { name: "private-notes.txt", exact: true })).toHaveCount(0);
 
   const purgedOwnerResourceStatuses = await page.evaluate(async ({ fileAssetId, accessToken }) => {
     const headers = { Authorization: `Bearer ${accessToken}` };
