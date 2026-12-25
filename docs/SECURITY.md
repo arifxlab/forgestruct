@@ -3,7 +3,7 @@
 **Document:** Security Architecture and Threat Model
 **Version:** 0.1
 **Status:** Implemented controls with documented deferred risks
-**Last Updated:** 2026-12-07
+**Last Updated:** 2026-12-25
 
 ---
 
@@ -201,7 +201,7 @@ Process isolation is a security boundary, not merely a performance optimization.
 
 An XLSX file is an untrusted ZIP package. Detection checks the spreadsheet main-part content type and workbook/worksheet relationships, while extraction repeats independent validation of package content types and targets, duplicate entries, unsafe paths, encryption flags, external relationships, entry count, compressed input bytes, declared and observed expanded bytes, XML depth, shared-string size, physical cells, coordinates, individual content, output, and elapsed wait. No relationship to an external resource is followed, and no archive member is extracted to a filesystem path. DOCX, XLSM, XLTX, XLSB, and arbitrary ZIP packages are not treated as supported XLSX.
 
-XLSX formulas are retained as text but never evaluated. A cached result, when present, is only the value stored in the workbook and may be stale; absence is represented explicitly. The parser uses `openpyxl` in read-only mode for workbook metadata/date-system access and streams worksheet XML, but read-only mode still loads shared strings and workbook-level structures. Application-level byte/cell/time limits and a bounded thread pool are not hard CPU/RSS isolation, a sandbox, or a mechanism to forcibly terminate a Python thread. Deploy OS/container restrictions if stronger guarantees are required.
+XLSX formulas are retained as text but never evaluated. A cached result, when present, is only the value stored in the workbook and may be stale; absence is represented explicitly. The parser uses `openpyxl` in read-only mode for workbook metadata/date-system access and streams worksheet XML, but read-only mode still loads shared strings and workbook-level structures. PDF, DOCX, and XLSX parsing runs in bounded child processes; on Linux, the shared Landlock/seccomp sandbox and CPU, address-space, file-size, and descriptor limits are enforced. The child boundary does not create a separate VM/container or certify resistance to kernel/container escapes. TXT also runs in a bounded child using the shared sandbox, but its Linux enforcement tests are pending CI. CSV extraction remains in-process and relies on cooperative application limits; it has no child-process kernel boundary.
 
 ### 5.5 Denial of Service
 
@@ -626,15 +626,18 @@ Before the first production release:
 
 ## 16. Document Status
 
-**Status:** Active security baseline; Sprint 9 controls implemented with deferred risks.
+**Status:** Active security baseline with implemented controls and documented deferred risks.
 
 **Implementation status:** Partial. Local storage controls, bounded uploads,
 password authentication, signed access tokens, workspace membership roles,
-tenant route authorization, safe 404 behavior, structured logging, and
-process-isolated PDF wall-time enforcement plus bounded DOCX/XLSX package and
-parser limits are implemented and covered by tests. Password recovery, MFA,
-external identity providers, hard memory/CPU quotas, OS sandboxing, and
-production audit/retention controls remain unimplemented.
+tenant route authorization, safe 404 behavior, structured logging, Linux
+PDF/Office parser and transformation sandboxes, and persistent/staging logical
+quotas have CI evidence. TXT parsing now uses a bounded child process and the
+shared Linux sandbox; its Linux enforcement tests are pending CI. CSV extraction
+remains in-process with cooperative limits. Production enforcement, physical
+volume quotas, container-escape resistance, formal penetration testing, password
+recovery, MFA, external identity providers, and production audit/retention
+controls remain unverified or unimplemented.
 
 This threat model will evolve as the authentication model, additional storage providers, adapter runtime, and deployment architecture become concrete.
 
@@ -645,6 +648,6 @@ Security requirements must be translated into implementation tasks and automated
 - `pwdlib` Argon2id hashes passwords; plaintext is never persisted. The operator bootstrap and user-provisioning scripts accept secrets through environment variables and never echo passwords.
 - PyJWT signs HS256 access tokens. Verification restricts the allowed algorithm and validates signature, issuer, `exp`, `iat`, `sub`, and access-token type; each request checks that the user remains active.
 - Users receive access only through a workspace membership. `owner` and `admin` manage membership; `member` and `viewer` are not managers, and `viewer` cannot write. Admins cannot grant owner/admin; the final owner cannot be removed or demoted.
-- Project upload and status, file metadata, processing-operation polling, PDF/DOCX/XLSX extraction admission/results, and workspace membership endpoints are protected. XLSX worksheet/cell lookup is scoped through the requested asset; cross-tenant/unknown resource IDs share a generic 404 response.
+- Project upload and status, file metadata, processing-operation polling, PDF/DOCX/XLSX/TXT extraction admission/results, and workspace membership endpoints are protected. XLSX worksheet/cell lookup is scoped through the requested asset; cross-tenant/unknown resource IDs share a generic 404 response.
 - Structured logs emit an event and an allowlist of operational identifiers only. They do not serialize raw messages, arguments, exceptions, traceback, or arbitrary `extra` fields. Deployments must not attach an alternate raw-record handler.
-- PDF parsing has a spawned-process wall-time boundary plus configured input/page/output limits. DOCX and XLSX parser threads have bounded admission and application limits but cannot be forcibly terminated; XLSX `read_only=True` is not a hard memory cap. No OS-level memory cap, CPU quota, or syscall/filesystem sandbox is claimed. See `docs/OPERATIONS.md` for exact behavior and remaining risks.
+- PDF, DOCX, XLSX, and registered deterministic transformations use bounded child processes with Linux Landlock/seccomp, CPU, address-space, file-size, descriptor, filesystem, network, and wall-time controls; the Linux enforcement tests for these paths have CI evidence. TXT parsing also uses a bounded child and the shared sandbox, but its Linux probes await CI. CSV extraction remains in-process with cooperative limits. Non-Linux development runs do not provide Linux kernel controls. These per-child bounds do not establish production enforcement, physical host-volume quotas, separate VM/container isolation, or container-escape resistance; see `docs/OPERATIONS.md` for configuration and lifecycle details.

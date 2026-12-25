@@ -74,8 +74,8 @@ It records the intended system behavior and distinguishes implemented capabiliti
 |---|---|---|---|
 | FR-030 | The platform shall extract content from explicitly supported formats. | P1 | Partial |
 | FR-031 | Extracted content shall retain relevant structural information. | P1 | Implemented for PDF pages, ordered DOCX body blocks, and XLSX worksheets/cells |
-| FR-032 | Extraction failures shall produce structured error information. | P0 | Implemented for PDF, DOCX, and XLSX worker failures with stable format-specific codes |
-| FR-033 | Extraction shall respect configured resource limits. | P0 | Partial; PDF/DOCX/XLSX application limits apply; no hard memory/CPU cap, and timed-out parser threads cannot be forcibly stopped |
+| FR-032 | Extraction failures shall produce structured error information. | P0 | Implemented for PDF, DOCX, XLSX, and TXT worker failures with stable format-specific codes |
+| FR-033 | Extraction shall respect configured resource limits. | P0 | Partial; PDF/DOCX/XLSX/TXT use bounded child processes, with TXT Linux enforcement pending CI; CSV remains cooperatively bounded in-process, and production enforcement is unverified |
 | FR-034 | The platform shall distinguish empty content from failed extraction. | P1 | Implemented for PDF pages, empty DOCX bodies, and empty XLSX worksheets |
 | FR-035 | The platform shall support extraction metadata and provenance. | P2 | Partial; PDF/DOCX/XLSX properties are retained, versioning remains planned |
 | FR-036 | The platform shall persist normalized PDF extraction results. | P0 | Implemented |
@@ -188,7 +188,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | ID | Requirement | Status |
 |---|---|---|
 | NFR-030 | Blocking PDF extraction shall not execute directly on the asynchronous event loop. | Implemented |
-| NFR-031 | File processing shall enforce configurable resource and execution limits. | Partial; PDF uses a child process with bounded termination attempts. DOCX/XLSX parser threads may continue after caller timeout or cancellation and retain their temporary input and parser capacity until exit. No hard CPU or memory isolation is provided. |
+| NFR-031 | File processing shall enforce configurable resource and execution limits. | Partial; PDF, DOCX, XLSX, and TXT use child processes with Linux controls (TXT enforcement awaits CI); CSV remains cooperatively bounded in-process, and production enforcement is unverified. |
 | NFR-032 | Large workloads shall support background processing. | Planned |
 | NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in PDF, DOCX, and XLSX asset processing workflows |
 | NFR-034 | Ordinary API request bodies shall be bounded before application parsing. | Implemented; 1 MiB default, configurable up to 16 MiB |

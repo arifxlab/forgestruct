@@ -188,7 +188,9 @@ from backend.app.services.txt_asset_extraction import extract_file_asset_txt
 from backend.app.services.txt_extraction import (
     TxtExtractionResult,
     TxtMalformedError,
+    TxtParserAdmissionClosedError,
     TxtParserOverloadedError,
+    TxtProcessingInfrastructureError,
     TxtResourceLimitError,
     TxtSourceIntegrityError,
     TxtUnsupportedEncodingError,
@@ -572,11 +574,17 @@ def _classify_failure(
         )
 
     if operation_type == ProcessingOperationType.TXT_EXTRACTION:
-        if isinstance(error, TxtParserOverloadedError):
+        if isinstance(error, (TxtParserOverloadedError, TxtParserAdmissionClosedError)):
             return (
                 ProcessingFailureDisposition.RETRYABLE,
                 "TXT_PARSER_OVERLOADED",
                 "Text parser capacity is temporarily unavailable.",
+            )
+        if isinstance(error, TxtProcessingInfrastructureError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "TXT_PROCESSING_INFRASTRUCTURE_ERROR",
+                "Text parser isolation failed temporarily.",
             )
         if isinstance(error, TxtResourceLimitError):
             return (

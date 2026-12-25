@@ -29,6 +29,10 @@ from backend.app.services.transformation_process import (
     shutdown_transformation_process_executions,
     start_transformation_process_executions,
 )
+from backend.app.services.txt_extraction import (
+    shutdown_txt_parser_executions,
+    start_txt_parser_executions,
+)
 from backend.app.services.xlsx_extraction import (
     shutdown_xlsx_parser_executions,
     start_xlsx_parser_executions,
@@ -122,6 +126,7 @@ async def run_worker() -> None:
     settings = get_settings()
     start_docx_parser_executions()
     start_xlsx_parser_executions()
+    start_txt_parser_executions()
     start_transformation_process_executions()
     configure_logging(settings.app_log_level)
     worker_id = str(uuid4())
@@ -194,6 +199,7 @@ async def run_worker() -> None:
         for parser_name, shutdown_parser in (
             ("DOCX", shutdown_docx_parser_executions),
             ("XLSX", shutdown_xlsx_parser_executions),
+            ("TXT", shutdown_txt_parser_executions),
         ):
             try:
                 remaining = await shutdown_parser(settings.processing_pdf_shutdown_drain_seconds)

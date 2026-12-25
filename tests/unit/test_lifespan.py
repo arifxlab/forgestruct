@@ -32,6 +32,9 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     def start_xlsx_parser_executions() -> None:
         events.append("start-xlsx")
 
+    def start_txt_parser_executions() -> None:
+        events.append("start-txt")
+
     def start_transformation_process_executions() -> None:
         events.append("start-transformations")
 
@@ -60,6 +63,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     )
     monkeypatch.setattr(
         lifespan_module,
+        "start_txt_parser_executions",
+        start_txt_parser_executions,
+    )
+    monkeypatch.setattr(
+        lifespan_module,
         "start_transformation_process_executions",
         start_transformation_process_executions,
     )
@@ -80,6 +88,11 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     )
     monkeypatch.setattr(
         lifespan_module,
+        "shutdown_txt_parser_executions",
+        lambda timeout: shutdown_parser_executions("txt", timeout),
+    )
+    monkeypatch.setattr(
+        lifespan_module,
         "shutdown_transformation_process_executions",
         lambda timeout: shutdown_parser_executions("transformations", timeout),
     )
@@ -92,11 +105,13 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
     assert events == [
         "start-docx",
         "start-xlsx",
+        "start-txt",
         "start-transformations",
         "running",
         "drain-pdf",
         "drain-docx",
         "drain-xlsx",
+        "drain-txt",
         "drain-transformations",
         "redis",
         "database",
