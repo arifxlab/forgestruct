@@ -45,7 +45,7 @@ Security and runtime settings:
 | `PROCESSING_DOCX_MAX_OUTPUT_BYTES` | `20971520` | Maximum extracted metadata and text/table-cell UTF-8 bytes (20 MiB) |
 | `PROCESSING_DOCX_MAX_BLOCKS` | `100000` | Maximum ordered paragraphs, headings, and tables |
 | `PROCESSING_DOCX_MAX_TABLE_CELLS` | `100000` | Maximum total table cells traversed |
-| `PROCESSING_DOCX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; a timeout cannot forcibly terminate its running thread |
+| `PROCESSING_DOCX_TIMEOUT_SECONDS` | `120.0` | Child-process wall-clock deadline; timeout/cancellation terminates and reaps the parser before temporary input ownership is released |
 | `PROCESSING_XLSX_MAX_INPUT_BYTES` | `104857600` | Maximum XLSX input size (100 MiB) |
 | `PROCESSING_XLSX_MAX_ARCHIVE_ENTRIES` | `4096` | Maximum ZIP package entries |
 | `PROCESSING_XLSX_MAX_ARCHIVE_UNCOMPRESSED_BYTES` | `134217728` | Maximum declared and observed expanded archive size (128 MiB) |
@@ -61,14 +61,14 @@ Security and runtime settings:
 | `PROCESSING_XLSX_MAX_XML_DEPTH` | `128` | Maximum OOXML nesting depth (validated setting range: 1–512) |
 | `PROCESSING_XLSX_MAX_ROW` | `100000` | Maximum accepted physical cell row coordinate |
 | `PROCESSING_XLSX_MAX_COLUMN` | `16384` | Maximum accepted physical cell column coordinate (XFD) |
-| `PROCESSING_XLSX_TIMEOUT_SECONDS` | `120.0` | Maximum async wait for parsing; running threads are not forcibly terminated |
+| `PROCESSING_XLSX_TIMEOUT_SECONDS` | `120.0` | Child-process wall-clock deadline; timeout/cancellation terminates and reaps the parser before temporary input ownership is released |
 | `PROCESSING_TXT_MAX_INPUT_BYTES` | `20971520` | Maximum plain-text input size (20 MiB) |
 | `PROCESSING_TXT_MAX_OUTPUT_BYTES` | `20971520` | Maximum persisted UTF-8 text output estimate (20 MiB) |
 | `PROCESSING_TXT_MAX_LINES` | `100000` | Maximum persisted plain-text lines |
-| `PROCESSING_TXT_TIMEOUT_SECONDS` | `60.0` | Maximum async wait for parsing; running threads are not forcibly terminated |
+| `PROCESSING_TXT_TIMEOUT_SECONDS` | `60.0` | Maximum async wait for the bounded TXT parser thread; timeout does not forcibly terminate the thread |
 | `HEALTH_CHECK_TIMEOUT_SECONDS` | `5` | Per-dependency health/metrics timeout, maximum 10 seconds |
 
-XLSX uses a process-wide two-slot thread executor with non-blocking admission; this concurrency is currently fixed in code, not an environment setting. Parser slots and temporary directories remain owned until the underlying thread exits, even after timeout or cancellation. These application-level limits do not provide hard memory/CPU isolation, and total parser capacity multiplies across processing-worker replicas. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
+PDF, DOCX, XLSX, and registered deterministic transformations use bounded, supervised child processes. Linux applies Landlock/seccomp and CPU, address-space, file-size, and descriptor limits; configured deadlines terminate and reap children before releasing their inputs. TXT parsing uses a bounded thread pool and caller timeout but does not forcibly terminate an overdue thread. Admission is bounded per process and total capacity multiplies across worker replicas. Non-Linux runs do not receive Linux kernel isolation; no container-escape or production-host certification is claimed. Configuration is validated when the settings object is built. Keep secrets in a managed secret store in production; do not put real credentials in `.env.example`, source control, or logs.
 
 PDF parser execution ownership is process-wide. Admission is bounded to four worker threads and eight total executions (running plus queued); excess work is rejected immediately as a retryable infrastructure failure. The registry retains accepted work independently of its asyncio caller, including input temporary directories. One reaper thread owns surviving child handles and result directories, checking child exit at a fixed 0.1-second interval; it does not create a thread per child. Reaper startup makes at most two attempts per trigger; a later drain retries when unresolved children remain. Startup failure is logged and leaves the child, result directory, and admission slot tracked. A persistent survivor remains tracked and retains its resources and admission capacity until exit and cleanup are confirmed.
 
@@ -84,6 +84,8 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
+The current verified Alembic head is `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+
 ## Logical storage quotas
 
 `STORAGE_PROJECT_QUOTA_BYTES` (10 GiB default) limits database-known persistent objects within a project. `STORAGE_TOTAL_QUOTA_BYTES` (1 TiB default) limits aggregate database-known persistent objects across projects. `STAGING_TOTAL_QUOTA_BYTES` (2 GiB default) reserves the combined incoming/ready staging budget before file writes; incoming/ready hard-link pairs count once and reservations reconcile to actual size after inspection. Reservations serialize through PostgreSQL advisory transaction locks. Unknown sizes fail closed until reconciled. These are logical application limits, not filesystem, multipart/tmpfs spool, backup, object-store-version, replica, or host-volume caps.
@@ -94,7 +96,7 @@ Review local objects without mutation:
 docker compose -f infrastructure/docker/docker-compose.yml exec -T api python scripts/storage_write_intent_inventory.py
 ```
 
-For a local persistent intent with unknown size, `--reconcile-sizes` records the size of its matching regular file under the object gate. Missing/non-regular objects and non-local backend objects remain unresolved; the command returns nonzero. Inspect results before recording orphan intents or using cleanup flags.
+For a local persistent, incoming-staging, or ready-staging intent with unknown size, `--reconcile-sizes` records the size of its matching regular file under the object gate. Missing/non-regular objects and non-local backend objects remain unresolved; the command returns nonzero. Inspect results before recording orphan intents or using cleanup flags.
 
 ## Coordinated database and storage backup
 
