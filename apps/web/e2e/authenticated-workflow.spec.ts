@@ -1,6 +1,6 @@
-import { stat } from "node:fs/promises";
+import { readFile, stat } from "node:fs/promises";
 
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 
 const email = process.env.BROWSER_E2E_EMAIL;
 const password = process.env.BROWSER_E2E_PASSWORD;
@@ -11,6 +11,176 @@ const projectName = process.env.BROWSER_E2E_PROJECT_NAME;
 
 if (!email || !password || !secondEmail || !secondPassword || !workspaceName || !projectName) {
   throw new Error("Synthetic browser E2E account and project environment are required.");
+}
+
+async function registerTransformationAsset(
+  page: Page,
+  projectId: string,
+  accessToken: string,
+  filename: string,
+  mediaType: string,
+  contents: Buffer,
+): Promise<{ assetId: string; registrationId: string }> {
+  const registration = await page.evaluate(async ({
+    targetProjectId,
+    token,
+    targetFilename,
+    targetMediaType,
+    contentBase64,
+  }) => {
+    const binary = atob(contentBase64);
+    const bytes = Uint8Array.from(binary, (character) => character.charCodeAt(0));
+    const formData = new FormData();
+    formData.append("upload", new File([bytes], targetFilename, { type: targetMediaType }));
+    const response = await fetch(`/api/projects/${targetProjectId}/files`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Idempotency-Key": crypto.randomUUID(),
+      },
+      body: formData,
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown },
+    };
+  }, {
+    targetProjectId: projectId,
+    token: accessToken,
+    targetFilename: filename,
+    targetMediaType: mediaType,
+    contentBase64: contents.toString("base64"),
+  });
+  expect(registration.status).toBe(202);
+  if (typeof registration.payload.id !== "string") {
+    throw new Error(`Registration did not return an ID for ${filename}.`);
+  }
+  const registrationId = registration.payload.id;
+  await expect.poll(async () => page.evaluate(async ({ targetProjectId, targetRegistrationId, token }) => {
+    const response = await fetch(
+      `/api/projects/${targetProjectId}/file-registrations/${targetRegistrationId}`,
+      { headers: { Authorization: `Bearer ${token}` } },
+    );
+    if (!response.ok) {
+      return `HTTP ${response.status}`;
+    }
+    const payload = await response.json() as { status?: unknown };
+    return typeof payload.status === "string" ? payload.status : "invalid";
+  }, { targetProjectId: projectId, targetRegistrationId: registrationId, token: accessToken }), {
+    timeout: 120_000,
+  }).toBe("completed");
+
+  const listing = await page.evaluate(async ({ targetProjectId, token }) => {
+    const response = await fetch(`/api/projects/${targetProjectId}/files`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { items?: Array<{ id?: unknown; original_filename?: unknown }> },
+    };
+  }, { targetProjectId: projectId, token: accessToken });
+  expect(listing.status).toBe(200);
+  const assetId = listing.payload.items?.find((item) => item.original_filename === filename)?.id;
+  if (typeof assetId !== "string") {
+    throw new Error(`Registered asset ${filename} was not listed in its project.`);
+  }
+  return { assetId, registrationId };
+}
+
+async function waitForProcessingOperation(
+  page: Page,
+  operationId: string,
+  accessToken: string,
+): Promise<void> {
+  await expect.poll(async () => page.evaluate(async ({ targetOperationId, token }) => {
+    const response = await fetch(`/api/processing-operations/${targetOperationId}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!response.ok) {
+      return `HTTP ${response.status}`;
+    }
+    const payload = await response.json() as { status?: unknown };
+    return typeof payload.status === "string" ? payload.status : "invalid";
+  }, { targetOperationId: operationId, token: accessToken }), { timeout: 120_000 }).toBe("completed");
+}
+
+async function runAndVerifyTransformation(
+  page: Page,
+  sourceAssetId: string,
+  route: string,
+  requestBody: Record<string, unknown>,
+  accessToken: string,
+  expectedMediaType: string,
+  expectedText: string | null,
+): Promise<void> {
+  const admission = await page.evaluate(async ({ fileAssetId, routeSuffix, payload, token }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/${routeSuffix}`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${token}`,
+        "Content-Type": "application/json",
+        "Idempotency-Key": crypto.randomUUID(),
+      },
+      body: JSON.stringify(payload),
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown; processing_operation_id?: unknown },
+    };
+  }, { fileAssetId: sourceAssetId, routeSuffix: route, payload: requestBody, token: accessToken });
+  expect(admission.status).toBe(202);
+  if (typeof admission.payload.id !== "string"
+    || typeof admission.payload.processing_operation_id !== "string") {
+    throw new Error(`Transformation ${route} did not return persisted operation IDs.`);
+  }
+  const transformationId = admission.payload.id;
+  await waitForProcessingOperation(page, admission.payload.processing_operation_id, accessToken);
+
+  const transformationStatus = await page.evaluate(async ({ fileAssetId, routeSuffix, id, token }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/${routeSuffix}/${id}`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as {
+        processing_operation_status?: unknown;
+        output_file_asset?: {
+          id?: unknown;
+          status?: unknown;
+          declared_media_type?: unknown;
+        } | null;
+      },
+    };
+  }, { fileAssetId: sourceAssetId, routeSuffix: route, id: transformationId, token: accessToken });
+  expect(transformationStatus.status).toBe(200);
+  expect(transformationStatus.payload.processing_operation_status).toBe("completed");
+  expect(transformationStatus.payload.output_file_asset?.status).toBe("available");
+  expect(transformationStatus.payload.output_file_asset?.declared_media_type).toBe(expectedMediaType);
+
+  const downloadedOutput = await page.evaluate(async ({ fileAssetId, routeSuffix, id, token, decodeText }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/${routeSuffix}/${id}/content`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const bytes = new Uint8Array(await response.arrayBuffer());
+    return {
+      status: response.status,
+      mediaType: response.headers.get("content-type")?.split(";")[0] ?? null,
+      byteLength: bytes.byteLength,
+      text: decodeText ? new TextDecoder().decode(bytes) : null,
+    };
+  }, {
+    fileAssetId: sourceAssetId,
+    routeSuffix: route,
+    id: transformationId,
+    token: accessToken,
+    decodeText: expectedText !== null,
+  });
+  expect(downloadedOutput.status).toBe(200);
+  expect(downloadedOutput.mediaType).toBe(expectedMediaType);
+  expect(downloadedOutput.byteLength).toBeGreaterThan(0);
+  if (expectedText !== null) {
+    expect(downloadedOutput.text).toContain(expectedText);
+  }
 }
 
 test("authenticates, processes files, verifies roles, and completes file purge", async ({ page }) => {
@@ -197,6 +367,173 @@ test("authenticates, processes files, verifies roles, and completes file purge",
     accessToken: ownerAccessToken,
   });
   expect(ownerResourceStatuses).toEqual([200, 200, 200]);
+  const csvSource = await registerTransformationAsset(
+    page,
+    projectId,
+    ownerAccessToken,
+    "transformation-records.csv",
+    "text/csv",
+    Buffer.from("name,score\r\nAda,17\r\n", "utf-8"),
+  );
+  const jsonSource = await registerTransformationAsset(
+    page,
+    projectId,
+    ownerAccessToken,
+    "transformation-records.json",
+    "application/json",
+    Buffer.from('[{"name":"Ada","score":17}]', "utf-8"),
+  );
+  const workbookBase64 = (await readFile(
+    new URL("./fixtures/transformation-workbook.xlsx.b64", import.meta.url),
+    "utf-8",
+  )).trim();
+  const workbookSource = await registerTransformationAsset(
+    page,
+    projectId,
+    ownerAccessToken,
+    "transformation-records.xlsx",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+    Buffer.from(workbookBase64, "base64"),
+  );
+  const capabilityResponse = await page.evaluate(async ({ targetProjectId, accessToken }) => {
+    const response = await fetch(`/api/projects/${targetProjectId}/transformation-capabilities`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as {
+        items?: Array<{ identifier?: unknown; output_media_type?: unknown }>;
+      },
+    };
+  }, { targetProjectId: projectId, accessToken: ownerAccessToken });
+  expect(capabilityResponse.status).toBe(200);
+  const capabilityMediaTypes = new Map(
+    (capabilityResponse.payload.items ?? []).flatMap((capability) =>
+      typeof capability.identifier === "string" && typeof capability.output_media_type === "string"
+        ? [[capability.identifier, capability.output_media_type] as const]
+        : [],
+    ),
+  );
+  const requiredTransformations = [
+    "xlsx-to-csv",
+    "csv-to-json",
+    "json-to-csv",
+    "csv-to-xlsx",
+    "json-to-xlsx",
+    "xlsx-to-json",
+    "json-to-html",
+    "csv-to-html",
+  ];
+  expect([...capabilityMediaTypes.keys()].sort()).toEqual([...requiredTransformations].sort());
+  const outputMediaType = (identifier: string): string => {
+    const mediaType = capabilityMediaTypes.get(identifier);
+    if (!mediaType) {
+      throw new Error(`Missing registered transformation capability ${identifier}.`);
+    }
+    return mediaType;
+  };
+  const xlsxExtractionAdmission = await page.evaluate(async ({ fileAssetId, accessToken }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/xlsx-extraction`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown },
+    };
+  }, { fileAssetId: workbookSource.assetId, accessToken: ownerAccessToken });
+  expect(xlsxExtractionAdmission.status).toBe(202);
+  if (typeof xlsxExtractionAdmission.payload.id !== "string") {
+    throw new Error("XLSX extraction did not return a processing operation ID.");
+  }
+  await waitForProcessingOperation(page, xlsxExtractionAdmission.payload.id, ownerAccessToken);
+  const workbookExtraction = await page.evaluate(async ({ fileAssetId, accessToken }) => {
+    const response = await fetch(`/api/files/${fileAssetId}/xlsx-extraction`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { worksheets?: Array<{ id?: unknown; name?: unknown }> },
+    };
+  }, { fileAssetId: workbookSource.assetId, accessToken: ownerAccessToken });
+  expect(workbookExtraction.status).toBe(200);
+  expect(workbookExtraction.payload.worksheets?.[0]?.name).toBe("Data");
+  const worksheetId = workbookExtraction.payload.worksheets?.[0]?.id;
+  if (typeof worksheetId !== "string") {
+    throw new Error("XLSX extraction did not return a worksheet ID.");
+  }
+  await runAndVerifyTransformation(
+    page,
+    workbookSource.assetId,
+    "xlsx-csv-transformations",
+    { worksheet_id: worksheetId },
+    ownerAccessToken,
+    outputMediaType("xlsx-to-csv"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    csvSource.assetId,
+    "csv-json-transformations",
+    { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    ownerAccessToken,
+    outputMediaType("csv-to-json"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    jsonSource.assetId,
+    "json-csv-transformations",
+    { encoding: "utf-8-sig", delimiter: ",", include_header: true },
+    ownerAccessToken,
+    outputMediaType("json-to-csv"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    csvSource.assetId,
+    "csv-xlsx-transformations",
+    { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    ownerAccessToken,
+    outputMediaType("csv-to-xlsx"),
+    null,
+  );
+  await runAndVerifyTransformation(
+    page,
+    jsonSource.assetId,
+    "json-xlsx-transformations",
+    { encoding: "utf-8-sig" },
+    ownerAccessToken,
+    outputMediaType("json-to-xlsx"),
+    null,
+  );
+  await runAndVerifyTransformation(
+    page,
+    workbookSource.assetId,
+    "xlsx-json-transformations",
+    {},
+    ownerAccessToken,
+    outputMediaType("xlsx-to-json"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    jsonSource.assetId,
+    "json-html-transformations",
+    { encoding: "utf-8-sig" },
+    ownerAccessToken,
+    outputMediaType("json-to-html"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    csvSource.assetId,
+    "csv-html-transformations",
+    { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    ownerAccessToken,
+    outputMediaType("csv-to-html"),
+    "Ada",
+  );
   await page.getByRole("link", { name: "← All projects" }).click();
   const createdProject = page.locator("li").filter({
     has: page.getByRole("link", { name: projectName, exact: true }),
