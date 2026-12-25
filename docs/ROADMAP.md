@@ -278,7 +278,7 @@ Expand file intelligence beyond the initial PDF implementation.
 - Workbook properties, 1900/1904 date system, ordered worksheet names/visibility/observed bounds, and typed non-empty/formula cell extraction.
 - Formula text and optional workbook-stored cached results are preserved; formulas are not executed or calculated.
 - Durable admission, worker execution, operation-generic lease renewal, fenced batched persistence, authorized result retrieval, and keyset-paginated cell retrieval reuse the existing processing lifecycle.
-- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and process wall-time bounds. Under M10, PDF/DOCX/XLSX/TXT parser children and registered transformations use Linux kernel/resource isolation; TXT probes passed PR #31 backend CI run `51800120676`, CSV extraction remains cooperatively bounded in-process, and non-Linux runs/production escape boundaries are not certified.
+- Configured input, archive, worksheet, physical-cell, cell-content, output, coordinate, XML-depth, shared-string, and process wall-time bounds. Under M10, PDF/DOCX/XLSX/TXT parser children and registered transformations use Linux kernel/resource isolation; TXT probes passed PR #31 main CI run `51802255526`, CSV extraction remains cooperatively bounded in-process, and non-Linux runs/production escape boundaries are not certified.
 - Unit, package-security, API, tenant-isolation, cancellation, stale-lease, persistence, and PDF/DOCX regression coverage.
 
 ### Delivered in Sprint 21
@@ -435,7 +435,7 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Preserved bounded upload staging, format/archive/parser work, search pagination, PostgreSQL-backed operation state, idempotency, leases, fencing, retries, deletion, and purge behavior.
 - Kept PostgreSQL as the source of truth; Redis/Celery remain execution and health infrastructure.
 - Preserved liveness/readiness separation, allowlisted structured logs, request IDs, sanitized errors, and authenticated aggregate metrics.
-- Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, TXT, and registered transformations, reusing one sandbox implementation. TXT enforcement passed PR #31 backend CI run `51800120676`; CSV extraction remains in-process with cooperative limits.
+- Added Linux Landlock/seccomp/resource-limited child processes for PDF, DOCX, XLSX, TXT, and registered transformations, reusing one sandbox implementation. TXT enforcement passed PR #31 main CI run `51802255526`; CSV extraction remains in-process with cooperative limits.
 - Added persistent-object byte accounting, project and aggregate persistent quotas, a global staging reservation cap, fail-closed handling for unknown sizes, and an operator reconciliation path.
 - PR #22 main CI run `51646714002` passed all seven jobs, including the full backend suite, staging reservation concurrency, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
@@ -472,7 +472,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 **M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-The latest merged-main CI run recorded here, `51794649239`, passed all seven jobs against PR #30's merge commit, including the PostgreSQL worker process-restart recovery test, backend/frontend checks, Linux parser/runtime acceptance, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. PR #31 backend run `51800120676` passed the new TXT Linux sandbox probes. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
+The latest merged-main CI run recorded here, `51802255526`, passed all seven jobs against PR #31's merge commit, including TXT Linux sandbox enforcement, the PostgreSQL worker process-restart recovery test, backend/frontend checks, authenticated browser E2E, dependency security, and the coordinated database/storage/staging restore drill. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
 
@@ -482,7 +482,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage; its main run `51794649239` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; TXT Linux enforcement and production/independent evidence remain open.
+PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, and PR #31 added TXT parser-process isolation and refreshed acceptance evidence. PR #31 main run `51802255526` passed all seven jobs, including both recovery and Linux TXT enforcement tests. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
 
 ## 18. Delivery Strategy
 
@@ -506,4 +506,4 @@ The goal is a maintainable, extensible platform built through verified engineeri
 - Static HTML becomes React/TSX where supported; dynamic pages that require source-native script/form behavior remain in the generated source-document frame and are explicitly identified as a limitation.
 - The existing durable processing worker now sequences generation, mandatory isolated security/type/build validation, and eligible packaging. It does not execute user scripts, lifecycle hooks, source build configs, or user-selected commands.
 - Published revisions and packages are immutable and parent-project scoped. Project deletion uses a tombstone and the existing retryable purge worker; output objects are retained until authorized deletion, and project deletion does not complete while dependent storage intents remain.
-- Main CI run `51619736766` passed the backend/migration checks, generated-project Docker validation, and authenticated browser workflow; it also passed the coordinated restore drill. Local database/runtime setup limitations are not substituted for CI evidence. Independent held-out adjudication, behavior-equivalence acceptance, cross-account browser coverage, production TLS/network enforcement, and production readiness remain open; see the M0–M12 matrix before starting M13.
+- PR #31 main CI run `51802255526` passed the backend/migration checks, generated-project Docker validation, and authenticated browser workflow; it also passed the coordinated restore drill. Local database/runtime setup limitations are not substituted for CI evidence. Independent held-out adjudication, behavior-equivalence acceptance, cross-account browser coverage, production TLS/network enforcement, and production readiness remain open; see the M0–M12 matrix before starting M13.

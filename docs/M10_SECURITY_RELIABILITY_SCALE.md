@@ -2,7 +2,7 @@
 
 **Status:** In progress — Linux PDF/Office/TXT parser and transformation containment, and persistent/staging logical quotas have CI evidence; broader M10 and production acceptance remain open
 
-**Code-bearing baseline:** `main` at PR #30 merge commit `ede0f38e635b160e072d4e6b10c017c0a5615f5b`; PRs #28–#29 are documentation-only
+**Code-bearing baseline:** `main` at PR #31 merge commit `054e9bade5cb29c4951103e31452bb2b9d964af1`; PRs #28–#29 are documentation-only
 **Database migration:** `b7e91f36c4ad` adds byte accounting to persistent storage write intents; it follows the prior schema head `f0b64a179c32`.
 
 ## Gap assessment
@@ -16,7 +16,7 @@
 | Observability | Request IDs, allowlisted structured logs, sanitized API errors, separate liveness/readiness, authenticated aggregate metrics | Retained; no sensitive fields were added to responses or logs. |
 | Request-body size | No pre-parser ASGI bound; endpoint file-size checks could occur after multipart spooling | Fixed with declared-length rejection and streamed-byte counting. |
 
-No additional API rate limiter or monitoring service was introduced. PDF, DOCX, XLSX, and TXT parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes; TXT sandbox probes passed PR #31 backend CI run `51800120676`. CSV extraction remains in-process and relies on cooperative size/time bounds. The persistent-object migration and PostgreSQL advisory reservations enforce logical project, aggregate-persistent, and aggregate-staging caps. None enforces physical host-volume or multipart/tmp-file usage. This does not claim complete application isolation or container-escape resistance.
+No additional API rate limiter or monitoring service was introduced. PDF, DOCX, XLSX, and TXT parsing and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes; TXT sandbox probes passed PR #31 main CI run `51802255526`. CSV extraction remains in-process and relies on cooperative size/time bounds. The persistent-object migration and PostgreSQL advisory reservations enforce logical project, aggregate-persistent, and aggregate-staging caps. None enforces physical host-volume or multipart/tmp-file usage. This does not claim complete application isolation or container-escape resistance.
 
 ## Security boundaries and configuration
 
@@ -84,7 +84,7 @@ Verification for the earlier PDF/request-boundary increment (historical):
 
 The current M10 increments add `backend/app/services/parser_sandbox.py` and `backend/app/services/parser_process.py`. The shared Linux sandbox is applied inside PDF, DOCX, XLSX, and TXT parser children before they read untrusted documents and is reused by `backend/app/services/transformation_process.py`; no second sandbox implementation is introduced. Compose drops Linux capabilities and sets PID limits for the API and parser-running workers; the API memory ceiling and parser-service `/tmp` tmpfs bounds accommodate the bounded parser input/output budget. The API image installs the `libseccomp2` runtime.
 
-Linux-only adversarial tests apply the same probes to PDF, Office, TXT, and transformation policies: access to an unapproved staged file, `/etc/passwd`, `/proc/self/environ`, network socket creation, process creation, bounded scratch-file creation, memory beyond the address-space limit, and sustained CPU work. Cancellation/timeout tests verify that parser and transformation children exit before their temporary inputs and admission slots are released. PR #11 backend CI run `51330563806` executed the PDF/Office adversarial probe cases without skips or failures. PR #12 backend CI run `51549153697` passed the full backend suite and skip-accountability gate with the transformation-specific Linux sandbox probes included. PR #31 backend CI run `51800120676` passed the full Linux suite and skip-accountability gate with the new TXT cases enabled; this is per-process containment, not a separate user namespace/container or certification against kernel/container escapes.
+Linux-only adversarial tests apply the same probes to PDF, Office, TXT, and transformation policies: access to an unapproved staged file, `/etc/passwd`, `/proc/self/environ`, network socket creation, process creation, bounded scratch-file creation, memory beyond the address-space limit, and sustained CPU work. Cancellation/timeout tests verify that parser and transformation children exit before their temporary inputs and admission slots are released. PR #11 backend CI run `51330563806` executed the PDF/Office adversarial probe cases without skips or failures. PR #12 backend CI run `51549153697` passed the full backend suite and skip-accountability gate with the transformation-specific Linux sandbox probes included. PR #31 backend run `51800120676` and main run `51802255526` passed the full Linux suite and skip-accountability gate with the new TXT cases enabled; this is per-process containment, not a separate user namespace/container or certification against kernel/container escapes.
 
 DOCX/XLSX regression tests exercise existing valid and invalid document cases through the new child-process boundary. `tests/unit/test_transformation_process.py` exercises all eight registered conversion families (CSV/JSON/XLSX to JSON/CSV/XLSX/HTML), metadata/hash preservation, malformed-input and output-limit classification, transfer-size admission, concurrency saturation, timeout, cancellation, and shutdown. The local Windows run confirms functional behavior and lifecycle handling but cannot demonstrate Landlock/seccomp enforcement; the Linux backend CI job installs `libseccomp2` and is the source of kernel-policy evidence.
 
@@ -109,8 +109,8 @@ The paired push run `51549146078` also passed all six CI jobs. GitHub emitted no
 | Windows backend unit suite | **PASS** — 991 passed, 23 skipped; 15 skips require Windows symlink privileges and 8 Linux-only sandbox probes are intentionally skipped here |
 | TXT child-process behavior | **PASS locally** — success, timeout termination, cancellation, temporary-input cleanup, shutdown reaping/admission closure, encoding, and configured size/line limits |
 | Ruff and mypy | **PASS** — full `backend`/`tests` lint and formatting checks; mypy reports no issues in 191 backend source files |
-| Linux parser sandbox enforcement | **PASS in PR #31 backend CI** — run `51800120676` passed the full Linux suite and skip-accountability gate with the TXT Landlock/seccomp and CPU probes enabled |
-| PostgreSQL worker kill/restart recovery | **PASS in PR #30 main CI** — run `51794649239` passed the full backend suite, including the process-kill/lease-expiry/restart integration test; local DB connectivity was unavailable |
+| Linux parser sandbox enforcement | **PASS in PR #31 main CI** — run `51802255526` passed the full Linux suite and skip-accountability gate with the TXT Landlock/seccomp and CPU probes enabled |
+| PostgreSQL worker kill/restart recovery | **PASS in PR #31 main CI** — run `51802255526` passed the full backend suite, including the process-kill/lease-expiry/restart integration test; local DB connectivity was unavailable |
 
 ### Project-scoped persistent-storage quota increment — PR #13
 
