@@ -589,7 +589,7 @@ jobs:
             echo "Browser JUnit contains a skipped or failed outcome." >&2
             exit 1
           fi
-          grep -Fq 'authenticates, uploads and reconstructs a project, downloads results, and logs out' "$junit"
+          grep -Fq 'authenticates, processes files, verifies roles, and completes file purge' "$junit"
           printf 'Verified exactly one passed authenticated browser journey.\n' \
             | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
       - name: Upload browser E2E reports and failure traces

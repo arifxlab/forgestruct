@@ -13,7 +13,7 @@ if (!email || !password || !secondEmail || !secondPassword || !workspaceName || 
   throw new Error("Synthetic browser E2E account and project environment are required.");
 }
 
-test("authenticates, uploads and reconstructs a project, downloads results, and logs out", async ({ page }) => {
+test("authenticates, processes files, verifies roles, and completes file purge", async ({ page }) => {
   test.setTimeout(20 * 60 * 1000);
 
   const reconstructionStatuses = new Set<string>();
@@ -324,18 +324,22 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
       method: "POST",
       headers,
     });
+    const deletionResponse = await fetch(`/api/files/${fileAssetId}`, {
+      method: "DELETE",
+      headers,
+    });
     const membershipResponse = await fetch(`/api/workspaces/${ownerWorkspaceId}/members`, {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ email: "unprovisioned@example.test", role: "viewer" }),
     });
-    return [extractionResponse.status, membershipResponse.status];
+    return [extractionResponse.status, deletionResponse.status, membershipResponse.status];
   }, {
     workspaceId,
     fileAssetId: txtAssetId,
     accessToken: secondAccessToken,
   });
-  expect(viewerWriteStatuses).toEqual([403, 403]);
+  expect(viewerWriteStatuses).toEqual([403, 403, 403]);
 
   const removedViewerStatus = await page.evaluate(async ({ ownerWorkspaceId,
     membershipId, ownerAccessToken }) => {
@@ -371,6 +375,7 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
         request(`/api/files/${fileAssetId}/txt-extraction`),
         request(`/api/processing-operations/${operationId}`),
         request(`/api/files/${fileAssetId}/txt-extraction`, "POST"),
+        request(`/api/files/${fileAssetId}`, "DELETE"),
       ]);
     },
     {
@@ -382,7 +387,80 @@ test("authenticates, uploads and reconstructs a project, downloads results, and 
       accessToken: secondAccessToken,
     },
   );
-  expect(crossTenantStatuses).toEqual(Array(9).fill(404));
+  expect(crossTenantStatuses).toEqual(Array(10).fill(404));
+
+  await page.getByRole("button", { name: "Sign out" }).click();
+  await expect(page).toHaveURL(/\/login$/);
+  await page.reload();
+  await expect(page.getByRole("heading", { name: "Sign in to ForgeStruct" })).toBeVisible();
+
+  await page.getByLabel("Email").fill(email);
+  await page.getByLabel("Password").fill(password);
+  const purgeOwnerLoginPromise = page.waitForResponse((response) => {
+    const request = response.request();
+    return new URL(response.url()).pathname === "/api/auth/login" && request.method() === "POST";
+  });
+  await page.getByRole("button", { name: "Sign in" }).click();
+  const purgeOwnerLogin = await purgeOwnerLoginPromise;
+  expect(purgeOwnerLogin.status()).toBe(200);
+  const purgeOwnerLoginPayload = (await purgeOwnerLogin.json()) as { access_token?: unknown };
+  if (typeof purgeOwnerLoginPayload.access_token !== "string") {
+    throw new Error("The owner could not reauthenticate to purge the synthetic file.");
+  }
+  const purgeOwnerAccessToken = purgeOwnerLoginPayload.access_token;
+  await expect(page.getByText(email, { exact: true })).toBeVisible();
+  await page.getByRole("link", { name: "Projects", exact: true }).click();
+  await page.getByRole("link", { name: workspaceName, exact: true }).click();
+  const purgeProjectCard = page.locator("li").filter({
+    has: page.getByRole("link", { name: projectName, exact: true }),
+  });
+  await purgeProjectCard.getByRole("link", { name: "Files", exact: true }).click();
+  const refreshedFileList = await page.evaluate(async ({ targetProjectId, accessToken }) => {
+    const response = await fetch(`/api/projects/${targetProjectId}/files`, {
+      headers: { Authorization: `Bearer ${accessToken}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { items?: Array<{ original_filename?: unknown }> },
+    };
+  }, { targetProjectId: projectId, accessToken: purgeOwnerAccessToken });
+  expect(refreshedFileList.status).toBe(200);
+  expect(refreshedFileList.payload.items?.some(
+    (item) => item.original_filename === "private-notes.txt",
+  )).toBe(true);
+  await expect(page.getByRole("rowheader", { name: "private-notes.txt", exact: true })).toBeVisible();
+
+  const deletionResponsePromise = page.waitForResponse((response) => {
+    const request = response.request();
+    return new URL(response.url()).pathname === `/api/files/${txtAssetId}`
+      && request.method() === "DELETE";
+  });
+  await page.getByRole("button", { name: "Delete private-notes.txt" }).click();
+  const deleteDialog = page.getByRole("alertdialog", { name: "Delete private-notes.txt?" });
+  await expect(deleteDialog).toBeVisible();
+  await deleteDialog.getByRole("button", { name: "Delete file" }).click();
+  const deletionResponse = await deletionResponsePromise;
+  expect(deletionResponse.status()).toBe(202);
+  await expect(page).toHaveURL(
+    new RegExp(`/workspaces/${workspaceId}/projects/${projectId}/file-purges/[0-9a-f-]+$`, "i"),
+  );
+  await expect(page.getByText("Status: Completed", { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(
+    page.getByText("Stored file content and derived data have been removed.", { exact: true }),
+  ).toBeVisible();
+  await page.getByRole("link", { name: "Back to project files" }).click();
+  await expect(page.getByRole("rowheader", { name: "private-notes.txt", exact: true })).toHaveCount(0);
+
+  const purgedOwnerResourceStatuses = await page.evaluate(async ({ fileAssetId, accessToken }) => {
+    const headers = { Authorization: `Bearer ${accessToken}` };
+    const paths = [
+      `/api/files/${fileAssetId}`,
+      `/api/files/${fileAssetId}/content`,
+      `/api/files/${fileAssetId}/txt-extraction`,
+    ];
+    return Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status));
+  }, { fileAssetId: txtAssetId, accessToken: purgeOwnerAccessToken });
+  expect(purgedOwnerResourceStatuses).toEqual([404, 404, 404]);
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);
