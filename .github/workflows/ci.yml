@@ -576,6 +576,16 @@ jobs:
       - name: Run authenticated browser workflow against live services
         id: run_browser_tests
         run: npm run test:e2e --prefix apps/web
+      - name: Smoke-test storage reconciliation without deleting objects
+        id: storage_reconciliation_smoke
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" --profile maintenance run --rm --no-deps \
+            storage-reconciliation python scripts/storage_write_intent_inventory.py \
+            --record-orphans --reconcile-sizes --cleanup-orphans \
+            --minimum-age-seconds 86400 \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
       - name: Require exactly one fully passed browser journey
         id: verify_browser_junit
         if: always()
@@ -609,7 +619,8 @@ jobs:
           set -euo pipefail
           cleanup_status=0
           if [[ "$DOCKER_PREFLIGHT_OUTCOME" == "success" ]]; then
-            docker compose --file infrastructure/docker/docker-compose.yml down --volumes --remove-orphans \
+            docker compose --file infrastructure/docker/docker-compose.yml --profile maintenance down \
+              --volumes --remove-orphans \
               || cleanup_status=$?
           fi
           if [[ -d "$SECRET_DIRECTORY" ]]; then
@@ -626,6 +637,7 @@ jobs:
           APPLICATION_OUTCOME: ${{ steps.start_application.outcome }}
           TYPECHECK_OUTCOME: ${{ steps.typecheck_browser.outcome }}
           TEST_OUTCOME: ${{ steps.run_browser_tests.outcome }}
+          RECONCILIATION_OUTCOME: ${{ steps.storage_reconciliation_smoke.outcome }}
           REPORT_OUTCOME: ${{ steps.verify_browser_junit.outcome }}
           CLEANUP_OUTCOME: ${{ steps.cleanup_environment.outcome }}
         run: |
@@ -638,12 +650,13 @@ jobs:
             echo "- Real API, workers, broker, and web application: ${APPLICATION_OUTCOME}"
             echo "- Browser test type-check: ${TYPECHECK_OUTCOME}"
             echo "- Authenticated journey: ${TEST_OUTCOME}"
+            echo "- Non-destructive storage-reconciliation smoke: ${RECONCILIATION_OUTCOME}"
             echo "- JUnit exactly-one-passed gate: ${REPORT_OUTCOME}"
             echo "- Scoped teardown: ${CLEANUP_OUTCOME}"
-            if [[ "$TEST_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
-              echo '- Result: **PASS — one genuine browser journey passed; JUnit reports no skip or failure**'
+            if [[ "$TEST_OUTCOME" == "success" && "$RECONCILIATION_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
+              echo '- Result: **PASS — browser journey and non-destructive reconciliation smoke passed; JUnit reports no skip or failure**'
             else
-              echo '- Result: **NOT ACCEPTED — setup, browser assertions, or cleanup failed; inspect the retained report and traces**'
+              echo '- Result: **NOT ACCEPTED — setup, browser assertions, reconciliation smoke, JUnit gate, or cleanup failed; inspect the retained report and traces**'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
