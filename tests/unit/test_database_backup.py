@@ -89,6 +89,25 @@ def test_compose_uses_the_configured_environment_file(
     ]
 
 
+def test_backup_guard_includes_maintenance_profile_and_rejects_running_reconciliation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    compose_output = json.dumps([{"Service": "storage-reconciliation", "State": "running"}]).encode(
+        "utf-8"
+    )
+    run_for_output = Mock(return_value=compose_output)
+    monkeypatch.setattr(database_backup, "_run_for_output", run_for_output)
+
+    with pytest.raises(RuntimeError, match="storage maintenance services to be stopped"):
+        database_backup._assert_writer_services_stopped()
+
+    command = run_for_output.call_args.args[0]
+    configured_profiles = [
+        command[index + 1] for index, argument in enumerate(command[:-1]) if argument == "--profile"
+    ]
+    assert configured_profiles == ["ops", "maintenance"]
+
+
 def test_backup_set_verifies_database_storage_and_staging_artifacts(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

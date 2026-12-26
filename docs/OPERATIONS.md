@@ -109,12 +109,37 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T api python sc
 
 For a local persistent, incoming-staging, or ready-staging intent with unknown size, `--reconcile-sizes` records the size of its matching regular file under the object gate. Missing/non-regular objects and non-local backend objects remain unresolved; the command returns nonzero. Inspect results before recording orphan intents or using cleanup flags.
 
-## Coordinated database and storage backup
+## Scheduled local storage reconciliation
 
-Use the same `COMPOSE_PROJECT_NAME` and `FORGESTRUCT_ENV_FILE` as the deployment. Stop application writers first; the backup tool checks that API, migration, and both workers are stopped. Choose a new host directory outside the source checkout and application volumes:
+The optional `storage-reconciliation` Compose service is disabled unless the `maintenance` profile is enabled. Apply the current Alembic migrations before enabling it; the service does not run migrations. It runs the inventory cycle at startup and then periodically (24 hours by default), reconciles known local sizes, records discovered orphan intents, and applies cleanup for eligible, unreferenced local objects after the minimum age (24 hours by default). Cleanup uses the same database-reference checks and filesystem gates as the one-shot tool. Unclassified paths and missing published objects are reported, not deleted. A failed cycle is logged and retried on the next interval; external alerting is not configured.
+
+Before enabling deletion, inspect the dry-run candidate list with the same Compose project and protected environment file as the application:
 
 ```powershell
-docker compose -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml run --rm --no-deps api python scripts/storage_write_intent_inventory.py --cleanup-orphans --minimum-age-seconds 86400
+```
+
+To record recognized untracked local objects as orphan intents without deleting them, add `--record-orphans` and omit `--apply-cleanup`; inspect the resulting report and a later dry run before scheduling deletion. The scheduled service includes `--apply-cleanup` and is destructive after its age/reference checks, so enable it only after reviewing the data and retention policy:
+
+```powershell
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml up -d storage-reconciliation
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml logs -f storage-reconciliation
+```
+
+`STORAGE_RECONCILIATION_INTERVAL_SECONDS` and `STORAGE_RECONCILIATION_MINIMUM_AGE_SECONDS` default to `86400`. Stop it before coordinated backup; the backup tool checks both `ops` and `maintenance` profiles and refuses to snapshot while this writer is active:
+
+```powershell
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
+```
+
+This profile supports the Compose local-storage backend only. It does not impose a physical-volume quota, repair missing referenced files, configure off-host storage, or provide alert delivery.
+
+## Coordinated database and storage backup
+
+Use the same `COMPOSE_PROJECT_NAME` and `FORGESTRUCT_ENV_FILE` as the deployment. Stop application writers and the optional maintenance writer first, and ensure the one-shot migration has exited; the backup tool checks that API, migration, both workers, and storage reconciliation are stopped. Choose a new host directory outside the source checkout and application volumes:
+
+```powershell
+docker compose --profile ops --profile maintenance -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
 uv run python scripts/database_backup.py backup-set --output-directory D:\forgestruct-backups\backup-20261224
 uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\backup-20261224
 docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
