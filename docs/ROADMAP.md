@@ -146,14 +146,14 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 - File asset retrieval API.
 - Authenticated original-content retrieval with available-state enforcement, SHA-256/size verification, and post-deletion access revocation.
 - Safe local orphan inventory and explicit dry-run/apply cleanup through the existing storage-write-intent mechanism.
+- Opt-in `maintenance` Compose profile for periodic local size reconciliation and age-gated orphan/staging cleanup; 33 focused inventory/backup tests and maintenance-profile Compose configuration validation pass locally, with PR CI pending.
 - Configurable logical per-project and aggregate persistent-storage quotas with PostgreSQL serialization for total-capacity reservations.
 - Separate registration worker process.
 
 ### Remaining
 
 - Deployment-managed worker supervision and restart policies.
-- Scheduled staging cleanup and abandoned-upload cleanup (the operator-run inventory/cleanup command is not an automatic scheduler).
-- Automated periodic storage/database reconciliation (safe inventory and cleanup are available as an explicit operator command).
+- Production deployment, monitoring, and alerting for the optional local reconciliation schedule; the profile is disabled by default and supports local storage only.
 - Full controlled worker interruption and ambiguous-commit recovery verification.
 - Operational repair tooling.
 - Additional storage backend implementations.
@@ -446,7 +446,7 @@ Strengthen operational safety and reliability as supported workloads expand.
 
 - CSV extraction uses a bounded child process with finite parser/resource limits; Linux sandbox enforcement passed PR #33 CI.
 - Persistent-object quotas cover database-known assets and intents; staging quota covers incoming/ready reservations. Multipart/temp spooling and physical host-volume limits are not enforced.
-- No malware scanning, automated staging-retention schedule, or global API rate limiter.
+- No malware scanning or global API rate limiter; staged-object cleanup is available through the opt-in local maintenance profile but is not production-scheduled.
 - No representative performance/load benchmark, formal penetration test, or container-escape certification was run.
 
 ## 16. M11 — Production Readiness and Release
@@ -463,19 +463,19 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 - Explicit production secret, debug, host allowlist, and persistent storage validation; local development retains local-only sample secrets.
 - Same-origin Nginx `/api` proxying, SPA fallback, request limits, security headers, optional certificate-mounted HTTPS, and service health checks.
 - Explicit Alembic migration service, database-only backup/restore, and a coordinated database/storage/staging backup-set command with checksums and safe disposable restoration.
-- Storage inventory supports read-only checks, unknown local size reconciliation, and explicit orphan cleanup; total quota backup/restore CI uses an isolated Compose project.
+- Storage inventory supports read-only checks, unknown local size reconciliation, and explicit orphan cleanup; an opt-in Compose maintenance profile runs local reconciliation and age-gated cleanup. Total quota backup/restore CI uses an isolated Compose project.
 - Separate liveness, infrastructure readiness, and database-backed worker-health diagnostics; restart, backup, restore, HTTPS, and operator runbooks in [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md).
 - Deployment verification scope and limitations are reported in the M11 runbook; public HTTPS and real production operations still require operator infrastructure, domain/certificates, protected secrets, external backup storage, and ownership.
 
 ### Deferred beyond M11
 
-- Scheduled staging cleanup and backup pruning, managed certificate renewal, CI/CD release automation, multi-host orchestration, and production-scale load/performance certification remain open.
+- Production scheduling/monitoring for local reconciliation, backup pruning schedules, managed certificate renewal, CI/CD release automation, multi-host orchestration, and production-scale load/performance certification remain open. The maintenance profile is disabled by default and has no alert delivery.
 
 ## 17. Current Development Position
 
 **M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-The latest code-bearing main CI run recorded here, `51946301932` on PR #51's merge commit, passed all seven jobs, including Prometheus exporter tests, Linux/runtime enforcement, and the inherited browser workflows. PR #44 main run `51933848348` records all eight transformations; PR #47 main run `51938766777` verifies owner TXT search; PR #49 main run `51942287921` verifies viewer search access and denial after membership revocation. PR #51 does not configure production scraping, external retention, or alerting; hosted checks also do not establish production DNS/HTTPS, off-host backup, worker/broker TLS, physical-volume capacity, container-escape certification, corpus-scale search performance, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
+The latest code-bearing main CI run recorded here, `51946301932` on PR #51's merge commit, passed all seven jobs, including Prometheus exporter tests, Linux/runtime enforcement, and the inherited browser workflows. This increment also adds opt-in local scheduled storage reconciliation; 33 focused tests and Compose profile validation passed locally, while PR CI is pending. PR #44 main run `51933848348` records all eight transformations; PR #47 main run `51938766777` verifies owner TXT search; PR #49 main run `51942287921` verifies viewer search access and denial after membership revocation. Neither the exporter nor maintenance profile provides production scrape/alert delivery; hosted checks also do not establish production DNS/HTTPS, off-host backup, worker/broker TLS, physical-volume capacity, container-escape certification, corpus-scale search performance, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
 

@@ -4,7 +4,9 @@ import argparse
 import asyncio
 import logging
 import re
+import signal
 import stat
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -848,6 +850,83 @@ async def run_inventory(
         await dispose_database_engine()
 
 
+async def run_periodic_inventory(
+    run_once: Callable[[], Awaitable[int]],
+    stop_event: asyncio.Event,
+    *,
+    interval_seconds: int,
+) -> None:
+    """Run inventory/cleanup cycles until the worker receives a shutdown signal."""
+
+    if isinstance(interval_seconds, bool) or interval_seconds < 1:
+        raise ValueError("Periodic inventory interval must be a positive number of seconds.")
+
+    while not stop_event.is_set():
+        try:
+            exit_code = await run_once()
+        except asyncio.CancelledError:
+            raise
+        except Exception as error:
+            logger.error(
+                "Storage reconciliation cycle failed",
+                extra={
+                    "event": "storage_reconciliation_cycle_failed",
+                    "error_code": "storage_reconciliation_cycle_failed",
+                    "exception_type": type(error).__name__,
+                },
+            )
+        else:
+            if exit_code:
+                logger.warning(
+                    "Storage reconciliation reported unresolved objects",
+                    extra={
+                        "event": "storage_reconciliation_cycle_unresolved",
+                        "exit_code": exit_code,
+                    },
+                )
+
+        if stop_event.is_set():
+            break
+        try:
+            await asyncio.wait_for(stop_event.wait(), timeout=interval_seconds)
+        except TimeoutError:
+            continue
+
+
+async def _run_periodic_cli(arguments: argparse.Namespace) -> None:
+    stop_event = asyncio.Event()
+    loop = asyncio.get_running_loop()
+    handled_signals = (signal.SIGINT, signal.SIGTERM)
+    registered_signals = []
+    for handled_signal in handled_signals:
+        try:
+            loop.add_signal_handler(handled_signal, stop_event.set)
+        except (NotImplementedError, RuntimeError):
+            pass
+        else:
+            registered_signals.append(handled_signal)
+
+    async def run_once() -> int:
+        return await run_inventory(
+            record_orphans=arguments.record_orphans,
+            cleanup_orphans=arguments.cleanup_orphans,
+            apply_cleanup=arguments.apply_cleanup,
+            reconcile_sizes=arguments.reconcile_sizes,
+            require_known_sizes=arguments.require_known_sizes,
+            minimum_age=timedelta(seconds=arguments.minimum_age_seconds),
+        )
+
+    try:
+        await run_periodic_inventory(
+            run_once,
+            stop_event,
+            interval_seconds=arguments.loop_interval_seconds,
+        )
+    finally:
+        for handled_signal in registered_signals:
+            loop.remove_signal_handler(handled_signal)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -884,9 +963,17 @@ def main() -> None:
         default=86_400,
         help="Minimum intent age for cleanup, defaulting to one day.",
     )
+    parser.add_argument(
+        "--loop-interval-seconds",
+        type=int,
+        default=0,
+        help="Repeat inventory at this interval; zero runs once and exits.",
+    )
     arguments = parser.parse_args()
     if arguments.minimum_age_seconds < 0:
         parser.error("--minimum-age-seconds cannot be negative.")
+    if arguments.loop_interval_seconds < 0:
+        parser.error("--loop-interval-seconds cannot be negative.")
     if arguments.apply_cleanup and not arguments.cleanup_orphans:
         parser.error("--apply-cleanup requires --cleanup-orphans.")
     if arguments.require_known_sizes and (
@@ -898,6 +985,10 @@ def main() -> None:
         parser.error(
             "--require-known-sizes is read-only and cannot be combined with mutating flags."
         )
+    if arguments.loop_interval_seconds > 0:
+        asyncio.run(_run_periodic_cli(arguments))
+        return
+
     raise SystemExit(
         asyncio.run(
             run_inventory(

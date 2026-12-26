@@ -23,7 +23,9 @@ DATABASE_BACKUP_NAME = "database.dump"
 STORAGE_ARCHIVE_NAME = "storage.tar.gz"
 STAGING_ARCHIVE_NAME = "staging.tar.gz"
 BACKUP_MANIFEST_NAME = "manifest.json"
-WRITER_SERVICES = frozenset({"api", "registration-worker", "processing-worker", "migrate"})
+WRITER_SERVICES = frozenset(
+    {"api", "registration-worker", "processing-worker", "migrate", "storage-reconciliation"}
+)
 STOPPED_CONTAINER_STATES = frozenset({"created", "dead", "exited", "removing", "stopped"})
 VOLUME_PATHS = {
     "storage": "/var/lib/forgestruct/storage",
@@ -196,7 +198,18 @@ def restore_backup(path: Path, target_database: str) -> None:
 
 
 def _assert_writer_services_stopped() -> None:
-    output = _run_for_output(_compose("--profile", "ops", "ps", "--all", "--format", "json"))
+    output = _run_for_output(
+        _compose(
+            "--profile",
+            "ops",
+            "--profile",
+            "maintenance",
+            "ps",
+            "--all",
+            "--format",
+            "json",
+        )
+    )
     if not output.strip():
         return
     try:
@@ -218,7 +231,8 @@ def _assert_writer_services_stopped() -> None:
         state = str(record.get("State") or record.get("state") or "").lower()
         if state not in STOPPED_CONTAINER_STATES:
             raise RuntimeError(
-                "Coordinated backup requires API, migration, and worker services to be stopped."
+                "Coordinated backup requires API, migration, worker, and storage maintenance "
+                "services to be stopped."
             )
 
 

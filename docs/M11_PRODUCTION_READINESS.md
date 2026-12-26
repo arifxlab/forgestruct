@@ -1,7 +1,7 @@
 # M11 — Production Readiness
 
 **Status:** Production deployment foundation implemented; actual production operation is environment-dependent.
-**Last updated:** 2026-12-24
+**Last updated:** 2026-12-26
 
 ## Operator quick start
 
@@ -124,12 +124,12 @@ Local/staging tests can use HTTP without a domain. They do not prove public DNS,
 
 ## 7. Coordinated database and file-storage backup, verification, and restore
 
-The coordinated backup set contains a PostgreSQL custom-format dump, `storage_data`, `staging_data`, and a manifest with sizes/SHA-256 checksums. The script fails closed unless API, migration, registration-worker, and processing-worker containers are stopped; it rechecks writer state between snapshots. Before dumping, it runs the read-only storage inventory with `--require-known-sizes`; missing referenced objects, unknown persistent sizes, or unclassified paths abort the bundle. Quiescence keeps PostgreSQL references and both file volumes at one recovery point. Lock-gate files are not included because they are coordination state, not user data. The command writes to a new directory and refuses to overwrite an existing destination.
+The coordinated backup set contains a PostgreSQL custom-format dump, `storage_data`, `staging_data`, and a manifest with sizes/SHA-256 checksums. The script fails closed unless API, migration, registration-worker, processing-worker, and storage-reconciliation containers are stopped; its Compose check inspects both `ops` and `maintenance` profiles and rechecks writer state between snapshots. Before dumping, it runs the read-only storage inventory with `--require-known-sizes`; missing referenced objects, unknown persistent sizes, or unclassified paths abort the bundle. Quiescence keeps PostgreSQL references and both file volumes at one recovery point. Lock-gate files are not included because they are coordination state, not user data. The command writes to a new directory and refuses to overwrite an existing destination.
 
 Run each command from the repository root with the deployment's exact Compose project and protected environment file configured. Keep application writers stopped until the backup verifies; only run the final `up` command after the verification succeeds. If any earlier command fails, do not treat the bundle as usable.
 
 ```powershell
-docker compose -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker
+docker compose --profile ops --profile maintenance -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
 uv run python scripts/database_backup.py backup-set --output-directory D:\forgestruct-backups\forgestruct-20261224
 uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\forgestruct-20261224
 docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
@@ -174,7 +174,7 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T postgres psql
 
 ## 8. File persistence and storage reconciliation
 
-Original uploads and generated artifacts are permanent objects under the `storage_data` named volume. Staging objects use `staging_data`; temporary parser material belongs in ephemeral scratch paths. The API and both workers mount the same storage, staging, and filesystem-gate volumes so cross-process locks protect shared filesystem transitions. Recreating containers preserves named volumes; `docker compose down` preserves them, while `docker compose down -v` deletes them.
+Original uploads and generated artifacts are permanent objects under the `storage_data` named volume. Staging objects use `staging_data`; temporary parser material belongs in ephemeral scratch paths. The API, both workers, and optional storage-reconciliation service mount the same storage, staging, and filesystem-gate volumes so cross-process locks protect shared filesystem transitions. Recreating containers preserves named volumes; `docker compose down` preserves them, while `docker compose down -v` deletes them.
 
 Run a read-only inventory first:
 
@@ -182,9 +182,17 @@ Run a read-only inventory first:
 docker compose -f infrastructure/docker/docker-compose.yml exec -T api python scripts/storage_write_intent_inventory.py
 ```
 
-The command reports untracked objects, missing published objects/assets, unclassified paths, and cleanup candidates; default mode makes no database changes and deletes nothing. A simplistic untracked scan is not sufficient grounds to delete a file. If an operator has inspected candidates and confirmed an object is disposable, orphan intents can be recorded with `--record-orphans`; cleanup candidate review is `--cleanup-orphans` (dry run), and physical deletion additionally requires `--apply-cleanup`. Cleanup rechecks references while holding object gates. Use `--minimum-age-seconds` to set the required age; the default is one day. Preserve inventory output in the change record and never use destructive flags automatically.
+The command reports untracked objects, missing published objects/assets, unclassified paths, and cleanup candidates; default mode makes no database changes and deletes nothing. `--reconcile-sizes` and `--record-orphans` update database metadata, while `--cleanup-orphans` only previews eligible deletion unless paired with `--apply-cleanup`. Cleanup rechecks references while holding object gates and honors `--minimum-age-seconds` (one day by default). Preserve inventory output in the change record before applying one-shot cleanup.
 
-`database_backup.py backup-set` includes both permanent and staging file volumes in the same quiesced bundle as PostgreSQL. `storage_write_intent_inventory.py --reconcile-sizes` can repair unknown local persistent-object sizes from regular files under object gates; `--record-orphans` and cleanup flags remain separate, explicit operations. The shared filesystem-gate volume contains coordination lock files and does not need backup.
+The optional `maintenance` Compose profile starts the `storage-reconciliation` service, which runs an inventory cycle at startup and once per day by default. It records local orphan intents, reconciles sizes, and applies reference-checked cleanup after a one-day minimum age. The profile is disabled by default, supports local storage only, and does not configure alerts. Review candidates manually before enabling it; details and dry-run commands are in `docs/OPERATIONS.md` under “Scheduled local storage reconciliation.”
+
+```powershell
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml up -d storage-reconciliation
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml logs -f storage-reconciliation
+docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
+```
+
+`database_backup.py backup-set` includes both permanent and staging file volumes in the same quiesced bundle as PostgreSQL and refuses to run while the reconciler is active. The shared filesystem-gate volume contains coordination lock files and does not need backup.
 
 ## 9. Worker operations and task recovery
 
@@ -213,10 +221,11 @@ Common triage: `web` unhealthy → validate Nginx config, TLS mount (HTTPS mode)
 docker compose restart api
 docker compose restart registration-worker processing-worker
 docker compose logs --tail=200 -f api registration-worker processing-worker
+docker compose --profile maintenance stop storage-reconciliation
 docker compose stop
 ```
 
-API and proxy use bounded stop grace periods; worker services have longer grace periods to finish in-flight lifecycle work. PostgreSQL and Redis volumes preserve their data when containers restart or are recreated. After restart, check readiness and worker health, then inspect active operations before taking manual action. Restarting a container is not a substitute for a backup or database restore.
+API and proxy use bounded stop grace periods; worker and storage-reconciliation services have longer grace periods to finish in-flight lifecycle work. PostgreSQL and Redis volumes preserve their data when containers restart or are recreated. After restart, check readiness and worker health, then inspect active operations before taking manual action. Restarting a container is not a substitute for a backup or database restore.
 
 ## 12. Deployment rollback
 

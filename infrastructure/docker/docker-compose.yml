@@ -250,6 +250,52 @@ services:
       - /tmp:rw,noexec,nosuid,nodev,size=768m
     stop_grace_period: 150s
 
+  storage-reconciliation:
+    build:
+      context: ../..
+      dockerfile: infrastructure/docker/Dockerfile.api
+    profiles: ["maintenance"]
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "0.5"
+          memory: 512M
+          pids: 64
+    init: true
+    read_only: true
+    cap_drop:
+      - ALL
+    pids_limit: 64
+    env_file:
+      - ${FORGESTRUCT_ENV_FILE:-../../.env}
+    environment: *application-environment
+    command:
+      - python
+      - scripts/storage_write_intent_inventory.py
+      - --record-orphans
+      - --reconcile-sizes
+      - --cleanup-orphans
+      - --apply-cleanup
+      - --minimum-age-seconds
+      - "${STORAGE_RECONCILIATION_MINIMUM_AGE_SECONDS:-86400}"
+      - --loop-interval-seconds
+      - "${STORAGE_RECONCILIATION_INTERVAL_SECONDS:-86400}"
+    volumes:
+      - storage_data:/var/lib/forgestruct/storage
+      - staging_data:/var/lib/forgestruct/staging
+      - filesystem_gates_data:/var/lib/forgestruct/.forgestruct-gates
+    depends_on:
+      postgres:
+        condition: service_healthy
+    networks:
+      - forgestruct-data
+    security_opt:
+      - no-new-privileges:true
+    tmpfs:
+      - /tmp:rw,noexec,nosuid,nodev,size=64m
+    stop_grace_period: 150s
+
   validation-broker:
     build:
       context: ../..

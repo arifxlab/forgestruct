@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import time
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -16,6 +17,7 @@ from scripts.storage_write_intent_inventory import (
     _is_cleanup_candidate,
     _reconcile_unknown_intent_sizes,
     inventory_local_objects,
+    run_periodic_inventory,
 )
 
 
@@ -275,3 +277,36 @@ def test_completed_registration_staging_is_cleanup_candidate_only_after_retentio
         cutoff_age,
     )
     assert not _is_cleanup_candidate(stage_intent, _IntentReferences(), now, cutoff_age)
+
+
+@pytest.mark.asyncio
+async def test_periodic_inventory_retries_failures_and_stops_cleanly(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    stop_event = asyncio.Event()
+    attempts = 0
+
+    async def run_once() -> int:
+        nonlocal attempts
+        attempts += 1
+        if attempts == 1:
+            raise RuntimeError("private database details")
+        stop_event.set()
+        return 0
+
+    await run_periodic_inventory(run_once, stop_event, interval_seconds=1)
+
+    assert attempts == 2
+    assert "private database details" not in caplog.text
+    assert caplog.records[0].event == "storage_reconciliation_cycle_failed"
+    assert caplog.records[0].exception_type == "RuntimeError"
+
+
+@pytest.mark.asyncio
+async def test_periodic_inventory_rejects_non_positive_interval() -> None:
+    with pytest.raises(ValueError, match="positive number"):
+        await run_periodic_inventory(
+            lambda: asyncio.sleep(0, result=0),
+            asyncio.Event(),
+            interval_seconds=0,
+        )
