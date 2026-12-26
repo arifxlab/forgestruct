@@ -226,7 +226,7 @@ async function runAndVerifyTransformation(
   return outputAssetId;
 }
 
-test("authenticates, enforces cross-workspace search, and executes file workflows", async ({
+test("authenticates, verifies file roles and purge, and executes all registered transformations", async ({
   page,
   browser,
 }) => {
