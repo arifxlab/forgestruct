@@ -333,9 +333,9 @@ uv run alembic check
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #37 (`3356557`); the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest main commit is PR #44 (`624c7cb`); the application-runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. PR #44 adds authenticated browser evidence for all eight registered transformations; M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
-PR #42 documentation-main run [51843107365](https://github.com/arifxlab/forgestruct/actions/runs/51843107365) passed all seven jobs against unchanged PR #37 application runtime, including viewer-role read/write checks, membership removal, post-revocation 404s, TXT purge, CSV Linux sandbox enforcement, PostgreSQL-backed CSV processing, and worker process-restart recovery. A local fresh-worktree install passed locked dependencies and project checks but used the same Windows host; it is not an independent-machine or full Compose setup rehearsal. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
+PR #44 main run [51933848348](https://github.com/arifxlab/forgestruct/actions/runs/51933848348) passed all seven jobs on merge commit `624c7cbe`, including the authenticated browser journey for all eight transformation pairs. Earlier PR #41 browser checks cover viewer-role reads/writes, membership removal, post-revocation 404s, and TXT purge; PR #44 changes acceptance tests, not runtime authorization. A local fresh-worktree install passed locked dependencies and project checks but used the same Windows host; it is not an independent-machine or full Compose setup rehearsal. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
 ### Completed engineering work
 
@@ -354,6 +354,7 @@ PR #42 documentation-main run [51843107365](https://github.com/arifxlab/forgestr
 - End-to-end PDF lifecycle integration coverage.
 - Deterministic DOCX, XLSX, CSV, and TXT extraction and project inventory.
 - Durable transformations and PostgreSQL-backed worker lifecycle with leases, fencing, retries, and recovery.
+- Authenticated browser CI covering all eight registered transformation pairs and persisted output workflows.
 - Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
 - Linux parser/transformation process isolation and logical project/aggregate persistent-storage plus staging-reservation quotas.
 - Coordinated database/storage/staging backup sets with disposable restore verification in CI.
@@ -362,7 +363,7 @@ PR #42 documentation-main run [51843107365](https://github.com/arifxlab/forgestr
 
 ### Current verification
 
-**Latest application-runtime baseline:** PR #37 (`3356557b9ded82a36ea8381654aa44c2e4260291`); PR #41 adds browser acceptance coverage, and PR #42 is documentation-only. PR #42 main run [51843107365](https://github.com/arifxlab/forgestruct/actions/runs/51843107365) passed all seven jobs against that runtime baseline. The dedicated Docker/broker suite passed all six runtime tests; authenticated browser E2E verifies viewer read/write controls, membership removal, post-revocation denials, and a TXT purge; CSV Linux sandbox and PostgreSQL processing passed; the coordinated restore drill verified a synthetic database row and matching storage/staging data; retention tests protected the minimum set and aborted on corrupt bundles; the S3-compatible emulator round trip published, downloaded, and restored a bundle.
+**Latest application-runtime baseline:** PR #37 (`3356557b9ded82a36ea8381654aa44c2e4260291`); PRs #41 and #44 add browser acceptance coverage, while PR #42 reconciled documentation. PR #44 main run [51933848348](https://github.com/arifxlab/forgestruct/actions/runs/51933848348) passed all seven jobs against that runtime baseline and verified all eight transformation pairs through the authenticated browser workflow. Earlier checks also verify viewer read/write controls, membership removal, post-revocation denials, TXT purge, CSV Linux sandbox and PostgreSQL processing, coordinated restore, backup retention, and S3-compatible emulator transport.
 
 These are bounded automated checks, not production certification. The matrix records which workflows remain partial or blocked, including worker supervision, public HTTPS, broader cross-account browser acceptance, off-host backup/retention, representative performance, independent held-out reconstruction adjudication, and container-escape/security certification. A main-branch CI pass does not imply 100% M0–M12 acceptance.
 
