@@ -685,6 +685,11 @@ test("authenticates, verifies file roles and purge, and executes all registered 
       },
     );
     expect(outsiderSearch.status()).toBe(404);
+    const outsiderReconstructionProjects = await outsiderContext.request.get(
+      `/api/projects/${projectId}/reconstruction-projects`,
+      { headers: { Authorization: `Bearer ${outsiderLoginPayload.access_token}` } },
+    );
+    expect(outsiderReconstructionProjects.status()).toBe(404);
   } finally {
     await outsiderContext.close();
   }
@@ -729,10 +734,15 @@ test("authenticates, verifies file roles and purge, and executes all registered 
   const secondAccessToken = secondLoginPayload.access_token;
   await expect(page.getByText(secondEmail, { exact: true })).toBeVisible();
 
-  const viewerReadStatuses = await page.evaluate(async ({ workspaceId: ownerWorkspaceId,
+  const viewerReadState = await page.evaluate(async ({ workspaceId: ownerWorkspaceId,
     projectId: ownerProjectId, registrationId: ownerRegistrationId, fileAssetId, operationId,
     accessToken }) => {
     const headers = { Authorization: `Bearer ${accessToken}` };
+    const reconstructionProjectsResponse = await fetch(
+      `/api/projects/${ownerProjectId}/reconstruction-projects`,
+      { headers },
+    );
+    const reconstructionProjects = await reconstructionProjectsResponse.json() as unknown[];
     const paths = [
       `/api/workspaces/${ownerWorkspaceId}/projects`,
       `/api/projects/${ownerProjectId}/files`,
@@ -742,7 +752,11 @@ test("authenticates, verifies file roles and purge, and executes all registered 
       `/api/files/${fileAssetId}/txt-extraction`,
       `/api/processing-operations/${operationId}`,
     ];
-    return Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status));
+    return {
+      statuses: await Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status)),
+      reconstructionProjectsStatus: reconstructionProjectsResponse.status,
+      reconstructionProjectCount: reconstructionProjects.length,
+    };
   }, {
     workspaceId,
     projectId,
@@ -751,7 +765,9 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     operationId: txtProcessingOperationId,
     accessToken: secondAccessToken,
   });
-  expect(viewerReadStatuses).toEqual(Array(7).fill(200));
+  expect(viewerReadState.statuses).toEqual(Array(7).fill(200));
+  expect(viewerReadState.reconstructionProjectsStatus).toBe(200);
+  expect(viewerReadState.reconstructionProjectCount).toBeGreaterThan(0);
   const viewerSearchResult = await page.evaluate(async ({ projectId: ownerProjectId, accessToken }) => {
     const response = await fetch(`/api/projects/${ownerProjectId}/search`, {
       method: "POST",
@@ -843,6 +859,7 @@ test("authenticates, verifies file roles and purge, and executes all registered 
         request(`/api/workspaces/${ownerWorkspaceId}/projects`),
         request("/api/workspaces/00000000-0000-4000-8000-000000000001/projects"),
         request(`/api/projects/${ownerProjectId}/files`),
+        request(`/api/projects/${ownerProjectId}/reconstruction-projects`),
         request(`/api/projects/${ownerProjectId}/file-registrations/${ownerRegistrationId}`),
         request(`/api/files/${fileAssetId}`),
         request(`/api/files/${fileAssetId}/content`),
@@ -861,7 +878,7 @@ test("authenticates, verifies file roles and purge, and executes all registered 
       accessToken: secondAccessToken,
     },
   );
-  expect(crossTenantStatuses).toEqual(Array(10).fill(404));
+  expect(crossTenantStatuses).toEqual(Array(11).fill(404));
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);
