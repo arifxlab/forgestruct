@@ -222,4 +222,5 @@ def test_logs_exception_type_without_exception_message(
     assert log_record.status_code == 500
     assert log_record.exception_type == "RuntimeError"
     assert log_record.request_id == response.headers["x-request-id"]
-    assert "sensitive test exception message" not in log_record.getMessage()
+    assert log_record.exception_trace[0]["frames"][-1].endswith(" in raise_error")
+    assert "sensitive test exception message" not in caplog.text

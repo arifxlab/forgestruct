@@ -5,6 +5,7 @@ from contextlib import suppress
 from uuid import uuid4
 
 from backend.app.core.config import get_settings
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import WorkerState, WorkerType
@@ -42,7 +43,7 @@ async def _worker_heartbeat_loop(
                     "worker_id": worker_id,
                     "outcome": "heartbeat_failed",
                     "error_code": "registration_worker_heartbeat_failed",
-                    "exception_type": type(error).__name__,
+                    **describe_exception(error),
                 },
             )
         await asyncio.sleep(heartbeat_interval_seconds)

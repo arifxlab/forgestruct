@@ -5,7 +5,11 @@ from fastapi import Depends, HTTPException, status
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.core.auth import get_auth_db_session, get_current_user
+from backend.app.core.auth import (
+    get_auth_db_session,
+    get_current_user,
+    release_auth_connection,
+)
 from backend.app.core.request_context import set_log_context
 from backend.app.models.enums import FileAssetStatus, ProjectStatus, WorkspaceRole
 from backend.app.models.file_asset import FileAsset
@@ -59,6 +63,7 @@ async def _project_role(
             .where(Project.id == project_id, WorkspaceMembership.user_id == user.id)
         )
     ).one_or_none()
+    await release_auth_connection(session)
     if row is None:
         raise _not_found()
     workspace_id, role, project_status = row
@@ -105,6 +110,7 @@ async def require_project_manager(
             .where(Project.id == project_id, WorkspaceMembership.user_id == user.id)
         )
     ).one_or_none()
+    await release_auth_connection(session)
     if row is None:
         raise _not_found()
     workspace_id, role = row
@@ -125,6 +131,7 @@ async def require_workspace_reader(
             WorkspaceMembership.user_id == user.id,
         )
     )
+    await release_auth_connection(session)
     if role is None:
         raise _not_found()
     set_log_context(workspace_id=str(workspace_id))
@@ -151,6 +158,7 @@ async def _asset_role(
             .where(FileAsset.id == file_asset_id, WorkspaceMembership.user_id == user.id)
         )
     ).one_or_none()
+    await release_auth_connection(session)
     if row is None:
         raise _not_found()
     project_id, workspace_id, role, asset_status, project_status = row
@@ -230,6 +238,7 @@ async def require_processing_operation_reader(
             )
         )
     ).one_or_none()
+    await release_auth_connection(session)
     if row is None:
         raise _not_found()
     file_asset_id, project_id, workspace_id, role = row
@@ -254,6 +263,7 @@ async def require_workspace_manager(
             WorkspaceMembership.user_id == user.id,
         )
     )
+    await release_auth_connection(session)
     if role is None:
         raise _not_found()
     set_log_context(workspace_id=str(workspace_id))

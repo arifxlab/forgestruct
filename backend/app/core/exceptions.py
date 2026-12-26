@@ -7,6 +7,7 @@ from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
 from backend.app.core.error_responses import build_error_response
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.request_context import get_request_id
 from backend.app.schemas.errors import ErrorDetail
 
@@ -91,7 +92,7 @@ def register_exception_handlers(app: FastAPI) -> None:
                 "request_id": request_id,
                 "method": request.method,
                 "path": request.url.path,
-                "exception_type": type(exc).__name__,
+                **describe_exception(exc),
             },
         )
 

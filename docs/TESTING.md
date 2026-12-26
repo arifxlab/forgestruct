@@ -351,7 +351,7 @@ HTTP/1.1 202 Accepted
 
 This response confirms that the registration operation was accepted. It does not mean permanent storage publication or file availability has already completed.
 
-`API_MAX_REQUEST_BODY_BYTES` defaults to 1 MiB and is capped at 16 MiB. The upload route receives an ASGI body allowance equal to `MAX_UPLOAD_SIZE_BYTES` plus that bounded overhead; existing staging validation remains responsible for enforcing the actual file-size limit. The middleware rejects oversized declared bodies before FastAPI parses multipart content and counts streamed bytes when no Content-Length is present.
+`API_MAX_REQUEST_BODY_BYTES` defaults to 1 MiB and is capped at 16 MiB. The upload route receives an ASGI body allowance equal to `MAX_UPLOAD_SIZE_BYTES` plus that bounded overhead; existing staging validation remains responsible for enforcing the actual file-size limit. The middleware rejects oversized declared bodies before FastAPI parses multipart content and counts streamed bytes when no Content-Length is present. The upload allowance also applies behind the `/api` root path. The upload route checks authentication, project write access, and `API_MAX_CONCURRENT_UPLOADS` before it reads the body.
 
 Focused regression command:
 

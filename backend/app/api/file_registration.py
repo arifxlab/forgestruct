@@ -15,6 +15,7 @@ from backend.app.core.authorization import (
 )
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
+from backend.app.core.upload_admission import ProjectUploadRoute
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
@@ -124,12 +125,6 @@ async def _cleanup_staged_object(
     return cleanup_succeeded
 
 
-@router.post(
-    "/projects/{project_id}/files",
-    response_model=FileRegistrationResponse,
-    status_code=status.HTTP_202_ACCEPTED,
-    dependencies=[Depends(require_project_writer)],
-)
 async def register_project_file_endpoint(
     project_id: UUID,
     upload: Annotated[UploadFile, File()],
@@ -252,6 +247,17 @@ async def register_project_file_endpoint(
                     )
         finally:
             await upload.close()
+
+
+router.add_api_route(
+    "/projects/{project_id}/files",
+    register_project_file_endpoint,
+    methods=["POST"],
+    response_model=FileRegistrationResponse,
+    status_code=status.HTTP_202_ACCEPTED,
+    dependencies=[Depends(require_project_writer)],
+    route_class_override=ProjectUploadRoute,
+)
 
 
 @router.get(

@@ -36,6 +36,7 @@ from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.lifespan import lifespan
 from backend.app.core.request_body_limit import RequestBodyLimitMiddleware
 from backend.app.core.request_context import RequestContextMiddleware
+from backend.app.core.upload_admission import UploadSlots
 
 app = FastAPI(
     title="ForgeStruct API",
@@ -47,6 +48,7 @@ app = FastAPI(
 register_exception_handlers(app)
 
 settings = get_settings()
+app.state.upload_slots = UploadSlots(settings.api_max_concurrent_uploads)
 if settings.app_env in {"staging", "production"}:
     app.add_middleware(
         TrustedHostMiddleware,

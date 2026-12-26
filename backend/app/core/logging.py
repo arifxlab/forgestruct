@@ -6,6 +6,7 @@ import sys
 from datetime import UTC, datetime
 from typing import Any
 
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.request_context import get_log_context, get_request_id
 
 _EVENT_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,79}\Z")
@@ -17,21 +18,36 @@ _SAFE_EVENTS = frozenset(
         "database_engine_dispose",
         "http_request_completed",
         "metrics_query_failed",
+        "orphan_storage_cleanup_failed",
         "processing_attempts_exhausted",
+        "processing_lease_renewal_failed",
+        "processing_operation_attempt_failed",
         "processing_operation_execution_failed",
+        "processing_operation_lease_recovered",
+        "processing_operation_manual_retry_scheduled",
         "processing_operation_processed",
+        "processing_operation_recovered",
+        "processing_operation_recovery_skipped",
         "processing_operation_transitioned",
         "processing_retry_scheduled",
+        "processing_worker_heartbeat_failed",
         "processing_worker_iteration_failed",
         "processing_worker_started",
         "processing_worker_stopped",
         "storage_quota_rejected",
         "readiness_dependency_unavailable",
         "registration_attempts_exhausted",
+        "registration_lease_renewal_failed",
+        "registration_operation_attempt_failed",
+        "registration_operation_data_invalid",
+        "registration_operation_lease_recovered",
         "registration_operation_processed",
         "registration_operation_transitioned",
         "registration_retry_scheduled",
+        "registration_staging_cleanup_deferred",
         "registration_storage_compensation_failed",
+        "registration_storage_intent_cleanup_failed",
+        "registration_worker_heartbeat_failed",
         "registration_worker_iteration_failed",
         "registration_worker_started",
         "registration_worker_stopped",
@@ -41,7 +57,10 @@ _SAFE_EVENTS = frozenset(
         "staging_file_inspection_failed",
         "staging_file_removal_failed",
         "staging_file_publication_cleanup_failed",
+        "staging_intent_cleanup_failed",
         "storage_descriptor_close_failed",
+        "storage_reconciliation_cycle_failed",
+        "storage_reconciliation_cycle_unresolved",
         "storage_temporary_file_cleanup_failed",
         "unhandled_http_exception",
     }
@@ -77,12 +96,17 @@ class JsonFormatter(logging.Formatter):
             "next_attempt_at",
             "retry_delay_seconds",
             "exception_type",
+            "exception_trace",
             "quota_error_type",
             "environment",
         ):
             value = getattr(record, field, None)
             if value is not None:
                 payload[field] = value
+
+        if record.exc_info and record.exc_info[1] is not None:
+            for field, value in describe_exception(record.exc_info[1]).items():
+                payload.setdefault(field, value)
 
         return json.dumps(payload, default=str, ensure_ascii=False)
 

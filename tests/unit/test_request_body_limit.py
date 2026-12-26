@@ -100,3 +100,53 @@ def test_allows_upload_within_file_limit_and_multipart_overhead(
     assert response.status_code == 200
     assert response.json() == {"size": 2048}
     assert endpoint_calls == ["upload"]
+
+
+def _upload_scope(path: str, root_path: str = "") -> dict[str, object]:
+    return {"type": "http", "method": "POST", "path": path, "root_path": root_path}
+
+
+@pytest.mark.parametrize(
+    ("path", "root_path", "is_upload"),
+    [
+        ("/projects/abc/files", "", True),
+        ("/api/projects/abc/files", "/api", True),
+        ("/api/projects/abc/files/", "/api/", True),
+        ("/projects/abc/files", "/api", True),
+        ("/api/projects/abc/files", "", False),
+        ("/apiary/projects/abc/files", "/api", False),
+        ("/api/projects/abc/other", "/api", False),
+    ],
+)
+def test_upload_allowance_ignores_the_proxy_root_path(
+    path: str, root_path: str, is_upload: bool
+) -> None:
+    scope = _upload_scope(path, root_path)
+
+    assert RequestBodyLimitMiddleware._is_upload_request(scope) is is_upload
+
+
+def test_allows_upload_above_the_general_limit_behind_a_root_path(
+    test_app: tuple[FastAPI, list[str]],
+) -> None:
+    application, endpoint_calls = test_app
+    with TestClient(application, root_path="/api") as client:
+        response = client.post(
+            f"/api/projects/{uuid4()}/files",
+            files={"upload": ("medium.txt", b"x" * 2048, "text/plain")},
+        )
+
+    assert response.status_code == 200
+    assert response.json() == {"size": 2048}
+    assert endpoint_calls == ["upload"]
+
+
+def test_general_limit_still_applies_behind_a_root_path(
+    test_app: tuple[FastAPI, list[str]],
+) -> None:
+    application, endpoint_calls = test_app
+    with TestClient(application, root_path="/api") as client:
+        response = client.post("/api/payload", content=b"x" * 1025)
+
+    assert response.status_code == 413
+    assert endpoint_calls == []

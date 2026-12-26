@@ -26,8 +26,12 @@ class RequestBodyLimitMiddleware:
         if scope.get("method") != "POST":
             return False
 
-        path = scope.get("path", "").rstrip("/")
-        segments = path.split("/")
+        # The proxy deployment sets a root path, which the ASGI path includes.
+        path = scope.get("path", "")
+        root_path = scope.get("root_path", "").rstrip("/")
+        if root_path and path.startswith(f"{root_path}/"):
+            path = path[len(root_path) :]
+        segments = path.rstrip("/").split("/")
         return (
             len(segments) == 4
             and segments[1] == "projects"
