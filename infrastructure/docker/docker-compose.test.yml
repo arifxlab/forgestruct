@@ -1,0 +1,38 @@
+# Disposable PostgreSQL and Redis for the backend test suite. Data lives in tmpfs, so stopping
+# the services discards it. Start this with tests/test.env; see docs/TESTING.md.
+name: forgestruct-test
+
+services:
+  postgres:
+    image: postgres:17-alpine
+    restart: "no"
+    environment:
+      POSTGRES_DB: ${POSTGRES_DB:?Start this file with --env-file tests/test.env}
+      POSTGRES_USER: ${POSTGRES_USER:?Start this file with --env-file tests/test.env}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Start this file with --env-file tests/test.env}
+    ports:
+      - "127.0.0.1:53985:5432"
+    tmpfs:
+      - /var/lib/postgresql/data:size=512m,mode=1777
+    healthcheck:
+      # The image runs a temporary socket-only server while it initializes, so check over TCP.
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s
+
+  redis:
+    image: redis:8-alpine
+    restart: "no"
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    ports:
+      - "127.0.0.1:53986:6379"
+    tmpfs:
+      - /data:size=64m
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      timeout: 5s
+      retries: 30
+      start_period: 5s

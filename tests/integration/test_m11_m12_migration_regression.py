@@ -57,6 +57,8 @@ MANIFEST_SHA256 = "b" * 64
 REPORT_PAYLOAD = {"kind": "synthetic-migration-regression", "version": 1}
 PLAN_PAYLOAD = {"steps": ["preserve-source", "verify-lineage"], "version": 1}
 
+# The CI service container, and infrastructure/docker/docker-compose.test.yml.
+DISPOSABLE_POSTGRES_PORTS = {5432, 53985}
 PRESERVED_TABLES = (
     "users",
     "workspaces",
@@ -83,7 +85,7 @@ def _migration_admin_url() -> URL:
     if (
         url.drivername != "postgresql+asyncpg"
         or url.host not in {"127.0.0.1", "localhost", "::1"}
-        or url.port != 5432
+        or url.port not in DISPOSABLE_POSTGRES_PORTS
         or url.database != "postgres"
         or url.username != "forgestruct_test"
         or url.password != "forgestruct-ci-only"
