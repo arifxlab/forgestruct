@@ -514,7 +514,7 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     csvToXlsxAssetId,
     ownerAccessToken,
   );
-  const jsonWorkbookWorksheetId = await extractFirstXlsxWorksheet(
+  await extractFirstXlsxWorksheet(
     page,
     jsonToXlsxAssetId,
     ownerAccessToken,
@@ -534,7 +534,7 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     "transformations",
     {
       transformation_identifier: "xlsx-to-json",
-      worksheet_id: jsonWorkbookWorksheetId,
+      worksheet_id: null,
       options: {},
     },
     ownerAccessToken,
