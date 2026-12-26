@@ -52,7 +52,7 @@ ForgeStruct's original acceptance scope is milestones M0–M12. Do not begin M13
 
 | Milestone | Name | Current status |
 |---|---|---|
-| M0 | Engineering Foundation | PARTIAL |
+| M0 | Engineering Foundation | PASS |
 | M1 | Backend Foundation | PASS |
 | M2 | File Management Foundation | PARTIAL |
 | M3 | File Intelligence and Format Detection | PASS |
@@ -70,7 +70,7 @@ Milestones describe product capabilities. Sprint numbers describe implementation
 
 ## 5. M0 — Engineering Foundation
 
-**Status: PARTIAL — see the M0–M12 acceptance matrix**
+**Status: PASS — see the M0–M12 acceptance matrix**
 
 ### Objectives
 
@@ -86,10 +86,7 @@ Establish a reproducible development environment and maintainable repository.
 - Linting, testing, and static type-checking tools.
 - Locked dependency installation instructions and `.env.example` storage/staging paths.
 - GitHub Actions CI for backend lint/format/mypy/migrations/tests and frontend tests/build/OpenAPI checks.
-
-### Remaining
-
-- Verify a clean-checkout installation on an independently provisioned machine without relying on an existing `.venv`, `node_modules`, or running processes. A same-host PR #38 worktree install passed local checks but did not exercise a clean Compose startup or independent environment; current status wording is reconciled across project documentation.
+- Clean-checkout setup verified in CI on fresh Linux and Windows machines, with a test that keeps the README and the CI job the same.
 
 ## 6. M1 — Backend Foundation
 
@@ -473,7 +470,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 ## 17. Current Development Position
 
-**M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
+**M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **8 PASS, 5 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
 The latest code-bearing main CI run recorded here, `51962366815` on PR #59's merge commit, passed all seven jobs, including reconstruction-session reader/outsider authorization, the inherited search journeys, Linux/runtime enforcement, and the M12 browser workflow. PR #57 main run `51958640626` passed the non-deleting local storage-reconciliation smoke without starting the long-running maintenance daemon. PR #55 main run `51955104322` verifies second-owner search denial; PR #53's main run `51950545612` verifies the periodic runner/backup-quiescence tests; PR #51 main run `51946301932` verifies the Prometheus exporter; PR #44 main run `51933848348` records all eight transformations; PR #47 main run `51938766777` verifies owner TXT search; PR #49 main run `51942287921` verifies viewer search access and denial after membership revocation. Neither exporter nor maintenance profile establishes production scrape/alert delivery; hosted checks also do not establish production DNS/HTTPS, off-host backup, worker/broker TLS, physical-volume capacity, container-escape certification, corpus-scale search performance, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
