@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Annotated, Any, cast
 
 from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import PlainTextResponse
 from redis.exceptions import RedisError
 from sqlalchemy import case, func, select, text
 from sqlalchemy.exc import SQLAlchemyError
@@ -251,6 +252,139 @@ async def _operation_metrics(
     }
 
 
+def _escape_prometheus_label(value: str) -> str:
+    return value.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n")
+
+
+def _append_prometheus_metric(
+    lines: list[str],
+    name: str,
+    help_text: str,
+    samples: list[tuple[dict[str, str], int | float]],
+) -> None:
+    lines.extend((f"# HELP {name} {help_text}", f"# TYPE {name} gauge"))
+    for labels, value in samples:
+        label_text = ""
+        if labels:
+            rendered_labels = ",".join(
+                f'{label_name}="{_escape_prometheus_label(label_value)}"'
+                for label_name, label_value in sorted(labels.items())
+            )
+            label_text = f"{{{rendered_labels}}}"
+        lines.append(f"{name}{label_text} {value}")
+
+
+def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
+    lines: list[str] = []
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_operation_metrics_window_days",
+        "Rolling window in days used for operation aggregates.",
+        [({}, int(snapshot["window_days"]))],
+    )
+
+    operation_status_samples: list[tuple[dict[str, str], int | float]] = []
+    retry_samples: list[tuple[dict[str, str], int | float]] = []
+    pending_age_samples: list[tuple[dict[str, str], int | float]] = []
+    average_duration_samples: list[tuple[dict[str, str], int | float]] = []
+    duration_count_samples: list[tuple[dict[str, str], int | float]] = []
+    for operation_type in ("registration", "processing"):
+        metrics = snapshot[f"{operation_type}_operations"]
+        operation_status_samples.extend(
+            (
+                {"operation_type": operation_type, "status": str(operation_status)},
+                int(count),
+            )
+            for operation_status, count in sorted(metrics["by_status"].items())
+        )
+        retry_samples.append(({"operation_type": operation_type}, int(metrics["retry_count"])))
+        pending_age = metrics["oldest_pending_age_seconds"]
+        if pending_age is not None:
+            pending_age_samples.append(({"operation_type": operation_type}, float(pending_age)))
+        duration = metrics["last_attempt_duration"]
+        average_duration = duration["average_seconds"]
+        if average_duration is not None:
+            average_duration_samples.append(
+                ({"operation_type": operation_type}, float(average_duration))
+            )
+        duration_count_samples.append(
+            ({"operation_type": operation_type}, int(duration["sample_count"]))
+        )
+
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_operations_created_30d",
+        "Operations created in the trailing 30-day window by type and status.",
+        operation_status_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_operation_retry_attempts_30d",
+        "Retry attempts in the trailing 30-day window by operation type.",
+        retry_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_oldest_pending_operation_age_seconds",
+        "Age of the oldest pending or retry-wait operation within the rolling window.",
+        pending_age_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_last_attempt_duration_seconds_avg_30d",
+        "Average completed last-attempt duration in the rolling window.",
+        average_duration_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_last_attempt_duration_samples_30d",
+        "Completed last-attempt samples used by the rolling average.",
+        duration_count_samples,
+    )
+
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_processing_expired_leases_30d",
+        "Expired processing leases created in the trailing 30-day window.",
+        [({}, int(snapshot["expired_processing_leases"]))],
+    )
+
+    worker_types = snapshot["worker_processes"]["by_type"]
+    active_worker_samples: list[tuple[dict[str, str], int | float]] = []
+    stale_worker_samples: list[tuple[dict[str, str], int | float]] = []
+    worker_state_samples: list[tuple[dict[str, str], int | float]] = []
+    for worker_type, diagnostics in sorted(worker_types.items()):
+        labels = {"worker_type": str(worker_type)}
+        active_worker_samples.append((labels, int(diagnostics["active_worker_count"])))
+        stale_worker_samples.append((labels, int(diagnostics["stale_worker_count"])))
+        state_counts = diagnostics["state_counts"]
+        worker_state_samples.extend(
+            ({**labels, "state": str(worker_state)}, int(count))
+            for worker_state, count in sorted(state_counts.items())
+        )
+
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_worker_processes_active",
+        "Workers with a fresh ready heartbeat by worker type.",
+        active_worker_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_worker_processes_stale",
+        "Workers with stale active-state heartbeats by worker type.",
+        stale_worker_samples,
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_worker_processes_by_state",
+        "Worker process records in the retained diagnostic window by type and state.",
+        worker_state_samples,
+    )
+
+    return "\n".join(lines) + "\n"
+
+
 @router.get("/metrics")
 async def metrics_snapshot(
     _operator: Annotated[User, Depends(require_platform_operator)],
@@ -307,3 +441,16 @@ async def metrics_snapshot(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Operational metrics are temporarily unavailable.",
         ) from None
+
+
+@router.get("/metrics/prometheus", response_class=PlainTextResponse)
+async def prometheus_metrics_snapshot(
+    _operator: Annotated[User, Depends(require_platform_operator)],
+) -> PlainTextResponse:
+    """Expose bounded rolling metrics in Prometheus text exposition format."""
+
+    metrics = await metrics_snapshot(_operator)
+    return PlainTextResponse(
+        _prometheus_metrics_text(metrics),
+        media_type="text/plain; version=0.0.4",
+    )

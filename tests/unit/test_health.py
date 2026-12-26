@@ -192,3 +192,72 @@ def test_storage_probe_rejects_missing_configured_directory_without_creating_it(
 
     assert existing_parent.is_dir()
     assert not missing_storage.exists()
+
+
+def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
+    snapshot = {
+        "window_days": 30,
+        "registration_operations": {
+            "by_status": {"pending": 2, "completed": 4},
+            "retry_count": 1,
+            "oldest_pending_age_seconds": 6.5,
+            "last_attempt_duration": {"sample_count": 3, "average_seconds": 2.0},
+        },
+        "processing_operations": {
+            "by_status": {"pending": 1, "failed": 1},
+            "retry_count": 2,
+            "oldest_pending_age_seconds": None,
+            "last_attempt_duration": {"sample_count": 0, "average_seconds": None},
+        },
+        "expired_processing_leases": 1,
+        "worker_processes": {
+            "by_type": {
+                "registration": {
+                    "active_worker_count": 1,
+                    "stale_worker_count": 0,
+                    "state_counts": {"ready": 1, "stopped": 0},
+                },
+                "processing": {
+                    "active_worker_count": 2,
+                    "stale_worker_count": 1,
+                    "state_counts": {"ready": 2, "stopped": 1},
+                },
+            },
+            "workers": [{"worker_id": "private-worker-id"}],
+        },
+    }
+
+    text = health._prometheus_metrics_text(snapshot)
+
+    type_declarations = [line for line in text.splitlines() if line.startswith("# TYPE ")]
+    assert len(type_declarations) == len(set(type_declarations))
+    assert text.count("# TYPE forgestruct_operations_created_30d gauge") == 1
+    assert (
+        'forgestruct_operations_created_30d{operation_type="registration",status="pending"} 2'
+        in text
+    )
+    assert 'forgestruct_worker_processes_active{worker_type="processing"} 2' in text
+    assert "forgestruct_processing_expired_leases_30d 1" in text
+    assert "private-worker-id" not in text
+    assert health._escape_prometheus_label('quote" newline\n slash\\') == (
+        'quote\\" newline\\n slash\\\\'
+    )
+
+
+@pytest.mark.asyncio
+async def test_prometheus_metrics_endpoint_uses_operator_scoped_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    operator = SimpleNamespace()
+    snapshot = {"window_days": 30}
+    metrics_snapshot = AsyncMock(return_value=snapshot)
+    metrics_text = Mock(return_value="# HELP forgestruct_example Example metric.\n")
+    monkeypatch.setattr(health, "metrics_snapshot", metrics_snapshot)
+    monkeypatch.setattr(health, "_prometheus_metrics_text", metrics_text)
+
+    response = await health.prometheus_metrics_snapshot(operator)
+
+    assert response.media_type == "text/plain; version=0.0.4"
+    assert response.body.decode("utf-8") == "# HELP forgestruct_example Example metric.\n"
+    metrics_snapshot.assert_awaited_once_with(operator)
+    metrics_text.assert_called_once_with(snapshot)
