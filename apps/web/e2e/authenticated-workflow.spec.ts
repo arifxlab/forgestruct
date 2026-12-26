@@ -390,6 +390,42 @@ test("authenticates, verifies file roles and purge, and executes all registered 
   expect(txtResult.payload.items?.map((item) => item.text)).toContain(
     "Private cross-account extraction result.",
   );
+  const projectSearchResponsePromise = page.waitForResponse((response) => {
+    const request = response.request();
+    return new URL(response.url()).pathname === `/api/projects/${projectId}/search`
+      && request.method() === "POST";
+  });
+  await page.getByLabel("Search terms").fill("Private cross-account extraction result");
+  await page.getByLabel("File format").selectOption("txt");
+  await page.getByRole("button", { name: "Search", exact: true }).click();
+  const projectSearchResponse = await projectSearchResponsePromise;
+  expect(projectSearchResponse.status()).toBe(200);
+  const projectSearchPayload = await projectSearchResponse.json() as {
+    format?: unknown;
+    items?: Array<{
+      file_id?: unknown;
+      file_name?: unknown;
+      format?: unknown;
+      location?: unknown;
+    }>;
+  };
+  expect(projectSearchPayload.format).toBe("txt");
+  expect(projectSearchPayload.items).toHaveLength(1);
+  expect(projectSearchPayload.items?.[0]).toMatchObject({
+    file_id: txtAssetId,
+    file_name: "private-notes.txt",
+    format: "txt",
+    location: "Line 1",
+  });
+  const searchResults = page.getByRole("list", { name: "Project search results" });
+  await expect(searchResults.getByRole("heading", { name: "private-notes.txt" })).toBeVisible();
+  await expect(searchResults).toContainText("Private cross-account extraction result.");
+  await expect(
+    searchResults.getByRole("link", { name: "Open extraction results for private-notes.txt" }),
+  ).toHaveAttribute(
+    "href",
+    `/workspaces/${workspaceId}/projects/${projectId}/files/${txtAssetId}/extractions/txt`,
+  );
   const ownerResourceStatuses = await page.evaluate(async ({
     projectId: targetProjectId,
     registrationId: targetRegistrationId,
