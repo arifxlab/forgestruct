@@ -412,6 +412,7 @@ Make extracted file content searchable and retrievable.
 - A validated search API with optional format filtering, 1–50 result pages, offsets capped at 5,000, score, extraction provenance, and explicit continuation metadata.
 - Project-files search UI with safe highlighting, result metadata, abortable query requests, empty/loading/error states, and load-more pagination.
 - Regression coverage for format search, filename matching, multi-term and phrase matching, failed/deleted extraction exclusion, authorization, pagination, GIN plans, duplicate/retried extraction persistence, and TXT purge cleanup.
+- Authenticated browser acceptance: PR #47 main run `51938766777` searched completed TXT extraction through the actual project UI/API, verified the selected-format result, excerpt, and extraction link. This synthetic journey is not corpus-scale performance or exhaustive cross-tenant evidence.
 - Architecture/API, recovery, migration, test, performance, and limitation documentation in [`M9_SEARCH_AND_RETRIEVAL.md`](M9_SEARCH_AND_RETRIEVAL.md).
 
 ### Deferred beyond M9
@@ -473,7 +474,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 **M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **7 PASS, 6 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
-The latest merged-main CI run recorded here, `51837245697`, passed all seven jobs against PR #41's merge commit, including viewer read/write authorization, membership revocation, TXT purge, CSV Linux sandbox enforcement, PostgreSQL-backed CSV processing, worker process-restart recovery, backend/frontend checks, dependency security, and the coordinated database/storage/staging restore drill. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
+The latest code-bearing main CI run recorded here, `51938766777` on PR #47's merge commit, passed all seven jobs, including the authenticated TXT search journey, the inherited all-eight-transformation browser workflow, viewer/role and purge checks, Linux parser/runtime enforcement, backend/frontend checks, dependency security, and coordinated database/storage/staging restore. PR #44 main run `51933848348` is the recorded all-pairs transformation baseline; PR #47 additionally verifies search against completed TXT extraction through the actual UI/API. These checks do not establish production DNS/HTTPS, off-host backup/retention, deployed worker/broker TLS, physical-volume capacity, container-escape certification, corpus-scale search performance, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
 PR #20 superseded the PR #18 verification cited above: main CI run `51628923043` also passed all seven jobs, including the backup-set retention checks. Production/off-host verification remains open.
 
@@ -483,7 +484,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production/independent evidence remains open.
+PRs #26–#29 and #45–#46 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. PR #44 added all-eight-transformation browser coverage; PR #47 added authenticated TXT-search browser coverage, and its main run `51938766777` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production and independent evidence remain open.
 
 ## 18. Delivery Strategy
 
