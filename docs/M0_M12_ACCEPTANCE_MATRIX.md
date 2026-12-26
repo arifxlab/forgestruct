@@ -212,9 +212,9 @@ These are separately reported point-in-time results and attempts. They are not r
 - **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
 - **Execution evidence:** PR #59 main run `51962366815` passed all seven jobs, including backend/frontend checks, parser/runtime acceptance, reconstruction-session reader/outsider authorization, inherited all-eight-transformations and search workflows, coordinated restore, staging quota, and S3-compatible emulator verification. PR #57 separately records the non-deleting storage-reconciliation smoke; the optional long-running maintenance service was not started. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
 - **Fresh-worktree setup rehearsal:** in a new PR #38-based Windows worktree without `.venv` or `node_modules`, `uv sync --locked --group dev` installed 76 packages and `npm ci` installed 198 packages with 0 advisories. Ruff, mypy, the full backend unit suite (**1,001 passed, 25 skipped**), frontend tests (**151 passed**), production build, and OpenAPI parity (**63 paths, 77 operations, 104 schemas, 241 references**) passed locally. The `esbuild` install-script approval warning was non-fatal and the frontend build succeeded.
-- **Independent clean-machine setup:** PR #62 run [52015830474](https://github.com/arifxlab/forgestruct/actions/runs/52015830474) followed the README on fresh GitHub-hosted machines without dependency caches. The Linux job started PostgreSQL and Redis with Compose, migrated, bootstrapped an owner, ran the API, both workers, and Vite, and passed `scripts/check_local_setup.py` (sign-in, upload, registration, extraction). It then passed lint, format, mypy, frontend tests (**151 passed**), production build, OpenAPI parity, `alembic check`, and the full backend suite (**1,437 passed, 7 skipped**). The Windows job passed the same static and frontend checks and the unit tests (**1,048 passed, 10 skipped**).
+- **Independent clean-machine setup:** PR #62 run [52020054136](https://github.com/arifxlab/forgestruct/actions/runs/52020054136) on commit `3f6f382` followed the README on fresh GitHub-hosted machines without dependency caches. The Linux job started PostgreSQL and Redis with Compose, migrated, bootstrapped an owner, ran the API, both workers, and Vite, and passed `scripts/check_local_setup.py` (sign-in, upload, registration, extraction). It then passed lint, format, mypy, frontend tests (**151 passed**), production build, OpenAPI parity, `alembic check`, and the full backend suite (**1,441 passed, 7 skipped**). The Windows job passed the same static and frontend checks and the unit tests (**1,049 passed, 10 skipped**).
 - **Skips:** the 7 Linux skips are the six Docker/broker tests and the backup restore drill. Their dedicated jobs ran them in the same run and fail on any skip. The 10 Windows skips need the Linux kernel; the Linux job ran those tests.
-- **Drift guard:** `tests/unit/test_setup_documentation.py` fails if a README setup command is missing from the clean-checkout jobs. `scripts/run_backend_tests.py` gives each suite run its own services, and `tests/integration/test_backend_test_isolation_integration.py` verifies that isolation.
+- **Drift guard:** `tests/unit/test_setup_documentation.py` fails if a README setup command is missing from the clean-checkout jobs. `scripts/run_backend_tests.py` gives each suite run its own services and a random token inside them; `tests/integration/conftest.py` refuses to run any integration test on a server without that token. `tests/integration/test_backend_test_isolation_integration.py` verifies both, including direct pytest on a matching database and three runs of which the first stops. The token and these tests are newer than run 52020054136.
 - **Not covered:** hosted Windows runners cannot run the Linux containers, so the Compose part on Windows was rehearsed only on the development computer, from a fresh worktree. macOS was not tested. **Verdict rationale:** PARTIAL until the independent reviewer accepts this evidence.
 
 ### M1 — Backend Foundation — PASS
@@ -396,9 +396,7 @@ uv sync --locked
 uv run ruff check backend tests
 uv run ruff format --check backend tests
 uv run mypy backend
-uv run alembic upgrade head
-uv run alembic check
-uv run pytest -q --junitxml=artifacts/test-reports/backend/junit.xml --cov=backend/app --cov-report=xml:artifacts/test-reports/backend/coverage.xml
+uv run python -m scripts.run_backend_tests -q --junitxml=artifacts/test-reports/backend/junit.xml --cov=backend/app --cov-report=xml:artifacts/test-reports/backend/coverage.xml
 uv run python scripts/check_backend_junit_skips.py artifacts/test-reports/backend/junit.xml
 npm ci --prefix apps/web
 npm audit --prefix apps/web
@@ -412,10 +410,10 @@ osv-scanner scan source --lockfile=uv.lock --all-packages --format=json --output
 
 The backend JUnit/coverage, per-Node frontend JUnit, Python security, dedicated runtime, browser E2E, and coordinated backup/restore JUnit outputs are uploaded as artifacts even when corresponding tests or scans fail. The default checker call enforces approved skip accountability for the ordinary backend suite; the dedicated validation job separately runs six selected tests and invokes `scripts/check_backend_junit_skips.py --require-all-passed` against its runtime JUnit. The backup/restore job separately requires its restore test to appear and pass with no skip/failure/error; it also exercises the S3-compatible emulator. These are CI execution checks, not proof of deployed infrastructure boundaries. The browser job retains Playwright JUnit/traces; its JUnit gate passed in runs `51131907952`, `51582953168`, `51615398012`, `51619736766`, `51628923043`, `51646714002`, `51669534443`, `51683372130`, `51794649239`, `51802255526`, `51809299275`, `51814626505`, `51820786784`, `51823709797`, `51837245697`, `51933848348`, `51935719332`, `51937223191`, `51938766777`, `51940838094`, `51942287921`, `51948095994`, `51950545612`, `51952830593`, `51955104322`, `51958640626`, and `51962366815`. The workflow's OSV job verifies scanner release checksums and fails closed on download, verification, scan, or advisory-service errors.
 
-The dedicated job's selected pytest command was:
+The dedicated job's selected test command is:
 
 ```bash
-uv run pytest -q \
+uv run python -m scripts.run_backend_tests -q \
   tests/integration/test_validation_compose_broker_integration.py::test_live_compose_broker_accepts_authenticated_fixed_profile \
   tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles \
   tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_validates_generated_react_project_profiles \
@@ -434,11 +432,11 @@ The reconstruction integration and synthetic benchmark commands below still requ
 Run the following backend commands only with the required disposable database/Docker image and dedicated broker configured:
 
 ```powershell
-uv run pytest -q tests/integration/test_reconstruction_workflow_integration.py
-uv run pytest -q tests/unit/test_reconstruction_benchmark.py tests/unit/test_modernization_benchmark.py
-uv run pytest -q tests/integration/test_validation_runtime_integration.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_reconstruction_workflow_integration.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_reconstruction_benchmark.py tests/unit/test_modernization_benchmark.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_validation_runtime_integration.py
 $env:FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER = '<dedicated-test-broker-container>'
-uv run pytest -q tests/integration/test_validation_compose_broker_integration.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_validation_compose_broker_integration.py
 ```
 
 The benchmark command reruns synthetic development assertions; it does **not** adjudicate the held-out case. The Playwright journeys cover all eight transformations, owner/viewer TXT search, a separate-workspace owner denial, post-revocation search denial, and selected TXT-purge checks, but not exhaustive cross-account isolation, reconstruction equivalence, or formal penetration/container-escape certification. M11's documented isolated deployment and backup commands are in `docs/M11_PRODUCTION_READINESS.md` §§1, 7, and 15; use a unique Compose project and disposable data, and restore only to a new `forgestruct_restore_` target.

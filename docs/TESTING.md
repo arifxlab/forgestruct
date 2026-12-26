@@ -141,11 +141,12 @@ Arguments go to pytest, for example `uv run python -m scripts.run_backend_tests 
 - **Proof before migration:** it reads the PostgreSQL system identifier inside its own container and again through the application settings. If they differ, it stops and migrates nothing.
 - **Services:** each run has a unique Compose project from `infrastructure/docker/docker-compose.test.yml`. Docker picks free loopback ports, and the data lives in `tmpfs`. The Compose file refuses to start without a project name from the command.
 - **Cleanup:** the run removes only its own project, also after a failure or `Ctrl+C`. If the process is killed, its containers stay. List them with `docker ps --all --filter name=forgestruct-test-` and remove a project with `docker rm --force` after checking that no run uses it.
-- **Direct pytest:** the integration tests stop before the first test unless `APP_ENV` is `testing` and the database is on the loopback interface with the `forgestruct_test` user.
+- **Ownership:** the command writes a random token into PostgreSQL and Redis from inside its own containers, and passes the same token to pytest in `FORGESTRUCT_TEST_RUN_TOKEN`. Before any test runs, `tests/integration/conftest.py` reads the token from every configured database and Redis server. If one is missing, unreachable, or different, pytest exits with code 3 and runs nothing. Matching names, ports, and credentials are not enough.
+- **Direct pytest:** `uv run pytest` on the integration tests is therefore refused, because no token is set. Never write a token into a server that you did not start for one test run.
 
 `forgestruct_test` serves the integration tests. `forgestruct_lifecycle` is a copy of its migrated schema for the storage-cleanup tests, which need a database without other tests' records. The migration regression test creates and drops its own database on the same server.
 
-`tests/integration/test_backend_test_isolation_integration.py` checks these rules against real services, including an inherited `DATABASE_URL` and two runs at the same time.
+`tests/integration/test_backend_test_isolation_integration.py` checks these rules against real services, including an inherited `DATABASE_URL`, direct pytest runs on a matching database, and three runs of which the first stops.
 
 ### Expected skips
 
@@ -282,7 +283,7 @@ This response confirms that the registration operation was accepted. It does not
 Focused regression command:
 
 ```powershell
-uv run pytest -q tests/unit/test_request_body_limit.py tests/unit/test_config.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_request_body_limit.py tests/unit/test_config.py
 ```
 
 ## 9. Registration Status and Asset API Testing
@@ -577,61 +578,61 @@ Lifecycle/API integration coverage verifies authorized admission, shared operati
 Run file registration API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_registration_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_registration_api.py
 ```
 
 Run registration status API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_registration_status_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_registration_status_api.py
 ```
 
 Run file asset API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_asset_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_asset_api.py
 ```
 
 Run registration worker integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_file_registration_worker_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_file_registration_worker_integration.py
 ```
 
 Run PDF extraction API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_pdf_extraction_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_pdf_extraction_api.py
 ```
 
 Run PDF integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_pdf_processing_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_pdf_processing_integration.py
 ```
 
 Run XLSX parser and ownership tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_xlsx_extraction.py tests/unit/services/test_xlsx_asset_extraction.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_xlsx_extraction.py tests/unit/services/test_xlsx_asset_extraction.py
 ```
 
 Run XLSX worker/API integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_xlsx_processing_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_xlsx_processing_integration.py
 ```
 
 Run the complete file lifecycle integration test:
 
 ```powershell
-uv run pytest -v tests/integration/test_pdf_lifecycle_api_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_pdf_lifecycle_api_integration.py
 ```
 
 Run the complete suite:
 
 ```powershell
-uv run pytest -v
+uv run python -m scripts.run_backend_tests -v
 ```
 
 Focused tests are useful during development. The full suite remains the regression gate before a sprint is considered complete.
@@ -729,13 +730,13 @@ New testing requirements should evolve alongside implemented capabilities rather
 
 ## 22. M9 Search and Retrieval
 
-PostgreSQL-specific search behavior must run against PostgreSQL, not SQLite. Point `DATABASE_URL` at a disposable PostgreSQL database that has been migrated to head before running these tests; the integration fixtures use transactions and roll back their test data.
+PostgreSQL-specific search behavior must run against PostgreSQL, not SQLite. The command below starts and migrates a disposable one; the integration fixtures use transactions and roll back their test data.
 
 Backend search, API authorization/validation, and deletion/purge lifecycle coverage:
 
 ```powershell
-uv run pytest -q tests/unit/test_deleted_asset_visibility.py
-uv run pytest -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_deleted_asset_visibility.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
 ```
 
 The service integration tests cover all persisted extraction formats, phrase and multi-term queries, filename matching, query bounds, result relevance and metadata, deterministic pagination, content replacement, failed-operation/tombstone exclusion, and representative GIN query plans. API tests cover project-reader authorization, cross-project isolation, response provenance, pagination, and invalid requests; file-deletion integration coverage verifies that TXT extraction rows are purged along with other derived content.

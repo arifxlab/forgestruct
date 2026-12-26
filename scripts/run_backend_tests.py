@@ -2,7 +2,8 @@
 
 Each run starts its own Compose project on free loopback ports and removes only that project.
 Inherited settings never reach the migrations or tests, and nothing is migrated until the
-application settings are shown to reach this run's PostgreSQL server.
+application settings are shown to reach this run's PostgreSQL server. The integration tests
+check separately that every service carries this run's token; see backend_test_ownership.py.
 
 Usage: python -m scripts.run_backend_tests [--unit-only] [pytest arguments]
 """
@@ -14,11 +15,19 @@ import subprocess
 import sys
 from collections.abc import Iterator, Mapping, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import uuid4
 
 from backend.app.core.config import Settings, get_settings
+from scripts.backend_test_ownership import (
+    DATABASE_URL_VARIABLES,
+    REDIS_TOKEN_DATABASE,
+    REDIS_TOKEN_KEY,
+    REDIS_URL_VARIABLES,
+    TOKEN_VARIABLE,
+    IsolationError,
+)
 from sqlalchemy import text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import create_async_engine
@@ -31,18 +40,7 @@ DATABASE_PASSWORD = "forgestruct-ci-only"
 TEST_DATABASE = "forgestruct_test"
 LIFECYCLE_DATABASE = "forgestruct_lifecycle"
 SERVER_IDENTITY_QUERY = "SELECT system_identifier FROM pg_control_system()"
-TEST_ONLY_VARIABLES = {
-    "TEST_DATABASE_URL",
-    "TEST_REDIS_URL",
-    "TEST_CELERY_BROKER_URL",
-    "TEST_CELERY_RESULT_BACKEND",
-    "FORGESTRUCT_DISPOSABLE_DATABASE_URL",
-    "MIGRATION_TEST_ADMIN_URL",
-}
-
-
-class IsolationError(RuntimeError):
-    """Raised when the settings do not reach the PostgreSQL server of this test run."""
+TEST_ONLY_VARIABLES = {TOKEN_VARIABLE, *DATABASE_URL_VARIABLES, *REDIS_URL_VARIABLES}
 
 
 def isolated_environment(
@@ -86,6 +84,7 @@ class DisposableServices:
     """PostgreSQL and Redis in a Compose project that only one test run knows."""
 
     project: str
+    token: str = field(default_factory=lambda: uuid4().hex, repr=False)
 
     def compose(self, *arguments: str, capture: bool = False) -> str:
         environment = {
@@ -119,6 +118,19 @@ class DisposableServices:
             os.environ,
             postgres_port=self.published_port("postgres", 5432),
             redis_port=self.published_port("redis", 6379),
+        ) | {TOKEN_VARIABLE: self.token}
+
+    def claim(self) -> None:
+        """Write this run's token from inside its own containers, never through a URL."""
+
+        self.compose(
+            *("exec", "-T", "postgres", "psql", "-U", DATABASE_USER, "-d", TEST_DATABASE),
+            *("-v", "ON_ERROR_STOP=1", "-qc", f"COMMENT ON ROLE {DATABASE_USER} IS '{self.token}'"),
+        )
+        self.compose(
+            *("exec", "-T", "redis", "redis-cli", "-e", "-n", str(REDIS_TOKEN_DATABASE)),
+            *("SET", REDIS_TOKEN_KEY, self.token),
+            capture=True,
         )
 
     def server_identity(self) -> str:
@@ -165,6 +177,7 @@ def disposable_services() -> Iterator[DisposableServices]:
     services = DisposableServices(project=f"forgestruct-test-{uuid4().hex}")
     try:
         services.compose("up", "--detach", "--wait", "--wait-timeout", "120")
+        services.claim()
         yield services
     finally:
         services.compose("down", "--volumes")
