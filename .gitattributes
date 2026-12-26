@@ -18,6 +18,8 @@
 *.css text eol=lf
 *.html text eol=lf
 *.sql text eol=lf
+*.env text eol=lf
+.env.example text eol=lf
 
 # Windows scripts
 *.ps1 text eol=crlf
