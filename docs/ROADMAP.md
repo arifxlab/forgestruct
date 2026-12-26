@@ -2,7 +2,7 @@
 
 **Document Version:** 0.7
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-25
+**Last Updated:** 2026-12-26
 
 ## 1. Product Vision
 
@@ -321,6 +321,7 @@ Introduce controlled and verifiable file transformations.
 - Generic project-authorized APIs and React discovery/submission/status/download now cover each capability; malformed requests, unavailable sources, unsafe HTML, formula values, size limits, source/output hashes, and output media types are validated.
 - XLSX → JSON requires completed source-hash-matched extraction and emits sparse coordinates with cached formula values only. Spreadsheet output writes text cells and enforces XLSX row/column/cell limits.
 - Closeout verification: complete backend and frontend test suites, Ruff, mypy, TypeScript production build, generated OpenAPI contract parity, fresh PostgreSQL migration/Alembic parity, and Microsoft Edge workflow; see [`M6_TRANSFORMATION_ENGINE_CLOSEOUT.md`](M6_TRANSFORMATION_ENGINE_CLOSEOUT.md).
+- Authenticated browser acceptance: PR #44 main run `51933848348` exercised all eight registered pairs through the real API and worker, checking completed operations, output metadata/media types, and downloads. These sample assertions do not constitute independent transformation-quality adjudication.
 
 ### Deferred beyond M6
 
