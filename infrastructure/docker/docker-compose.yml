@@ -23,63 +23,14 @@ x-application-environment: &application-environment
 
 services:
   postgres:
-    image: postgres:17-alpine
-    restart: unless-stopped
-    read_only: true
-    deploy:
-      resources:
-        limits:
-          cpus: "2.0"
-          memory: 2G
-    environment:
-      POSTGRES_DB: ${POSTGRES_DB:-forgestruct}
-      POSTGRES_USER: ${POSTGRES_USER:-forgestruct}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set POSTGRES_PASSWORD in .env}
-    ports:
-      - "127.0.0.1:${POSTGRES_PORT:-5432}:5432"
-    volumes:
-      - postgres_data:/var/lib/postgresql/data
-    tmpfs:
-      - /var/run/postgresql:rw,noexec,nosuid,size=16m
-      - /tmp:rw,noexec,nosuid,size=64m
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 10s
-    networks:
-      - forgestruct-data
-      - forgestruct-loopback
-    security_opt:
-      - no-new-privileges:true
+    extends:
+      file: docker-compose.dev.yml
+      service: postgres
 
   redis:
-    image: redis:8-alpine
-    restart: unless-stopped
-    read_only: true
-    deploy:
-      resources:
-        limits:
-          cpus: "0.5"
-          memory: 512M
-    user: redis
-    command: ["redis-server", "--appendonly", "yes", "--save", "60", "1000"]
-    ports:
-      - "127.0.0.1:${REDIS_PORT:-6379}:6379"
-    volumes:
-      - redis_data:/data
-    healthcheck:
-      test: ["CMD", "redis-cli", "ping"]
-      interval: 10s
-      timeout: 5s
-      retries: 5
-      start_period: 5s
-    networks:
-      - forgestruct-data
-      - forgestruct-loopback
-    security_opt:
-      - no-new-privileges:true
+    extends:
+      file: docker-compose.dev.yml
+      service: redis
 
   migrate:
     build:
