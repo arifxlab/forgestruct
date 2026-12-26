@@ -56,3 +56,9 @@ def test_metrics_endpoint_reports_aggregate_operation_diagnostics(client: TestCl
     response = client.get("/health/metrics")
 
     assert response.status_code == 401
+
+
+def test_prometheus_metrics_endpoint_requires_platform_operator(client: TestClient) -> None:
+    response = client.get("/health/metrics/prometheus")
+
+    assert response.status_code == 401

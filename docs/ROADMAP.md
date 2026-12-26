@@ -357,12 +357,13 @@ Expand the existing durable worker foundation into a reusable processing executi
 - Graceful worker shutdown, continued polling after recoverable iteration errors, and worker health visibility in operator dashboard and metrics.
 - Automatic expired-lease reclaim records recovery history and advances fencing; exhausted stale work transitions to `needs_attention` with a safe diagnostic code.
 - Dashboard exposes due retry backlog, oldest due retry, worker counts by type, and active operation counts; operator endpoints retain fenced, state-checked retry/recovery.
-- PR #30 main CI run `51794649239` passed a PostgreSQL worker-process kill/lease-expiry/restart integration test; production watchdog supervision, alert delivery, and time-series export remain deferred.
+- PR #30 main CI run `51794649239` passed a PostgreSQL worker-process kill/lease-expiry/restart integration test; production watchdog supervision, alert delivery, and external time-series retention remain deferred.
+- Operator-protected `GET /health/metrics/prometheus` emits bounded Prometheus 0.0.4 gauges from the existing rolling snapshot; tests cover format, label escaping, omission of worker IDs, and unauthenticated access.
 
 ### Deferred beyond M7
 
 - Generalized reusable scheduling beyond the current operation-specific worker dispatch.
-- Deployment-level process supervision, alert delivery, and Prometheus-compatible time-series export.
+- Production scrape configuration, external time-series retention, alert delivery, and deployment-level process supervision.
 - Broader scheduling/orchestration for additional worker types.
 
 The processing worker executes PDF, DOCX, XLSX, CSV, TXT, project inventory, transformation, file-purge, and AI analysis operations. Worker liveness is diagnostic; durable operation and lease state remains PostgreSQL-authoritative. M7/M8 do not introduce another queue or microservice.
