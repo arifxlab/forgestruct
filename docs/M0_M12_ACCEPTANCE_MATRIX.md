@@ -10,7 +10,7 @@
 - **Audit workspace:** `C:\Projects\forgestruct-m0-m12-pr55-e2e-evidence-20261226`, branch `junie/m0-m12-pr55-e2e-evidence-20261226`, created from verified main commit `73e997a` after PR #55. This increment reconciles acceptance documentation only.
 - **PR #18 matrix refresh:** reconciled M0–M12 evidence against the PR #17 code baseline; no application code was changed.
 - **Scope:** reconcile M0–M12 acceptance evidence, including implementation, automated CI execution, supplemental manual/operational records, known limitations, and follow-up verification.
-- **Current worktree:** `junie/m0-m12-pr55-e2e-evidence-20261226`, based on PR #55 main. Post-merge run `51955104322` passed all seven checks; no production services or credentials were used.
+- **Current worktree:** `junie/m0-m12-pr55-e2e-evidence-20261226`, refreshed by merging PR #57 main into the documentation branch. The current base run `51958640626` passed all seven checks; no production services or credentials were used.
 - **Verification scope:** PR #57 verifies the maintenance container can inventory run-scoped local volumes without applying cleanup; PR #53’s periodic-runner and backup-quiescence tests also passed. The long-running daemon was not started. PR #55 verifies separate-workspace owner search denial; PR #49 verifies viewer access and post-revocation 404; PR #44 covers all eight transformations.
 
 This matrix distinguishes implementation/configuration presence, automated CI evidence, manual or operational acceptance evidence, and production certification. A green CI job proves only the checks it actually ran; skips are not passes, and no CI or supplemental evidence here certifies production deployment or security boundaries.
