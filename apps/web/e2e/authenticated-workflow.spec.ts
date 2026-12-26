@@ -722,6 +722,29 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     accessToken: secondAccessToken,
   });
   expect(viewerReadStatuses).toEqual(Array(7).fill(200));
+  const viewerSearchResult = await page.evaluate(async ({ projectId: ownerProjectId, accessToken }) => {
+    const response = await fetch(`/api/projects/${ownerProjectId}/search`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: "Private cross-account extraction result",
+        format: "txt",
+      }),
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as {
+        format?: unknown;
+        items?: Array<{ file_id?: unknown }>;
+      },
+    };
+  }, { projectId, accessToken: secondAccessToken });
+  expect(viewerSearchResult.status).toBe(200);
+  expect(viewerSearchResult.payload.format).toBe("txt");
+  expect(viewerSearchResult.payload.items?.some((item) => item.file_id === txtAssetId)).toBe(true);
 
   const viewerWriteStatuses = await page.evaluate(async ({ workspaceId: ownerWorkspaceId,
     fileAssetId, accessToken }) => {
@@ -760,6 +783,21 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     ownerAccessToken: ownerManagementToken,
   });
   expect(removedViewerStatus).toBe(204);
+  const revokedViewerSearchStatus = await page.evaluate(async ({ projectId: ownerProjectId, accessToken }) => {
+    const response = await fetch(`/api/projects/${ownerProjectId}/search`, {
+      method: "POST",
+      headers: {
+        Authorization: `Bearer ${accessToken}`,
+        "Content-Type": "application/json",
+      },
+      body: JSON.stringify({
+        query: "Private cross-account extraction result",
+        format: "txt",
+      }),
+    });
+    return response.status;
+  }, { projectId, accessToken: secondAccessToken });
+  expect(revokedViewerSearchStatus).toBe(404);
 
   const crossTenantStatuses = await page.evaluate(
     async ({ workspaceId: ownerWorkspaceId, projectId: ownerProjectId, registrationId: ownerRegistrationId,
