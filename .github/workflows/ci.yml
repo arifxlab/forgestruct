@@ -86,9 +86,9 @@ jobs:
 
           asyncio.run(main())
           PY
-      - run: uv run ruff check backend tests
-      - run: uv run ruff format --check backend tests
-      - run: uv run mypy backend
+      - run: uv run ruff check .
+      - run: uv run ruff format --check backend tests scripts
+      - run: uv run mypy backend scripts --explicit-package-bases
       - run: uv run alembic upgrade head
       - run: uv run alembic check
       - name: Migrate isolated storage-cleanup database
@@ -843,3 +843,118 @@ jobs:
             docker rm -f "$S3_TEST_CONTAINER_NAME" || cleanup_status=$?
           fi
           exit "$cleanup_status"
+
+  # These two jobs follow README.md "Development Setup" on a fresh machine without dependency
+  # caches. tests/unit/test_setup_documentation.py keeps the commands the same as the README.
+  clean-checkout-linux:
+    name: Clean checkout setup (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Require a checkout without installed dependencies or settings
+        run: |
+          test -z "$(git status --porcelain --ignored)"
+          sudo apt-get update && sudo apt-get install --no-install-recommends -y libseccomp2
+      - name: Configure and install
+        run: |
+          [ -f .env ] || cp .env.example .env
+          uv sync --locked
+          npm --prefix apps/web ci
+      - name: Start PostgreSQL and Redis
+        run: docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
+      - name: Migrate and bootstrap an owner
+        run: |
+          uv run alembic upgrade head
+          uv run python -c 'from pathlib import Path; from backend.app.core.config import get_settings; s = get_settings(); Path(s.storage_local_path).mkdir(parents=True, exist_ok=True); Path(s.staging_local_path).mkdir(parents=True, exist_ok=True)'
+          export BOOTSTRAP_EMAIL='owner@example.test'
+          export BOOTSTRAP_PASSWORD='replace-with-a-long-local-password'
+          export BOOTSTRAP_WORKSPACE_NAME='My Workspace'
+          uv run python -m scripts.bootstrap_owner
+          unset BOOTSTRAP_EMAIL BOOTSTRAP_PASSWORD BOOTSTRAP_WORKSPACE_NAME
+          export PLATFORM_OPERATOR_EMAIL='owner@example.test'
+          uv run python -m scripts.provision_platform_operator
+      - name: Run the API, workers, and frontend, and check the setup
+        run: |
+          mkdir -p artifacts/clean-checkout
+          uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000 > artifacts/clean-checkout/api.log 2>&1 &
+          uv run python -m backend.app.workers.registration > artifacts/clean-checkout/registration.log 2>&1 &
+          uv run python -m backend.app.workers.processing > artifacts/clean-checkout/processing.log 2>&1 &
+          npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173 > artifacts/clean-checkout/web.log 2>&1 &
+          curl --silent --show-error --fail --output /dev/null \
+            --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5173/api/health/ready
+          export CHECK_EMAIL='owner@example.test'
+          export CHECK_PASSWORD='replace-with-a-long-local-password'
+          uv run python scripts/check_local_setup.py
+      - name: Run the lint, type, and frontend checks
+        run: |
+          uv run ruff check .
+          uv run ruff format --check backend tests scripts
+          uv run mypy backend scripts --explicit-package-bases
+          npm --prefix apps/web test
+          npm --prefix apps/web run build
+          npm --prefix apps/web run check:api
+      - name: Run the backend suite beside the development services
+        run: |
+          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml up -d --wait
+          uv run --env-file tests/test.env alembic upgrade head
+          uv run --env-file tests/test.env alembic check
+          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml exec -T postgres createdb -U forgestruct_test -T forgestruct_test forgestruct_lifecycle
+          uv run --env-file tests/test.env pytest --junitxml=artifacts/clean-checkout/junit.xml
+      - name: Check backend skip accountability
+        run: uv run python scripts/check_backend_junit_skips.py artifacts/clean-checkout/junit.xml
+      - name: Stop the test and development services
+        run: |
+          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml down
+          docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down
+      - name: Require an unchanged checkout
+        run: git status --porcelain && test -z "$(git status --porcelain)"
+      - name: Upload clean-checkout evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-checkout-linux
+          path: artifacts/clean-checkout/
+          if-no-files-found: warn
+
+  clean-checkout-windows:
+    name: Clean checkout setup (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Configure and install
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+          uv sync --locked
+          npm --prefix apps/web ci
+      - name: Run the checks that do not need Docker
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv run ruff check .
+          uv run ruff format --check backend tests scripts
+          uv run mypy backend scripts --explicit-package-bases
+          npm --prefix apps/web test
+          npm --prefix apps/web run build
+          npm --prefix apps/web run check:api
+          uv run --env-file tests/test.env pytest tests/unit

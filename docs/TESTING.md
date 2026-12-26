@@ -127,89 +127,28 @@ ForgeStruct uses:
 - Redis for coordination and worker infrastructure.
 - Docker Compose for local infrastructure.
 
-Install project dependencies:
+Install the dependencies as described in the [README](../README.md#configure-and-install), then run the [backend suite commands](../README.md#development-checks). They need no other setup and do not use the development database.
 
-```powershell
-uv sync
-```
+### Disposable test services
 
-Start infrastructure:
+`infrastructure/docker/docker-compose.test.yml` runs PostgreSQL 17 on `127.0.0.1:53985` and Redis on `127.0.0.1:53986`. Both keep their data in `tmpfs`, so `down` discards it. The Compose project is `forgestruct-test`, separate from the development services and their volumes.
 
-```powershell
-docker compose up -d
-```
+`tests/test.env` holds the settings for both the services and the tests. Its credentials are public and only open these loopback services. Process environment values take precedence over `.env`, so a developer's `.env` does not affect a run started with `uv run --env-file tests/test.env`. Always pass that file: without it, the tests use the database configured in `.env`.
 
-Apply database migrations:
+Two databases are used. `forgestruct_test` serves the integration tests. `forgestruct_lifecycle` is a copy of its migrated schema for the storage-cleanup tests, which need a database without other tests' records. The migration regression test creates and drops its own database, and accepts only the disposable services' ports and credentials.
 
-```powershell
-uv run alembic upgrade head
-```
+After changing a migration, run `down` and start again, because the services keep the old schema until then.
 
-Run the test suite:
+### Expected skips
 
-```powershell
-uv run pytest -v
-```
+| Tests | Skipped when | Run in CI by |
+|---|---|---|
+| Validation runtime (5) and Compose broker (1) integration tests | Docker or the validation executor image is missing, or no broker container is configured | `Dedicated Docker/broker acceptance`, which fails on any skip |
+| Database and file-volume restore drill (1) | `FORGESTRUCT_BACKUP_SET_RESTORE_TEST` is not `1` | `Coordinated database and file-storage restore drill` |
+| Parser sandbox and CPU-limit unit tests (10) | The host is not Linux | `backend` |
+| Symbolic-link storage and staging unit tests | Windows does not allow the user to create symbolic links; enable Developer Mode to run them | `backend` |
 
-The test environment must use configuration appropriate for testing. Tests should not depend on production data or production storage.
-
-### Isolated PostgreSQL integration-test database
-
-The PostgreSQL integration tests use the application test configuration at `127.0.0.1:53985/forgestruct_test` with database user `forgestruct_test`. Start the dedicated PostgreSQL 17 service below from the repository root. It does not use or modify the general-purpose Compose database, its `postgres_data` volume, or any developer database. The PostgreSQL data directory is mounted on a 512 MiB `tmpfs`, not a Docker volume; removing or stopping the container discards its database contents.
-
-Start the service in PowerShell. The preflight checks refuse an existing container with the dedicated name or any listener on port `53985`. The identity check makes sure the loaded application settings still target the isolated test database, and the password is passed to Compose without printing it or adding a credential to source control.
-
-```powershell
-$containerName = 'forgestruct-test-postgres'
-$composeFile = 'infrastructure\docker\docker-compose.test-postgres.yml'
-$existing = docker container ls --all --filter 'name=^/forgestruct-test-postgres$' --format '{{.Names}}'
-if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker containers; refusing to start.' }
-if ($existing) { throw "Container '$containerName' already exists; inspect it manually before proceeding." }
-$listener = Get-NetTCPConnection -LocalPort 53985 -State Listen -ErrorAction SilentlyContinue
-if ($listener) { throw 'Port 53985 is already listening; refusing to start.' }
-
-$testIdentity = uv run python -c 'from urllib.parse import urlsplit; from backend.app.core.config import get_settings; s=get_settings(); u=urlsplit(s.database_url.get_secret_value()); print(s.app_env, u.username, u.hostname, u.port, u.path, u.password == s.postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or $testIdentity -ne 'testing forgestruct_test 127.0.0.1 53985 /forgestruct_test True') { throw 'Application DATABASE_URL does not identify the expected isolated test database; refusing to start.' }
-$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load the isolated test database password; refusing to start.' }
-
-try {
-    docker compose -p forgestruct-test-postgres -f $composeFile up --detach --wait --wait-timeout 90
-    if ($LASTEXITCODE -ne 0) { throw 'Test PostgreSQL failed to start or become healthy.' }
-} finally {
-    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
-}
-```
-
-Check container health, confirm there are no Docker volume mounts and the data directory is configured as `tmpfs`, and verify database identity and connectivity from the host:
-
-```powershell
-docker inspect --format '{{.State.Health.Status}}; tmpfs={{json .HostConfig.Tmpfs}}; volume-mounts={{len .Mounts}}; bindings={{json .HostConfig.PortBindings}}' forgestruct-test-postgres
-docker exec forgestruct-test-postgres psql -h 127.0.0.1 -U forgestruct_test -d forgestruct_test -Atc 'select current_database(), current_user, inet_server_port();'
-uv run alembic current
-```
-
-The first command should report `healthy`, a `/var/lib/postgresql/data` entry in `tmpfs`, `volume-mounts=0`, and a binding on `127.0.0.1:53985`. The second should report `forgestruct_test|forgestruct_test|5432`; `alembic current` connects using the same application test `DATABASE_URL` used by integration tests. Apply schema migrations before test execution:
-
-```powershell
-uv run alembic upgrade head
-uv run alembic current
-```
-
-Stop and remove only the dedicated test Compose project (database contents are discarded):
-
-```powershell
-$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load isolated test credentials; refusing to stop anything.' }
-try {
-    docker compose -p forgestruct-test-postgres -f infrastructure\docker\docker-compose.test-postgres.yml down
-    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the dedicated test Compose project.' }
-} finally {
-    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
-}
-```
-
-Do not use the general `docker compose up` service for database integration tests. If the port or dedicated container name is occupied, investigate that resource manually; do not remove or reuse it as part of this setup.
+On Linux, `scripts/check_backend_junit_skips.py` fails the `backend` job for any skip outside the first two rows.
 
 ## 5. Code Quality Checks
 
@@ -218,7 +157,8 @@ Do not use the general `docker compose up` service for database integration test
 Run:
 
 ```powershell
-uv run ruff check backend tests
+uv run ruff check .
+uv run ruff format --check backend tests scripts
 ```
 
 Expected result:
@@ -232,16 +172,10 @@ All checks passed!
 Run:
 
 ```powershell
-uv run mypy backend
+uv run mypy backend scripts --explicit-package-bases
 ```
 
-Expected result:
-
-```text
-Success: no issues found in 60 source files
-```
-
-The source-file count reflects the current verification baseline and may change as the application grows.
+It should report `Success: no issues found`.
 
 ### Git Diff Validation
 
@@ -260,19 +194,19 @@ A Git message about LF being replaced by CRLF in `uv.lock` is a line-ending warn
 Apply migrations:
 
 ```powershell
-uv run alembic upgrade head
+uv run --env-file tests/test.env alembic upgrade head
 ```
 
 Inspect the current revision:
 
 ```powershell
-uv run alembic current
+uv run --env-file tests/test.env alembic current
 ```
 
 Verify that SQLAlchemy metadata and migration history agree:
 
 ```powershell
-uv run alembic check
+uv run --env-file tests/test.env alembic check
 ```
 
 Expected clean result:
@@ -281,11 +215,7 @@ Expected clean result:
 No new upgrade operations detected.
 ```
 
-The current verified migration revision is:
-
-```text
-49972ecf9ff8
-```
+`uv run --env-file tests/test.env alembic current` and `uv run --env-file tests/test.env alembic heads` should show the same single revision.
 
 Migration verification should be performed whenever persistent models or database constraints change.
 
