@@ -1,4 +1,4 @@
-import { readFile, stat } from "node:fs/promises";
+import { stat } from "node:fs/promises";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -104,6 +104,44 @@ async function waitForProcessingOperation(
   }, { targetOperationId: operationId, token: accessToken }), { timeout: 120_000 }).toBe("completed");
 }
 
+async function extractFirstXlsxWorksheet(
+  page: Page,
+  fileAssetId: string,
+  accessToken: string,
+): Promise<string> {
+  const admission = await page.evaluate(async ({ assetId, token }) => {
+    const response = await fetch(`/api/files/${assetId}/xlsx-extraction`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { id?: unknown },
+    };
+  }, { assetId: fileAssetId, token: accessToken });
+  expect(admission.status).toBe(202);
+  if (typeof admission.payload.id !== "string") {
+    throw new Error("XLSX extraction did not return a processing operation ID.");
+  }
+  await waitForProcessingOperation(page, admission.payload.id, accessToken);
+
+  const extraction = await page.evaluate(async ({ assetId, token }) => {
+    const response = await fetch(`/api/files/${assetId}/xlsx-extraction`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    return {
+      status: response.status,
+      payload: await response.json() as { worksheets?: Array<{ id?: unknown }> },
+    };
+  }, { assetId: fileAssetId, token: accessToken });
+  expect(extraction.status).toBe(200);
+  const worksheetId = extraction.payload.worksheets?.[0]?.id;
+  if (typeof worksheetId !== "string") {
+    throw new Error("XLSX extraction did not return a worksheet ID.");
+  }
+  return worksheetId;
+}
+
 async function runAndVerifyTransformation(
   page: Page,
   sourceAssetId: string,
@@ -112,7 +150,7 @@ async function runAndVerifyTransformation(
   accessToken: string,
   expectedMediaType: string,
   expectedText: string | null,
-): Promise<void> {
+): Promise<string> {
   const admission = await page.evaluate(async ({ fileAssetId, routeSuffix, payload, token }) => {
     const response = await fetch(`/api/files/${fileAssetId}/${routeSuffix}`, {
       method: "POST",
@@ -181,9 +219,14 @@ async function runAndVerifyTransformation(
   if (expectedText !== null) {
     expect(downloadedOutput.text).toContain(expectedText);
   }
+  const outputAssetId = transformationStatus.payload.output_file_asset?.id;
+  if (typeof outputAssetId !== "string") {
+    throw new Error(`Transformation ${route} did not publish an output file asset.`);
+  }
+  return outputAssetId;
 }
 
-test("authenticates, processes files, verifies roles, and completes file purge", async ({ page }) => {
+test("authenticates, verifies file roles and purge, and executes all registered transformations", async ({ page }) => {
   test.setTimeout(20 * 60 * 1000);
 
   const reconstructionStatuses = new Set<string>();
@@ -383,18 +426,6 @@ test("authenticates, processes files, verifies roles, and completes file purge",
     "application/json",
     Buffer.from('[{"name":"Ada","score":17}]', "utf-8"),
   );
-  const workbookBase64 = (await readFile(
-    new URL("./fixtures/transformation-workbook.xlsx.b64", import.meta.url),
-    "utf-8",
-  )).trim();
-  const workbookSource = await registerTransformationAsset(
-    page,
-    projectId,
-    ownerAccessToken,
-    "transformation-records.xlsx",
-    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
-    Buffer.from(workbookBase64, "base64"),
-  );
   const capabilityResponse = await page.evaluate(async ({ targetProjectId, accessToken }) => {
     const response = await fetch(`/api/projects/${targetProjectId}/transformation-capabilities`, {
       headers: { Authorization: `Bearer ${accessToken}` },
@@ -432,45 +463,7 @@ test("authenticates, processes files, verifies roles, and completes file purge",
     }
     return mediaType;
   };
-  const xlsxExtractionAdmission = await page.evaluate(async ({ fileAssetId, accessToken }) => {
-    const response = await fetch(`/api/files/${fileAssetId}/xlsx-extraction`, {
-      method: "POST",
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    return {
-      status: response.status,
-      payload: await response.json() as { id?: unknown },
-    };
-  }, { fileAssetId: workbookSource.assetId, accessToken: ownerAccessToken });
-  expect(xlsxExtractionAdmission.status).toBe(202);
-  if (typeof xlsxExtractionAdmission.payload.id !== "string") {
-    throw new Error("XLSX extraction did not return a processing operation ID.");
-  }
-  await waitForProcessingOperation(page, xlsxExtractionAdmission.payload.id, ownerAccessToken);
-  const workbookExtraction = await page.evaluate(async ({ fileAssetId, accessToken }) => {
-    const response = await fetch(`/api/files/${fileAssetId}/xlsx-extraction`, {
-      headers: { Authorization: `Bearer ${accessToken}` },
-    });
-    return {
-      status: response.status,
-      payload: await response.json() as { worksheets?: Array<{ id?: unknown; name?: unknown }> },
-    };
-  }, { fileAssetId: workbookSource.assetId, accessToken: ownerAccessToken });
-  expect(workbookExtraction.status).toBe(200);
-  expect(workbookExtraction.payload.worksheets?.[0]?.name).toBe("Data");
-  const worksheetId = workbookExtraction.payload.worksheets?.[0]?.id;
-  if (typeof worksheetId !== "string") {
-    throw new Error("XLSX extraction did not return a worksheet ID.");
-  }
-  await runAndVerifyTransformation(
-    page,
-    workbookSource.assetId,
-    "xlsx-csv-transformations",
-    { worksheet_id: worksheetId },
-    ownerAccessToken,
-    outputMediaType("xlsx-to-csv"),
-    "Ada",
-  );
+
   await runAndVerifyTransformation(
     page,
     csvSource.assetId,
@@ -489,29 +482,61 @@ test("authenticates, processes files, verifies roles, and completes file purge",
     outputMediaType("json-to-csv"),
     "Ada",
   );
-  await runAndVerifyTransformation(
+  const csvToXlsxAssetId = await runAndVerifyTransformation(
     page,
     csvSource.assetId,
-    "csv-xlsx-transformations",
-    { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    "transformations",
+    {
+      transformation_identifier: "csv-to-xlsx",
+      worksheet_id: null,
+      options: { encoding: "utf-8-sig", delimiter: "," },
+    },
     ownerAccessToken,
     outputMediaType("csv-to-xlsx"),
     null,
   );
-  await runAndVerifyTransformation(
+  const jsonToXlsxAssetId = await runAndVerifyTransformation(
     page,
     jsonSource.assetId,
-    "json-xlsx-transformations",
-    { encoding: "utf-8-sig" },
+    "transformations",
+    {
+      transformation_identifier: "json-to-xlsx",
+      worksheet_id: null,
+      options: { encoding: "utf-8-sig" },
+    },
     ownerAccessToken,
     outputMediaType("json-to-xlsx"),
     null,
   );
+
+  const csvWorkbookWorksheetId = await extractFirstXlsxWorksheet(
+    page,
+    csvToXlsxAssetId,
+    ownerAccessToken,
+  );
+  const jsonWorkbookWorksheetId = await extractFirstXlsxWorksheet(
+    page,
+    jsonToXlsxAssetId,
+    ownerAccessToken,
+  );
   await runAndVerifyTransformation(
     page,
-    workbookSource.assetId,
-    "xlsx-json-transformations",
-    {},
+    csvToXlsxAssetId,
+    "xlsx-csv-transformations",
+    { worksheet_id: csvWorkbookWorksheetId },
+    ownerAccessToken,
+    outputMediaType("xlsx-to-csv"),
+    "Ada",
+  );
+  await runAndVerifyTransformation(
+    page,
+    jsonToXlsxAssetId,
+    "transformations",
+    {
+      transformation_identifier: "xlsx-to-json",
+      worksheet_id: jsonWorkbookWorksheetId,
+      options: {},
+    },
     ownerAccessToken,
     outputMediaType("xlsx-to-json"),
     "Ada",
@@ -519,8 +544,12 @@ test("authenticates, processes files, verifies roles, and completes file purge",
   await runAndVerifyTransformation(
     page,
     jsonSource.assetId,
-    "json-html-transformations",
-    { encoding: "utf-8-sig" },
+    "transformations",
+    {
+      transformation_identifier: "json-to-html",
+      worksheet_id: null,
+      options: { encoding: "utf-8-sig" },
+    },
     ownerAccessToken,
     outputMediaType("json-to-html"),
     "Ada",
@@ -528,8 +557,12 @@ test("authenticates, processes files, verifies roles, and completes file purge",
   await runAndVerifyTransformation(
     page,
     csvSource.assetId,
-    "csv-html-transformations",
-    { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    "transformations",
+    {
+      transformation_identifier: "csv-to-html",
+      worksheet_id: null,
+      options: { encoding: "utf-8-sig", delimiter: ",", has_header: true },
+    },
     ownerAccessToken,
     outputMediaType("csv-to-html"),
     "Ada",
