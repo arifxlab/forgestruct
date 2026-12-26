@@ -1,22 +1,23 @@
-# Disposable PostgreSQL and Redis for the backend test suite. Data lives in tmpfs, so stopping
-# the services discards it. Start this with tests/test.env; see docs/TESTING.md.
-name: forgestruct-test
+# Disposable PostgreSQL and Redis for one backend test run. scripts/run_backend_tests.py starts
+# this file with a unique project name, and refuses to use any other database. Docker picks free
+# loopback ports, and the data lives in tmpfs, so removing the project discards it.
+name: ${FORGESTRUCT_TEST_PROJECT:?Run "uv run python -m scripts.run_backend_tests" instead}
 
 services:
   postgres:
     image: postgres:17-alpine
     restart: "no"
     environment:
-      POSTGRES_DB: ${POSTGRES_DB:?Start this file with --env-file tests/test.env}
-      POSTGRES_USER: ${POSTGRES_USER:?Start this file with --env-file tests/test.env}
-      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Start this file with --env-file tests/test.env}
+      POSTGRES_DB: forgestruct_test
+      POSTGRES_USER: forgestruct_test
+      POSTGRES_PASSWORD: forgestruct-ci-only
     ports:
-      - "127.0.0.1:53985:5432"
+      - "127.0.0.1::5432"
     tmpfs:
       - /var/lib/postgresql/data:size=512m,mode=1777
     healthcheck:
       # The image runs a temporary socket-only server while it initializes, so check over TCP.
-      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U \"$$POSTGRES_USER\" -d \"$$POSTGRES_DB\""]
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U forgestruct_test -d forgestruct_test"]
       interval: 2s
       timeout: 5s
       retries: 30
@@ -27,7 +28,7 @@ services:
     restart: "no"
     command: ["redis-server", "--save", "", "--appendonly", "no"]
     ports:
-      - "127.0.0.1:53986:6379"
+      - "127.0.0.1::6379"
     tmpfs:
       - /data:size=64m
     healthcheck:

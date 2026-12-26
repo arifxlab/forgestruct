@@ -127,17 +127,25 @@ ForgeStruct uses:
 - Redis for coordination and worker infrastructure.
 - Docker Compose for local infrastructure.
 
-Install the dependencies as described in the [README](../README.md#configure-and-install), then run the [backend suite commands](../README.md#development-checks). They need no other setup and do not use the development database.
+Install the dependencies as described in the [README](../README.md#configure-and-install), then run the backend suite:
 
-### Disposable test services
+```powershell
+uv run python -m scripts.run_backend_tests
+```
 
-`infrastructure/docker/docker-compose.test.yml` runs PostgreSQL 17 on `127.0.0.1:53985` and Redis on `127.0.0.1:53986`. Both keep their data in `tmpfs`, so `down` discards it. The Compose project is `forgestruct-test`, separate from the development services and their volumes.
+Arguments go to pytest, for example `uv run python -m scripts.run_backend_tests tests/integration/test_health.py`. `--unit-only` as the first argument runs `tests/unit` without Docker, with service addresses that nothing listens on.
 
-`tests/test.env` holds the settings for both the services and the tests. Its credentials are public and only open these loopback services. Process environment values take precedence over `.env`, so a developer's `.env` does not affect a run started with `uv run --env-file tests/test.env`. Always pass that file: without it, the tests use the database configured in `.env`.
+### Isolation
 
-Two databases are used. `forgestruct_test` serves the integration tests. `forgestruct_lifecycle` is a copy of its migrated schema for the storage-cleanup tests, which need a database without other tests' records. The migration regression test creates and drops its own database, and accepts only the disposable services' ports and credentials.
+- **Settings:** the command replaces every application and test setting that it inherits, so an exported `DATABASE_URL` or one in `.env` cannot redirect a migration or test.
+- **Proof before migration:** it reads the PostgreSQL system identifier inside its own container and again through the application settings. If they differ, it stops and migrates nothing.
+- **Services:** each run has a unique Compose project from `infrastructure/docker/docker-compose.test.yml`. Docker picks free loopback ports, and the data lives in `tmpfs`. The Compose file refuses to start without a project name from the command.
+- **Cleanup:** the run removes only its own project, also after a failure or `Ctrl+C`. If the process is killed, its containers stay. List them with `docker ps --all --filter name=forgestruct-test-` and remove a project with `docker rm --force` after checking that no run uses it.
+- **Direct pytest:** the integration tests stop before the first test unless `APP_ENV` is `testing` and the database is on the loopback interface with the `forgestruct_test` user.
 
-After changing a migration, run `down` and start again, because the services keep the old schema until then.
+`forgestruct_test` serves the integration tests. `forgestruct_lifecycle` is a copy of its migrated schema for the storage-cleanup tests, which need a database without other tests' records. The migration regression test creates and drops its own database on the same server.
+
+`tests/integration/test_backend_test_isolation_integration.py` checks these rules against real services, including an inherited `DATABASE_URL` and two runs at the same time.
 
 ### Expected skips
 
@@ -191,31 +199,19 @@ A Git message about LF being replaced by CRLF in `uv.lock` is a line-ending warn
 
 ## 6. Database Migration Verification
 
-Apply migrations:
+`uv run python -m scripts.run_backend_tests` applies every migration to an empty database and runs `alembic check` before the tests. To run only the migration regression tests:
 
 ```powershell
-uv run --env-file tests/test.env alembic upgrade head
+uv run python -m scripts.run_backend_tests tests/integration/test_m11_m12_migration_regression.py
 ```
 
-Inspect the current revision:
-
-```powershell
-uv run --env-file tests/test.env alembic current
-```
-
-Verify that SQLAlchemy metadata and migration history agree:
-
-```powershell
-uv run --env-file tests/test.env alembic check
-```
-
-Expected clean result:
+Expected drift result:
 
 ```text
 No new upgrade operations detected.
 ```
 
-`uv run --env-file tests/test.env alembic current` and `uv run --env-file tests/test.env alembic heads` should show the same single revision.
+`uv run alembic upgrade head`, `current`, and `check` use the development database from the configured `DATABASE_URL`. Do not use them to prepare a test run. `uv run alembic current` and `uv run alembic heads` should show the same single revision.
 
 Migration verification should be performed whenever persistent models or database constraints change.
 

@@ -1,9 +1,29 @@
 from collections.abc import AsyncGenerator
 
+import pytest
 import pytest_asyncio
 from backend.app.core.config import get_settings
+from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+
+
+@pytest.fixture(scope="session", autouse=True)
+def require_disposable_database() -> None:
+    """Stop before any test when the settings name a developer or deployed database."""
+
+    settings = get_settings()
+    url = make_url(settings.database_url.get_secret_value())
+    if (
+        settings.app_env != "testing"
+        or url.username != "forgestruct_test"
+        or url.host not in {"127.0.0.1", "localhost", "::1"}
+    ):
+        pytest.exit(
+            "Integration tests need a disposable database. "
+            "Run them with: uv run python -m scripts.run_backend_tests",
+            returncode=3,
+        )
 
 
 @pytest_asyncio.fixture

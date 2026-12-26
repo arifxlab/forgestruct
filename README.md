@@ -341,22 +341,23 @@ npm --prefix apps/web run build
 npm --prefix apps/web run check:api
 ```
 
-The backend suite uses its own disposable PostgreSQL and Redis on ports 53985 and 53986, so it can run beside the development services and never touches their data. `tests/test.env` holds its settings and overrides `.env`. Start the services, migrate, check for schema drift, copy the migrated schema for the storage-cleanup tests, and run the suite:
+Run the backend suite. It needs Docker, but no other setup:
 
 ```powershell
-docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml up -d --wait
-uv run --env-file tests/test.env alembic upgrade head
-uv run --env-file tests/test.env alembic check
-docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml exec -T postgres createdb -U forgestruct_test -T forgestruct_test forgestruct_lifecycle
-uv run --env-file tests/test.env pytest
-docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml down
+uv run python -m scripts.run_backend_tests
+```
+
+The command starts PostgreSQL and Redis for this run only, on free loopback ports, then migrates, checks for schema drift, runs pytest, and removes those services. It ignores an inherited or `.env` `DATABASE_URL`, and stops before migrating if the settings do not reach its own PostgreSQL server. Several runs can work at the same time, beside the development services. Extra arguments go to pytest. Without Docker, run the unit tests only:
+
+```powershell
+uv run python -m scripts.run_backend_tests --unit-only
 ```
 
 [`docs/TESTING.md`](docs/TESTING.md#expected-skips) lists the tests that skip locally and the CI jobs that run them.
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **8 PASS / 5 PARTIAL / 0 NOT VERIFIED** milestones. PR #62 closes M0 by running this setup on clean Linux and Windows machines. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. PR #62 adds clean-machine setup evidence for M0, which awaits independent review. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
 PR #59 main run [51962366815](https://github.com/arifxlab/forgestruct/actions/runs/51962366815) passed all seven jobs, including authenticated reconstruction-session access checks. PR #58 docs-only main run [51960662472](https://github.com/arifxlab/forgestruct/actions/runs/51960662472) passed all seven jobs; PR #57 main run [51958640626](https://github.com/arifxlab/forgestruct/actions/runs/51958640626) passed all seven jobs with the non-deleting reconciliation smoke; PR #55 main run [51955104322](https://github.com/arifxlab/forgestruct/actions/runs/51955104322) verifies separate-owner search denial. Earlier runs verify PR #53 inventory/backup-guard tests, PR #51 exporter tests, PR #49 viewer search access/revocation, PR #47 owner TXT search, and PR #44 all eight transformations. The maintenance smoke does not launch the long-running daemon or establish production scheduling/alerting. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 

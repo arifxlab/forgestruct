@@ -903,18 +903,16 @@ jobs:
           npm --prefix apps/web run build
           npm --prefix apps/web run check:api
       - name: Run the backend suite beside the development services
-        run: |
-          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml up -d --wait
-          uv run --env-file tests/test.env alembic upgrade head
-          uv run --env-file tests/test.env alembic check
-          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml exec -T postgres createdb -U forgestruct_test -T forgestruct_test forgestruct_lifecycle
-          uv run --env-file tests/test.env pytest --junitxml=artifacts/clean-checkout/junit.xml
+        env:
+          # A conflicting inherited value must not redirect the migrations or tests.
+          DATABASE_URL: postgresql+asyncpg://forgestruct:local-dev-only-postgres-password@localhost:5432/forgestruct
+        run: uv run python -m scripts.run_backend_tests --junitxml=artifacts/clean-checkout/junit.xml
       - name: Check backend skip accountability
         run: uv run python scripts/check_backend_junit_skips.py artifacts/clean-checkout/junit.xml
-      - name: Stop the test and development services
-        run: |
-          docker compose --env-file tests/test.env -f infrastructure/docker/docker-compose.test.yml down
-          docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down
+      - name: Require the suite to have removed its services
+        run: test -z "$(docker ps --all --quiet --filter name=forgestruct-test-)"
+      - name: Stop the development services
+        run: docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down
       - name: Require an unchanged checkout
         run: git status --porcelain && test -z "$(git status --porcelain)"
       - name: Upload clean-checkout evidence
@@ -957,4 +955,4 @@ jobs:
           npm --prefix apps/web test
           npm --prefix apps/web run build
           npm --prefix apps/web run check:api
-          uv run --env-file tests/test.env pytest tests/unit
+          uv run python -m scripts.run_backend_tests --unit-only
