@@ -226,7 +226,10 @@ async function runAndVerifyTransformation(
   return outputAssetId;
 }
 
-test("authenticates, verifies file roles and purge, and executes all registered transformations", async ({ page }) => {
+test("authenticates, enforces cross-workspace search, and executes file workflows", async ({
+  page,
+  browser,
+}) => {
   test.setTimeout(20 * 60 * 1000);
 
   const reconstructionStatuses = new Set<string>();
@@ -658,6 +661,33 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     throw new Error("The owner could not refresh credentials for membership management.");
   }
   const ownerManagementToken = ownerManagementLogin.payload.access_token;
+
+  const outsiderContext = await browser.newContext({
+    baseURL: process.env.BROWSER_E2E_BASE_URL ?? "http://127.0.0.1:18080",
+  });
+  try {
+    const outsiderLogin = await outsiderContext.request.post("/api/auth/login", {
+      data: { email: secondEmail, password: secondPassword },
+    });
+    expect(outsiderLogin.status()).toBe(200);
+    const outsiderLoginPayload = await outsiderLogin.json() as { access_token?: unknown };
+    if (typeof outsiderLoginPayload.access_token !== "string") {
+      throw new Error("The isolated second owner did not receive an access token.");
+    }
+    const outsiderSearch = await outsiderContext.request.post(
+      `/api/projects/${projectId}/search`,
+      {
+        headers: { Authorization: `Bearer ${outsiderLoginPayload.access_token}` },
+        data: {
+          query: "Private cross-account extraction result",
+          format: "txt",
+        },
+      },
+    );
+    expect(outsiderSearch.status()).toBe(404);
+  } finally {
+    await outsiderContext.close();
+  }
 
   const viewerMembership = await page.evaluate(async ({ ownerWorkspaceId, viewerEmail, accessToken }) => {
     const response = await fetch(`/api/workspaces/${ownerWorkspaceId}/members`, {
