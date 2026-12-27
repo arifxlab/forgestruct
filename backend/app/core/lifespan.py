@@ -86,6 +86,30 @@ async def _shutdown_services(settings: Settings) -> None:
                                     )
 
 
+def _log_startup_cleanup_failures(
+    cleanup_error: BaseException, startup_error: BaseException
+) -> None:
+    """Log the type of each cleanup failure in order, without its message.
+
+    Python links each failure to the previous one, back to the startup error.
+    """
+
+    failures: list[BaseException] = []
+    failure: BaseException | None = cleanup_error
+    while failure is not None and failure is not startup_error:
+        failures.append(failure)
+        failure = failure.__context__
+
+    for failure in reversed(failures):
+        logger.error(
+            "Cleanup after failed application startup did not complete",
+            extra={
+                "event": "application_startup_cleanup_failed",
+                "exception_type": type(failure).__name__,
+            },
+        )
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
     """Manage application-wide infrastructure and logging lifecycle."""
@@ -113,18 +137,12 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
                 "environment": settings.app_env,
             },
         )
-    except BaseException:
+    except BaseException as startup_error:
         try:
             await _shutdown_services(settings)
-        except Exception as cleanup_error:
-            # The startup error is the cause, so report the cleanup error without raising it.
-            logger.error(
-                "Cleanup after failed application startup did not complete",
-                extra={
-                    "event": "application_startup_cleanup_failed",
-                    "exception_type": type(cleanup_error).__name__,
-                },
-            )
+        except (Exception, asyncio.CancelledError) as cleanup_error:
+            # Startup has already failed, so a cancelled cleanup must not replace the cause.
+            _log_startup_cleanup_failures(cleanup_error, startup_error)
         raise
 
     try:

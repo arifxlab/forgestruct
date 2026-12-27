@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from collections.abc import Callable
@@ -184,6 +185,116 @@ async def test_cleanup_failure_does_not_mask_the_startup_error(
     assert payload["exception_type"] == "CleanupError"
 
 
+def _logged_cleanup_failures(caplog: pytest.LogCaptureFixture) -> list[str]:
+    payloads = [json.loads(JsonFormatter().format(record)) for record in caplog.records]
+    assert {payload["event"] for payload in payloads} <= {"application_startup_cleanup_failed"}
+    return [payload["exception_type"] for payload in payloads]
+
+
+@pytest.mark.parametrize("cancelled_cleanup", CLEANUP_FUNCTIONS)
+async def test_cancelled_cleanup_does_not_mask_the_startup_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cleanups: list[tuple[str, object]],
+    cancelled_cleanup: str,
+) -> None:
+    async def cancel(*args: object) -> None:
+        cleanups.append((cancelled_cleanup, args))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(lifespan_module, cancelled_cleanup, cancel)
+    _fail_function("configure_logging")(monkeypatch)
+
+    with (
+        caplog.at_level(logging.ERROR, logger=lifespan_module.__name__),
+        pytest.raises(StartupError, match="startup failed"),
+    ):
+        await _enter_lifespan()
+
+    assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)
+    assert _logged_cleanup_failures(caplog) == ["CancelledError"]
+
+
+async def test_cancelling_the_startup_task_during_cleanup_keeps_the_startup_error(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cleanups: list[tuple[str, object]],
+) -> None:
+    draining = asyncio.Event()
+
+    async def drain_until_cancelled(*args: object) -> None:
+        cleanups.append(("shutdown_pdf_parser_executions", args))
+        draining.set()
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(lifespan_module, "shutdown_pdf_parser_executions", drain_until_cancelled)
+    _fail_function("configure_logging")(monkeypatch)
+
+    with caplog.at_level(logging.ERROR, logger=lifespan_module.__name__):
+        startup = asyncio.create_task(_enter_lifespan())
+        await asyncio.wait_for(draining.wait(), timeout=5)
+        startup.cancel()
+        with pytest.raises(StartupError, match="startup failed"):
+            await asyncio.wait_for(startup, timeout=5)
+
+    assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)
+    assert _logged_cleanup_failures(caplog) == ["CancelledError"]
+
+
+async def test_repeated_cleanup_failures_keep_the_startup_error_and_are_all_logged(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    cleanups: list[tuple[str, object]],
+) -> None:
+    startup_error = StartupError("startup failed")
+    # Every cleanup fails, and cancellation is mixed with ordinary errors.
+    errors = [
+        asyncio.CancelledError("private detail") if index % 3 == 0 else CleanupError("private")
+        for index in range(len(CLEANUP_FUNCTIONS))
+    ]
+
+    def fail_with(name: str, error: BaseException) -> Callable[..., object]:
+        async def fail(*args: object) -> None:
+            cleanups.append((name, args))
+            raise error
+
+        return fail
+
+    for name, error in zip(CLEANUP_FUNCTIONS, errors, strict=True):
+        monkeypatch.setattr(lifespan_module, name, fail_with(name, error))
+    monkeypatch.setattr(lifespan_module, "configure_logging", Mock(side_effect=startup_error))
+
+    with (
+        caplog.at_level(logging.ERROR, logger=lifespan_module.__name__),
+        pytest.raises(StartupError) as caught,
+    ):
+        await _enter_lifespan()
+
+    assert caught.value is startup_error
+    assert startup_error.__cause__ is None
+    assert startup_error.__context__ is None
+    assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)
+    assert _logged_cleanup_failures(caplog) == [type(error).__name__ for error in errors]
+    assert "private" not in "".join(JsonFormatter().format(record) for record in caplog.records)
+    assert "private" not in caplog.text
+
+
+@pytest.mark.parametrize("interrupt", [KeyboardInterrupt, SystemExit])
+async def test_a_request_to_exit_during_cleanup_is_not_suppressed(
+    monkeypatch: pytest.MonkeyPatch,
+    cleanups: list[tuple[str, object]],
+    interrupt: type[BaseException],
+) -> None:
+    async def exit_process(*args: object) -> None:
+        raise interrupt
+
+    monkeypatch.setattr(lifespan_module, "close_redis_connection", exit_process)
+    _fail_function("configure_logging")(monkeypatch)
+
+    with pytest.raises(interrupt):
+        await _enter_lifespan()
+
+
 async def test_failed_startup_closes_real_admission_and_a_later_startup_reopens_it(
     monkeypatch: pytest.MonkeyPatch, settings: Settings
 ) -> None:
@@ -256,4 +367,40 @@ async def test_error_while_running_still_cleans_up(
         async with lifespan_module.lifespan(FastAPI()):
             raise RuntimeError("application failed")
 
+    assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)
+
+
+async def test_cancellation_during_normal_shutdown_still_propagates(
+    monkeypatch: pytest.MonkeyPatch, cleanups: list[tuple[str, object]]
+) -> None:
+    async def cancel(*args: object) -> None:
+        cleanups.append(("shutdown_pdf_parser_executions", args))
+        raise asyncio.CancelledError
+
+    monkeypatch.setattr(lifespan_module, "shutdown_pdf_parser_executions", cancel)
+
+    with pytest.raises(asyncio.CancelledError):
+        async with lifespan_module.lifespan(FastAPI()):
+            pass
+
+    assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)
+
+
+async def test_cancelling_the_running_application_still_propagates(
+    cleanups: list[tuple[str, object]],
+) -> None:
+    running = asyncio.Event()
+
+    async def run() -> None:
+        async with lifespan_module.lifespan(FastAPI()):
+            running.set()
+            await asyncio.Event().wait()
+
+    application = asyncio.create_task(run())
+    await asyncio.wait_for(running.wait(), timeout=5)
+    application.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await application
+
+    assert application.cancelled()
     assert [name for name, _args in cleanups] == list(CLEANUP_FUNCTIONS)

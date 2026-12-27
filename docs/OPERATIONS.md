@@ -265,7 +265,7 @@ uv run python -m backend.app.workers.registration
 uv run python -m backend.app.workers.processing
 ```
 
-If an API startup step fails, the API runs the same cleanup sequence as a normal shutdown and then stops with the original startup error. A cleanup failure at that point is logged as `application_startup_cleanup_failed` with its exception type and does not replace the startup error.
+If an API startup step fails, the API runs the same cleanup sequence as a normal shutdown and then stops with the original startup error. Each cleanup failure at that point, including a cancellation, is logged as `application_startup_cleanup_failed` with its exception type and does not replace the startup error. Cancellation during normal operation or normal shutdown is not suppressed.
 
 Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX and XLSX threads are not forcibly cancelled at the per-operation timeout; they retain temporary inputs and parser slots until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
 
