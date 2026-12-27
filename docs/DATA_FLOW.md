@@ -282,8 +282,15 @@ The upload workflow distinguishes expected failures, including:
 | Idempotency conflict | 409 |
 | Staging conflict | 409 |
 | Invalid metadata or idempotency key | 422 |
+| Registration outcome could not be confirmed | 503 |
 
 The exact response depends on the failure raised by the admission workflow.
+
+A database error during admission does not show whether PostgreSQL committed the registration. The API therefore checks with a new database session before it touches the staged object:
+
+- If the registration committed, the API returns it with `202 Accepted`.
+- If it did not commit, the API deletes the staged object and reports the original error. The same `Idempotency-Key` can be used again.
+- If the outcome cannot be established, the API keeps the staged object and returns `503` with `Retry-After`. Repeating the upload with the same `Idempotency-Key` returns the committed registration or creates it. Orphan cleanup later reclaims a kept object that no registration owns.
 
 ## 4. Background File Registration
 
