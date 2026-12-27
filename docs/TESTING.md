@@ -127,89 +127,37 @@ ForgeStruct uses:
 - Redis for coordination and worker infrastructure.
 - Docker Compose for local infrastructure.
 
-Install project dependencies:
+Install the dependencies as described in the [README](../README.md#configure-and-install), then run the backend suite:
 
 ```powershell
-uv sync
+uv run python -m scripts.run_backend_tests
 ```
 
-Start infrastructure:
+Arguments go to pytest, for example `uv run python -m scripts.run_backend_tests tests/integration/test_health.py`. `--unit-only` as the first argument runs `tests/unit` without Docker, with service addresses that nothing listens on.
 
-```powershell
-docker compose up -d
-```
+### Isolation
 
-Apply database migrations:
+- **Settings:** the command replaces every application and test setting that it inherits, so an exported `DATABASE_URL` or one in `.env` cannot redirect a migration or test.
+- **Proof before migration:** it reads the PostgreSQL system identifier inside its own container and again through the application settings. If they differ, it stops and migrates nothing.
+- **Services:** each run has a unique Compose project from `infrastructure/docker/docker-compose.test.yml`. Docker picks free loopback ports, and the data lives in `tmpfs`. The Compose file refuses to start without a project name from the command.
+- **Cleanup:** the run removes only its own project, also after a failure or `Ctrl+C`. If the process is killed, its containers stay. List them with `docker ps --all --filter name=forgestruct-test-` and remove a project with `docker rm --force` after checking that no run uses it.
+- **Ownership:** the command writes a random token into PostgreSQL and Redis from inside its own containers, and passes the same token to pytest in `FORGESTRUCT_TEST_RUN_TOKEN`. Before any test runs, `tests/integration/conftest.py` reads the token from every configured database and Redis server. If one is missing, unreachable, or different, pytest exits with code 3 and runs nothing. Matching names, ports, and credentials are not enough.
+- **Direct pytest:** `uv run pytest` on the integration tests is therefore refused, because no token is set. Never write a token into a server that you did not start for one test run.
 
-```powershell
-uv run alembic upgrade head
-```
+`forgestruct_test` serves the integration tests. `forgestruct_lifecycle` is a copy of its migrated schema for the storage-cleanup tests, which need a database without other tests' records. The migration regression test creates and drops its own database on the same server.
 
-Run the test suite:
+`tests/integration/test_backend_test_isolation_integration.py` checks these rules against real services, including an inherited `DATABASE_URL`, direct pytest runs on a matching database, and three runs of which the first stops.
 
-```powershell
-uv run pytest -v
-```
+### Expected skips
 
-The test environment must use configuration appropriate for testing. Tests should not depend on production data or production storage.
+| Tests | Skipped when | Run in CI by |
+|---|---|---|
+| Validation runtime (5) and Compose broker (1) integration tests | Docker or the validation executor image is missing, or no broker container is configured | `Dedicated Docker/broker acceptance`, which fails on any skip |
+| Database and file-volume restore drill (1) | `FORGESTRUCT_BACKUP_SET_RESTORE_TEST` is not `1` | `Coordinated database and file-storage restore drill` |
+| Parser sandbox and CPU-limit unit tests (10) | The host is not Linux | `backend` |
+| Symbolic-link storage and staging unit tests | Windows does not allow the user to create symbolic links; enable Developer Mode to run them | `backend` |
 
-### Isolated PostgreSQL integration-test database
-
-The PostgreSQL integration tests use the application test configuration at `127.0.0.1:53985/forgestruct_test` with database user `forgestruct_test`. Start the dedicated PostgreSQL 17 service below from the repository root. It does not use or modify the general-purpose Compose database, its `postgres_data` volume, or any developer database. The PostgreSQL data directory is mounted on a 512 MiB `tmpfs`, not a Docker volume; removing or stopping the container discards its database contents.
-
-Start the service in PowerShell. The preflight checks refuse an existing container with the dedicated name or any listener on port `53985`. The identity check makes sure the loaded application settings still target the isolated test database, and the password is passed to Compose without printing it or adding a credential to source control.
-
-```powershell
-$containerName = 'forgestruct-test-postgres'
-$composeFile = 'infrastructure\docker\docker-compose.test-postgres.yml'
-$existing = docker container ls --all --filter 'name=^/forgestruct-test-postgres$' --format '{{.Names}}'
-if ($LASTEXITCODE -ne 0) { throw 'Could not inspect Docker containers; refusing to start.' }
-if ($existing) { throw "Container '$containerName' already exists; inspect it manually before proceeding." }
-$listener = Get-NetTCPConnection -LocalPort 53985 -State Listen -ErrorAction SilentlyContinue
-if ($listener) { throw 'Port 53985 is already listening; refusing to start.' }
-
-$testIdentity = uv run python -c 'from urllib.parse import urlsplit; from backend.app.core.config import get_settings; s=get_settings(); u=urlsplit(s.database_url.get_secret_value()); print(s.app_env, u.username, u.hostname, u.port, u.path, u.password == s.postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or $testIdentity -ne 'testing forgestruct_test 127.0.0.1 53985 /forgestruct_test True') { throw 'Application DATABASE_URL does not identify the expected isolated test database; refusing to start.' }
-$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load the isolated test database password; refusing to start.' }
-
-try {
-    docker compose -p forgestruct-test-postgres -f $composeFile up --detach --wait --wait-timeout 90
-    if ($LASTEXITCODE -ne 0) { throw 'Test PostgreSQL failed to start or become healthy.' }
-} finally {
-    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
-}
-```
-
-Check container health, confirm there are no Docker volume mounts and the data directory is configured as `tmpfs`, and verify database identity and connectivity from the host:
-
-```powershell
-docker inspect --format '{{.State.Health.Status}}; tmpfs={{json .HostConfig.Tmpfs}}; volume-mounts={{len .Mounts}}; bindings={{json .HostConfig.PortBindings}}' forgestruct-test-postgres
-docker exec forgestruct-test-postgres psql -h 127.0.0.1 -U forgestruct_test -d forgestruct_test -Atc 'select current_database(), current_user, inet_server_port();'
-uv run alembic current
-```
-
-The first command should report `healthy`, a `/var/lib/postgresql/data` entry in `tmpfs`, `volume-mounts=0`, and a binding on `127.0.0.1:53985`. The second should report `forgestruct_test|forgestruct_test|5432`; `alembic current` connects using the same application test `DATABASE_URL` used by integration tests. Apply schema migrations before test execution:
-
-```powershell
-uv run alembic upgrade head
-uv run alembic current
-```
-
-Stop and remove only the dedicated test Compose project (database contents are discarded):
-
-```powershell
-$env:FORGESTRUCT_TEST_POSTGRES_PASSWORD = uv run python -c 'from backend.app.core.config import get_settings; print(get_settings().postgres_password.get_secret_value())'
-if ($LASTEXITCODE -ne 0 -or -not $env:FORGESTRUCT_TEST_POSTGRES_PASSWORD) { throw 'Could not load isolated test credentials; refusing to stop anything.' }
-try {
-    docker compose -p forgestruct-test-postgres -f infrastructure\docker\docker-compose.test-postgres.yml down
-    if ($LASTEXITCODE -ne 0) { throw 'Could not stop the dedicated test Compose project.' }
-} finally {
-    Remove-Item Env:\FORGESTRUCT_TEST_POSTGRES_PASSWORD -ErrorAction SilentlyContinue
-}
-```
-
-Do not use the general `docker compose up` service for database integration tests. If the port or dedicated container name is occupied, investigate that resource manually; do not remove or reuse it as part of this setup.
+On Linux, `scripts/check_backend_junit_skips.py` fails the `backend` job for any skip outside the first two rows.
 
 ## 5. Code Quality Checks
 
@@ -218,7 +166,8 @@ Do not use the general `docker compose up` service for database integration test
 Run:
 
 ```powershell
-uv run ruff check backend tests
+uv run ruff check .
+uv run ruff format --check backend tests scripts
 ```
 
 Expected result:
@@ -232,16 +181,10 @@ All checks passed!
 Run:
 
 ```powershell
-uv run mypy backend
+uv run mypy backend scripts --explicit-package-bases
 ```
 
-Expected result:
-
-```text
-Success: no issues found in 60 source files
-```
-
-The source-file count reflects the current verification baseline and may change as the application grows.
+It should report `Success: no issues found`.
 
 ### Git Diff Validation
 
@@ -257,35 +200,19 @@ A Git message about LF being replaced by CRLF in `uv.lock` is a line-ending warn
 
 ## 6. Database Migration Verification
 
-Apply migrations:
+`uv run python -m scripts.run_backend_tests` applies every migration to an empty database and runs `alembic check` before the tests. To run only the migration regression tests:
 
 ```powershell
-uv run alembic upgrade head
+uv run python -m scripts.run_backend_tests tests/integration/test_m11_m12_migration_regression.py
 ```
 
-Inspect the current revision:
-
-```powershell
-uv run alembic current
-```
-
-Verify that SQLAlchemy metadata and migration history agree:
-
-```powershell
-uv run alembic check
-```
-
-Expected clean result:
+Expected drift result:
 
 ```text
 No new upgrade operations detected.
 ```
 
-The current verified migration revision is:
-
-```text
-49972ecf9ff8
-```
+`uv run alembic upgrade head`, `current`, and `check` use the development database from the configured `DATABASE_URL`. Do not use them to prepare a test run. `uv run alembic current` and `uv run alembic heads` should show the same single revision.
 
 Migration verification should be performed whenever persistent models or database constraints change.
 
@@ -356,7 +283,7 @@ This response confirms that the registration operation was accepted. It does not
 Focused regression command:
 
 ```powershell
-uv run pytest -q tests/unit/test_request_body_limit.py tests/unit/test_config.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_request_body_limit.py tests/unit/test_config.py
 ```
 
 ## 9. Registration Status and Asset API Testing
@@ -651,61 +578,61 @@ Lifecycle/API integration coverage verifies authorized admission, shared operati
 Run file registration API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_registration_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_registration_api.py
 ```
 
 Run registration status API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_registration_status_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_registration_status_api.py
 ```
 
 Run file asset API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_file_asset_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_file_asset_api.py
 ```
 
 Run registration worker integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_file_registration_worker_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_file_registration_worker_integration.py
 ```
 
 Run PDF extraction API tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_pdf_extraction_api.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_pdf_extraction_api.py
 ```
 
 Run PDF integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_pdf_processing_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_pdf_processing_integration.py
 ```
 
 Run XLSX parser and ownership tests:
 
 ```powershell
-uv run pytest -v tests/unit/test_xlsx_extraction.py tests/unit/services/test_xlsx_asset_extraction.py
+uv run python -m scripts.run_backend_tests -v tests/unit/test_xlsx_extraction.py tests/unit/services/test_xlsx_asset_extraction.py
 ```
 
 Run XLSX worker/API integration tests:
 
 ```powershell
-uv run pytest -v tests/integration/test_xlsx_processing_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_xlsx_processing_integration.py
 ```
 
 Run the complete file lifecycle integration test:
 
 ```powershell
-uv run pytest -v tests/integration/test_pdf_lifecycle_api_integration.py
+uv run python -m scripts.run_backend_tests -v tests/integration/test_pdf_lifecycle_api_integration.py
 ```
 
 Run the complete suite:
 
 ```powershell
-uv run pytest -v
+uv run python -m scripts.run_backend_tests -v
 ```
 
 Focused tests are useful during development. The full suite remains the regression gate before a sprint is considered complete.
@@ -803,13 +730,13 @@ New testing requirements should evolve alongside implemented capabilities rather
 
 ## 22. M9 Search and Retrieval
 
-PostgreSQL-specific search behavior must run against PostgreSQL, not SQLite. Point `DATABASE_URL` at a disposable PostgreSQL database that has been migrated to head before running these tests; the integration fixtures use transactions and roll back their test data.
+PostgreSQL-specific search behavior must run against PostgreSQL, not SQLite. The command below starts and migrates a disposable one; the integration fixtures use transactions and roll back their test data.
 
 Backend search, API authorization/validation, and deletion/purge lifecycle coverage:
 
 ```powershell
-uv run pytest -q tests/unit/test_deleted_asset_visibility.py
-uv run pytest -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_deleted_asset_visibility.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
 ```
 
 The service integration tests cover all persisted extraction formats, phrase and multi-term queries, filename matching, query bounds, result relevance and metadata, deterministic pagination, content replacement, failed-operation/tombstone exclusion, and representative GIN query plans. API tests cover project-reader authorization, cross-project isolation, response provenance, pagination, and invalid requests; file-deletion integration coverage verifies that TXT extraction rows are purged along with other derived content.

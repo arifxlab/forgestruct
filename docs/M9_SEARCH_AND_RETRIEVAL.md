@@ -81,8 +81,8 @@ The earlier extraction-content GIN indexes remain unchanged. Downgrade drops onl
 ```powershell
 uv run alembic upgrade head
 uv run alembic check
-uv run pytest -q tests/unit/test_deleted_asset_visibility.py
-uv run pytest -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_deleted_asset_visibility.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_project_search_service_integration.py tests/integration/test_project_search_api_integration.py tests/integration/test_file_deletion_integration.py
 ```
 
 Frontend verification runs from `apps/web` with `npm test -- --run` (or `npm test`) and `npm run build`. The project-level quality gates are in [`TESTING.md`](TESTING.md).

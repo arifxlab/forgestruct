@@ -1,9 +1,33 @@
+import asyncio
 from collections.abc import AsyncGenerator
+from pathlib import Path
 
+import pytest
 import pytest_asyncio
 from backend.app.core.config import get_settings
+from pydantic import ValidationError
+from scripts.backend_test_ownership import IsolationError, verify_test_run_ownership
 from sqlalchemy.ext.asyncio import AsyncSession, create_async_engine
 from sqlalchemy.pool import NullPool
+
+
+def pytest_collection_modifyitems(config: pytest.Config, items: list[pytest.Item]) -> None:
+    """Stop before any test runs unless every service belongs to this test run."""
+
+    integration_directory = Path(__file__).parent
+    if config.option.collectonly or not any(
+        integration_directory in item.path.parents for item in items
+    ):
+        return
+    try:
+        asyncio.run(verify_test_run_ownership())
+    except (IsolationError, ValidationError) as error:
+        reason = str(error) if isinstance(error, IsolationError) else "The settings are invalid."
+        pytest.exit(
+            f"Integration tests refused to start. {reason} "
+            "Run them with: uv run python -m scripts.run_backend_tests",
+            returncode=3,
+        )
 
 
 @pytest_asyncio.fixture

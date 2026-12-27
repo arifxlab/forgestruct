@@ -86,10 +86,11 @@ Establish a reproducible development environment and maintainable repository.
 - Linting, testing, and static type-checking tools.
 - Locked dependency installation instructions and `.env.example` storage/staging paths.
 - GitHub Actions CI for backend lint/format/mypy/migrations/tests and frontend tests/build/OpenAPI checks.
+- Clean-checkout setup verified in CI on fresh Linux and Windows machines, with a test that keeps the README and the CI jobs the same.
 
 ### Remaining
 
-- Verify a clean-checkout installation on an independently provisioned machine without relying on an existing `.venv`, `node_modules`, or running processes. A same-host PR #38 worktree install passed local checks but did not exercise a clean Compose startup or independent environment; current status wording is reconciled across project documentation.
+- Independent review of the clean-checkout evidence recorded in the acceptance matrix.
 
 ## 6. M1 — Backend Foundation
 

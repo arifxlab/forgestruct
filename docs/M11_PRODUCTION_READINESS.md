@@ -245,7 +245,7 @@ Keep the prior image/build artifact and record the deployed commit/config revisi
 From the repository root:
 
 ```powershell
-uv run pytest
+uv run python -m scripts.run_backend_tests
 uv run ruff check .
 uv run mypy backend scripts
 npm --prefix apps/web test -- --run

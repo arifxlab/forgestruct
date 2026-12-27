@@ -12,43 +12,6 @@ permissions:
 jobs:
   backend:
     runs-on: ubuntu-latest
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: forgestruct_test
-          POSTGRES_USER: forgestruct_test
-          POSTGRES_PASSWORD: forgestruct-ci-only
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U forgestruct_test -d forgestruct_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-      redis:
-        image: redis:8-alpine
-        ports:
-          - 6379:6379
-        options: >-
-          --health-cmd "redis-cli ping"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
-    env:
-      APP_ENV: testing
-      POSTGRES_PASSWORD: forgestruct-ci-only
-      DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
-      TEST_DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
-      FORGESTRUCT_DISPOSABLE_DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_lifecycle
-      MIGRATION_TEST_ADMIN_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/postgres
-      REDIS_URL: redis://127.0.0.1:6379/0
-      CELERY_BROKER_URL: redis://127.0.0.1:6379/1
-      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
-      TEST_REDIS_URL: redis://127.0.0.1:6379/3
-      TEST_CELERY_BROKER_URL: redis://127.0.0.1:6379/4
-      TEST_CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/5
-      SECRET_KEY: ci-only-secret-key-not-used-outside-tests-0123456789
     steps:
       - uses: actions/checkout@v4
       - uses: astral-sh/setup-uv@v6
@@ -65,41 +28,15 @@ jobs:
           cache: npm
           cache-dependency-path: apps/web/package-lock.json
       - run: npm ci --prefix apps/web
-      - name: Create isolated storage-cleanup database
-        run: |
-          uv run python - <<'PY'
-          import asyncio
-          import asyncpg
-
-          async def main():
-              connection = await asyncpg.connect(
-                  user="forgestruct_test",
-                  password="forgestruct-ci-only",
-                  host="127.0.0.1",
-                  port=5432,
-                  database="postgres",
-              )
-              try:
-                  await connection.execute("CREATE DATABASE forgestruct_lifecycle")
-              finally:
-                  await connection.close()
-
-          asyncio.run(main())
-          PY
-      - run: uv run ruff check backend tests
-      - run: uv run ruff format --check backend tests
-      - run: uv run mypy backend
-      - run: uv run alembic upgrade head
-      - run: uv run alembic check
-      - name: Migrate isolated storage-cleanup database
-        env:
-          DATABASE_URL: ${{ env.FORGESTRUCT_DISPOSABLE_DATABASE_URL }}
-        run: uv run alembic upgrade head
+      - run: uv run ruff check .
+      - run: uv run ruff format --check backend tests scripts
+      - run: uv run mypy backend scripts --explicit-package-bases
       - name: Prepare backend test report directory
         run: mkdir -p artifacts/test-reports/backend
+      # Starts PostgreSQL and Redis for this run, migrates, and checks for schema drift first.
       - name: Run backend tests with JUnit and coverage reports
         run: >-
-          uv run pytest -q
+          uv run python -m scripts.run_backend_tests -q
           --junitxml=artifacts/test-reports/backend/junit.xml
           --cov=backend/app
           --cov-report=xml:artifacts/test-reports/backend/coverage.xml
@@ -122,27 +59,9 @@ jobs:
     timeout-minutes: 30
     permissions:
       contents: read
-    services:
-      postgres:
-        image: postgres:17
-        env:
-          POSTGRES_DB: forgestruct_test
-          POSTGRES_USER: forgestruct_test
-          POSTGRES_PASSWORD: forgestruct-ci-only
-        ports:
-          - 127.0.0.1:5432:5432
-        options: >-
-          --health-cmd "pg_isready -U forgestruct_test -d forgestruct_test"
-          --health-interval 10s
-          --health-timeout 5s
-          --health-retries 5
     env:
       APP_ENV: testing
       POSTGRES_PASSWORD: forgestruct-ci-only
-      DATABASE_URL: postgresql+asyncpg://forgestruct_test:forgestruct-ci-only@127.0.0.1:5432/forgestruct_test
-      REDIS_URL: redis://127.0.0.1:6379/0
-      CELERY_BROKER_URL: redis://127.0.0.1:6379/1
-      CELERY_RESULT_BACKEND: redis://127.0.0.1:6379/2
       SECRET_KEY: ci-only-secret-key-not-used-outside-tests-0123456789
       DOCKER_HOST: unix:///var/run/docker.sock
     steps:
@@ -237,7 +156,7 @@ jobs:
       - name: Run the six Docker/broker acceptance tests
         id: validation_tests
         run: |
-          uv run pytest -q \
+          uv run python -m scripts.run_backend_tests -q \
             tests/integration/test_validation_compose_broker_integration.py::test_live_compose_broker_accepts_authenticated_fixed_profile \
             tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles \
             tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_validates_generated_react_project_profiles \
@@ -777,14 +696,21 @@ jobs:
           --project-name "$COMPOSE_PROJECT_NAME"
           --file infrastructure/docker/docker-compose.yml
           build api
-      - name: Start this run's PostgreSQL volume and apply migrations
+      - name: Start this run's PostgreSQL and Redis, apply migrations, and claim them
         run: |
           set -euo pipefail
           compose=(docker compose --env-file .env.example \
             --project-name "$COMPOSE_PROJECT_NAME" \
             --file infrastructure/docker/docker-compose.yml)
-          "${compose[@]}" up --detach --wait postgres
+          "${compose[@]}" up --detach --wait postgres redis
           "${compose[@]}" --profile ops run --rm --no-deps migrate
+          # The integration tests run only on services that carry this run's token. Write it from
+          # inside the containers that this job just started; see scripts/backend_test_ownership.py.
+          token="$(openssl rand -hex 32)"
+          "${compose[@]}" exec -T postgres psql -v ON_ERROR_STOP=1 -U "$POSTGRES_USER" \
+            -d "$POSTGRES_DB" -qc "COMMENT ON ROLE $POSTGRES_USER IS '$token'"
+          "${compose[@]}" exec -T redis redis-cli -e -n 15 SET forgestruct:test-run-token "$token"
+          printf 'FORGESTRUCT_TEST_RUN_TOKEN=%s\n' "$token" >> "$GITHUB_ENV"
       - name: Prepare backup/restore JUnit directory
         run: mkdir -p artifacts/test-reports/backup-restore
       - name: Run coordinated database and file-volume restore drill
@@ -843,3 +769,116 @@ jobs:
             docker rm -f "$S3_TEST_CONTAINER_NAME" || cleanup_status=$?
           fi
           exit "$cleanup_status"
+
+  # These two jobs follow README.md "Development Setup" on a fresh machine without dependency
+  # caches. tests/unit/test_setup_documentation.py keeps the commands the same as the README.
+  clean-checkout-linux:
+    name: Clean checkout setup (Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Require a checkout without installed dependencies or settings
+        run: |
+          test -z "$(git status --porcelain --ignored)"
+          sudo apt-get update && sudo apt-get install --no-install-recommends -y libseccomp2
+      - name: Configure and install
+        run: |
+          [ -f .env ] || cp .env.example .env
+          uv sync --locked
+          npm --prefix apps/web ci
+      - name: Start PostgreSQL and Redis
+        run: docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
+      - name: Migrate and bootstrap an owner
+        run: |
+          uv run alembic upgrade head
+          uv run python -c 'from pathlib import Path; from backend.app.core.config import get_settings; s = get_settings(); Path(s.storage_local_path).mkdir(parents=True, exist_ok=True); Path(s.staging_local_path).mkdir(parents=True, exist_ok=True)'
+          export BOOTSTRAP_EMAIL='owner@example.test'
+          export BOOTSTRAP_PASSWORD='replace-with-a-long-local-password'
+          export BOOTSTRAP_WORKSPACE_NAME='My Workspace'
+          uv run python -m scripts.bootstrap_owner
+          unset BOOTSTRAP_EMAIL BOOTSTRAP_PASSWORD BOOTSTRAP_WORKSPACE_NAME
+          export PLATFORM_OPERATOR_EMAIL='owner@example.test'
+          uv run python -m scripts.provision_platform_operator
+      - name: Run the API, workers, and frontend, and check the setup
+        run: |
+          mkdir -p artifacts/clean-checkout
+          uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000 > artifacts/clean-checkout/api.log 2>&1 &
+          uv run python -m backend.app.workers.registration > artifacts/clean-checkout/registration.log 2>&1 &
+          uv run python -m backend.app.workers.processing > artifacts/clean-checkout/processing.log 2>&1 &
+          npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173 > artifacts/clean-checkout/web.log 2>&1 &
+          curl --silent --show-error --fail --output /dev/null \
+            --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5173/api/health/ready
+          export CHECK_EMAIL='owner@example.test'
+          export CHECK_PASSWORD='replace-with-a-long-local-password'
+          uv run python scripts/check_local_setup.py
+      - name: Run the lint, type, and frontend checks
+        run: |
+          uv run ruff check .
+          uv run ruff format --check backend tests scripts
+          uv run mypy backend scripts --explicit-package-bases
+          npm --prefix apps/web test
+          npm --prefix apps/web run build
+          npm --prefix apps/web run check:api
+      - name: Run the backend suite beside the development services
+        env:
+          # A conflicting inherited value must not redirect the migrations or tests.
+          DATABASE_URL: postgresql+asyncpg://forgestruct:local-dev-only-postgres-password@localhost:5432/forgestruct
+        run: uv run python -m scripts.run_backend_tests --junitxml=artifacts/clean-checkout/junit.xml
+      - name: Check backend skip accountability
+        run: uv run python scripts/check_backend_junit_skips.py artifacts/clean-checkout/junit.xml
+      - name: Require the suite to have removed its services
+        run: test -z "$(docker ps --all --quiet --filter name=forgestruct-test-)"
+      - name: Stop the development services
+        run: docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down
+      - name: Require an unchanged checkout
+        run: git status --porcelain && test -z "$(git status --porcelain)"
+      - name: Upload clean-checkout evidence
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: clean-checkout-linux
+          path: artifacts/clean-checkout/
+          if-no-files-found: warn
+
+  clean-checkout-windows:
+    name: Clean checkout setup (Windows)
+    runs-on: windows-latest
+    timeout-minutes: 30
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.x
+      - name: Configure and install
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+          uv sync --locked
+          npm --prefix apps/web ci
+      - name: Run the checks that do not need Docker
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          uv run ruff check .
+          uv run ruff format --check backend tests scripts
+          uv run mypy backend scripts --explicit-package-bases
+          npm --prefix apps/web test
+          npm --prefix apps/web run build
+          npm --prefix apps/web run check:api
+          uv run python -m scripts.run_backend_tests --unit-only
