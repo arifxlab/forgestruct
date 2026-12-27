@@ -304,12 +304,11 @@ async def register_project_file_endpoint(
             if staging_intent_reserved and staging_is_unowned:
                 cleanup_succeeded = await _cleanup_staged_object(staging, staging_key)
                 try:
-                    async with AsyncSessionFactory() as cleanup_session:
-                        await settle_registration_staging_cleanup(
-                            cleanup_session,
-                            staging_key,
-                            cleanup_succeeded=cleanup_succeeded,
-                        )
+                    await settle_registration_staging_cleanup(
+                        session,
+                        staging_key,
+                        cleanup_succeeded=cleanup_succeeded,
+                    )
                 except Exception:
                     logger.exception(
                         "Unable to update staging write intents after request cleanup",
