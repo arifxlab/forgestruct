@@ -27,12 +27,12 @@ File handling (M2 and later), production deployment (M11), and URL-prefix API ve
 
 ## Evidence
 
-PR #64 run [52116375562](https://github.com/arifxlab/forgestruct/actions/runs/52116375562) on commit `fe79876` passed all nine jobs. The commit that records this evidence changes documentation only. The counts come from the `backend` job's JUnit report and cover the test files listed for each criterion.
+PR #64 run [52123363625](https://github.com/arifxlab/forgestruct/actions/runs/52123363625) on commit `be66af4` passed all nine jobs. The commit that records this evidence changes documentation only. The counts come from the `backend` job's JUnit report and cover the test files listed for each criterion.
 
 | # | Criterion | Result | Passed | Failed or skipped |
 |---|---|---|---:|---:|
 | 1 | Configuration | PASS | 120 | 0 |
-| 2 | Application lifecycle | PASS | 34 | 0 |
+| 2 | Application lifecycle | PASS | 48 | 0 |
 | 3 | Logging | PASS | 16 | 0 |
 | 4 | Error handling | PASS | 13 | 0 |
 | 5 | Health checks | PASS | 13 | 0 |
@@ -41,7 +41,7 @@ PR #64 run [52116375562](https://github.com/arifxlab/forgestruct/actions/runs/52
 | 8 | OpenAPI | PASS | 5 | 0 |
 | 9 | Test infrastructure | PASS | 25 | 0 |
 
-- **Complete backend suite:** Linux 1,517 passed and 7 skipped. Windows unit tests 1,110 passed and 10 skipped. [`TESTING.md`](TESTING.md#expected-skips) lists the skips and the jobs that run those tests.
+- **Complete backend suite:** Linux 1,531 passed and 7 skipped. Windows unit tests 1,124 passed and 10 skipped. [`TESTING.md`](TESTING.md#expected-skips) lists the skips and the jobs that run those tests.
 - **OpenAPI and frontend types:** they match on both Node versions (64 paths, 78 operations).
 
 All nine criteria are PASS on that commit. Under the verdict rule, M1 becomes PASS when PR #64 is merged to `main`.
