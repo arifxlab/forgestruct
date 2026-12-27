@@ -232,7 +232,7 @@ These are separately reported point-in-time results and attempts. They are not r
 
 ### M1 — Backend Foundation — PASS
 
-- **Exit criteria:** [`M1_EXIT_CRITERIA.md`](M1_EXIT_CRITERIA.md) lists the measurable criteria, their evidence, and the rule for this verdict.
+- **Exit criteria:** [`M1_EXIT_CRITERIA.md`](M1_EXIT_CRITERIA.md) lists the measurable criteria, their evidence, and the rule for this verdict. The verdict takes effect when PR #64 is merged to `main`.
 - **Acceptance intent:** FastAPI application/configuration, PostgreSQL persistence, async database access, Alembic migrations, health endpoints, and test infrastructure.
 - **Implementation:** `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/db/`, SQLAlchemy models, and `alembic/`.
 - **Automated tests:** unit `tests/unit/test_config.py`, `tests/unit/test_health.py` (including `test_liveness_does_not_consult_external_dependencies` and `test_readiness_checks_database_redis_and_storage_with_bounded_timeout`); database integration `tests/integration/test_health.py` and `tests/integration/test_database_constraints.py`.

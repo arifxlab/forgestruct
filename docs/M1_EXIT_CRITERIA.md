@@ -25,6 +25,27 @@ File handling (M2 and later), production deployment (M11), and URL-prefix API ve
 | 8 | OpenAPI | `/openapi.json` and `/docs` are served. The served document equals the exported one, operation IDs are unique, paths follow the versioning contract, and the generated frontend types match. | An endpoint fails, or the document and the frontend types differ. | `backend/app/main.py`, `scripts/export_openapi.py` | `tests/unit/test_openapi_contract.py`; `npm run check:api` in the frontend jobs |
 | 9 | Test infrastructure | One command runs the suite on its own PostgreSQL and Redis, refuses other databases, and removes its services. Ruff, formatting, and strict mypy pass, and CI accepts only the approved skips. | A test can reach a database that the run does not own, or a check fails. | `scripts/run_backend_tests.py`, `scripts/backend_test_ownership.py`, `.github/workflows/ci.yml` | `tests/unit/test_run_backend_tests.py`, `tests/unit/test_backend_test_ownership.py`, `tests/integration/test_backend_test_isolation_integration.py`, `tests/unit/test_backend_skip_accountability.py` |
 
+## Evidence
+
+PR #64 run [52116375562](https://github.com/arifxlab/forgestruct/actions/runs/52116375562) on commit `fe79876` passed all nine jobs. The commit that records this evidence changes documentation only. The counts come from the `backend` job's JUnit report and cover the test files listed for each criterion.
+
+| # | Criterion | Result | Passed | Failed or skipped |
+|---|---|---|---:|---:|
+| 1 | Configuration | PASS | 120 | 0 |
+| 2 | Application lifecycle | PASS | 34 | 0 |
+| 3 | Logging | PASS | 16 | 0 |
+| 4 | Error handling | PASS | 13 | 0 |
+| 5 | Health checks | PASS | 13 | 0 |
+| 6 | Database sessions | PASS | 8 | 0 |
+| 7 | Migrations | PASS | 35 | 0 |
+| 8 | OpenAPI | PASS | 5 | 0 |
+| 9 | Test infrastructure | PASS | 25 | 0 |
+
+- **Complete backend suite:** Linux 1,517 passed and 7 skipped. Windows unit tests 1,110 passed and 10 skipped. [`TESTING.md`](TESTING.md#expected-skips) lists the skips and the jobs that run those tests.
+- **OpenAPI and frontend types:** they match on both Node versions (64 paths, 78 operations).
+
+All nine criteria are PASS on that commit. Under the verdict rule, M1 becomes PASS when PR #64 is merged to `main`.
+
 ## Reproduce
 
 ```powershell
