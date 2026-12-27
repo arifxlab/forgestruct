@@ -35,7 +35,7 @@ The following capabilities are implemented in the current codebase.
 
 - Content-based file format detection.
 - Detection based on file signatures rather than filenames alone.
-- Initial format recognition for PDF, ZIP, PNG, JPEG, GIF, and unknown content.
+- Format recognition for PDF, DOCX, XLSX and related spreadsheet packages, plain text, ZIP, PNG, JPEG, GIF, and unknown content.
 
 ### Transformations
 
@@ -73,7 +73,7 @@ The following capabilities are implemented in the current codebase.
 
 AI output distinguishes observed facts, inferences, recommendations, evidence references, confidence, and limitations. Uploaded content is untrusted data, output is advisory, and generated code or commands are never executed.
 
-PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
+PDF processing currently targets text-based extraction. OCR, scanned-document recognition, and embeddings are not yet implemented. Extraction supports PDF, DOCX, XLSX, CSV, and TXT.
 
 ## Technology Stack
 
@@ -198,7 +198,7 @@ Set `AI_PROVIDER=none` for the default AI-disabled mode; no AI credential is nee
 
 ## Development Setup
 
-The commands below work unchanged in PowerShell and in a Linux or macOS shell, except where a separate version is shown. The `Clean checkout setup` CI jobs run them on fresh GitHub-hosted Linux and Windows machines, without dependency caches. The Windows job covers everything that does not need Docker.
+The commands below work unchanged in PowerShell and in a Linux or macOS shell, except where a separate version is shown. The `Clean checkout setup` CI jobs run them on fresh GitHub-hosted Linux and Windows machines, without dependency caches. The Windows job covers everything that does not need Docker. macOS is not tested.
 
 ### Prerequisites
 

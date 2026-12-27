@@ -4,6 +4,7 @@ import re
 from pathlib import Path
 
 import pytest
+from backend.app.core.config import Settings
 
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
@@ -44,3 +45,23 @@ def test_development_services_need_only_the_example_settings() -> None:
 
     assert required
     assert {name for name in required if not provided.get(name)} == set()
+
+
+def _example_settings(prefix: str) -> dict[str, str]:
+    lines = _read(".env.example").splitlines()
+    return dict(re.findall(rf"^{prefix}([A-Z][A-Z0-9_]*)=(.*)$", "\n".join(lines), re.MULTILINE))
+
+
+def test_example_settings_cover_every_application_setting() -> None:
+    documented = _example_settings("") | _example_settings("# ")
+
+    assert {name.upper() for name in Settings.model_fields} - documented.keys() == set()
+
+
+def test_commented_example_settings_show_the_defaults() -> None:
+    commented = _example_settings("# ")
+
+    assert commented
+    for name, value in commented.items():
+        default = Settings.model_fields[name.lower()].default
+        assert value == ("" if default is None else str(default)), name
