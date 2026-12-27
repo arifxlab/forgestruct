@@ -14,6 +14,7 @@ _SAFE_EVENTS = frozenset(
         "application_event",
         "application_shutdown",
         "application_startup",
+        "application_startup_cleanup_failed",
         "database_engine_dispose",
         "http_request_completed",
         "metrics_query_failed",

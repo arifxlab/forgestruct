@@ -620,6 +620,27 @@ The file-registration API includes mappings for:
 
 The PDF, DOCX, and XLSX APIs additionally distinguish missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests. XLSX parser failures use stable `XLSX_*` operation error codes without exposing parser diagnostics or workbook data.
 
+### 11.9 API Versioning
+
+**Decision (M1):** the API does not use a version prefix in its URLs. This is the current contract, not a missing feature.
+
+- The backend serves resource paths at its root, such as `/health/live`, `/auth/login`, and `/projects/{project_id}/files`.
+- `/api` belongs to the deployment. Nginx and the Vite development server remove it before a request reaches the backend, so it is not a version.
+- `info.version` in `/openapi.json` describes the release. Clients cannot use it to select behavior.
+- The generated frontend types are the compatibility check. CI fails when they differ from the backend's OpenAPI document.
+- The validation broker's `/internal/v1` paths are a separate private interface.
+
+**Reasons:** no M1 requirement asks for a prefix, and [`ENGINEERING_STANDARDS.md`](ENGINEERING_STANDARDS.md#5-api-standards) asks for versioning only when compatibility requirements justify it. The known consumers are the web client, the container health checks, and the setup check, which are all in this repository and change together with the API. Moving the paths to `/api/v1` now would break them without helping any client. `backend/app/api/v1/` is an empty package from the initial project layout and serves no routes.
+
+**Future decision:** decide on URL-prefix versioning before either of these happens:
+
+1. A client that is released separately from this repository starts to depend on the API.
+2. An incompatible change must be available beside the old behavior.
+
+A compatible introduction would serve the same routers under the new prefix and keep the current paths until their clients have moved.
+
+`tests/unit/test_openapi_contract.py` fails if a served path gains an `/api` or version prefix, so this contract cannot change by accident.
+
 ## 12. Redis and Asynchronous Work
 
 Redis is part of the infrastructure stack and supports coordination and worker-related workflows.
@@ -730,6 +751,7 @@ Future development may introduce:
 - Additional file format processors
 - Reusable asynchronous processing workflows
 - Extraction versioning and reprocessing
+- URL-prefix API versioning, when a condition in [section 11.9](#119-api-versioning) applies
 - Additional permanent storage providers
 - Storage/database reconciliation
 - Automated staging cleanup

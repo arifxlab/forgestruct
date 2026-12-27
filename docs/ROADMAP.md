@@ -107,6 +107,8 @@ Establish the core backend architecture and persistence foundation.
 - Structured backend module organization.
 - Initial automated test infrastructure.
 
+[`M1_EXIT_CRITERIA.md`](M1_EXIT_CRITERIA.md) defines the measurable exit criteria and their evidence.
+
 ## 7. M2 — File Management Foundation
 
 **Status: PARTIAL — see the M0–M12 acceptance matrix**

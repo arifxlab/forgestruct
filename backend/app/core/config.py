@@ -20,7 +20,10 @@ class Settings(BaseSettings):
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False,
+        # Compose and setup tools share the environment file, so unknown names are expected.
         extra="ignore",
+        # A validation error must not print environment values, which can include secrets.
+        hide_input_in_errors=True,
         validate_default=True,
     )
 
