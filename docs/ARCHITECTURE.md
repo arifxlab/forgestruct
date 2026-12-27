@@ -702,7 +702,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks; automated staging retention, general storage quotas, malware scanning, and hard parser resource isolation remain future work.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks. Parsers run in child processes, and on Linux the kernel enforces their CPU, memory, and file-access limits. Automated staging retention and malware scanning remain future work.
 
 ## 15. Current Architectural Limitations
 
@@ -716,7 +716,7 @@ The current implementation does not yet provide:
 - Automated staging retention and cleanup policies
 - Automatic worker/task repair beyond the existing lease and retry recovery
 - Public self-registration and external identity-provider integration
-- Hard memory/CPU caps and OS-level parser sandboxing
+- Kernel-enforced parser limits outside Linux
 - AI embeddings and semantic search
 - Semantic/vector retrieval; M9 provides lexical PostgreSQL full-text search only
 - Full document intelligence workflows

@@ -106,18 +106,18 @@ It records the intended system behavior and distinguishes implemented capabiliti
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
-| FR-060 | The platform shall describe transformations before execution. | P1 | Planned |
-| FR-061 | Transformation plans shall identify inputs, outputs, and configuration. | P1 | Planned |
-| FR-062 | Transformation plans shall be validated before execution. | P0 | Planned |
+| FR-060 | The platform shall describe transformations before execution. | P1 | Implemented through capability discovery |
+| FR-061 | Transformation plans shall identify inputs, outputs, and configuration. | P1 | Partial; a submission records its source, transformation, and normalized options, but there is no separate plan to review |
+| FR-062 | Transformation plans shall be validated before execution. | P0 | Implemented; admission validates the source, transformation, and options |
 
 ### 3.8 Transformation Execution
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
-| FR-070 | The platform shall execute explicitly supported transformations. | P1 | Planned |
+| FR-070 | The platform shall execute explicitly supported transformations. | P1 | Implemented for the eight pairs in `docs/TRANSFORMATIONS.md` |
 | FR-071 | Original files shall remain unchanged by default. | P0 | Implemented as an architectural principle |
-| FR-072 | Transformation outputs shall be registered as separate artifacts. | P1 | Planned |
-| FR-073 | Transformation execution shall record outcomes and failures. | P1 | Planned |
+| FR-072 | Transformation outputs shall be registered as separate artifacts. | P1 | Implemented |
+| FR-073 | Transformation execution shall record outcomes and failures. | P1 | Implemented |
 
 ### 3.9 Verification and Reporting
 
@@ -189,7 +189,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 |---|---|---|
 | NFR-030 | Blocking PDF extraction shall not execute directly on the asynchronous event loop. | Implemented |
 | NFR-031 | File processing shall enforce configurable resource and execution limits. | Partial; PDF, DOCX, XLSX, TXT, and CSV use child processes with Linux CI evidence; production enforcement is unverified. |
-| NFR-032 | Large workloads shall support background processing. | Planned |
+| NFR-032 | Large workloads shall support background processing. | Implemented through the PostgreSQL-backed processing worker |
 | NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in PDF, DOCX, and XLSX asset processing workflows |
 | NFR-034 | Ordinary API request bodies shall be bounded before application parsing. | Implemented; 1 MiB default, configurable up to 16 MiB |
 | NFR-035 | Upload request bodies shall be bounded before multipart parsing while allowing configured file bytes plus bounded multipart overhead. | Implemented in ASGI middleware; parser and per-file validation limits remain separate |
@@ -237,7 +237,7 @@ The current implementation does not yet provide:
 - Vector search, semantic retrieval, and hybrid retrieval.
 - General-purpose background document processing.
 - General user self-registration, password recovery, and a production identity provider.
-- Hard CPU/memory resource isolation for PDF, DOCX, or XLSX parsing.
+- Kernel-enforced CPU, memory, and file-access limits for parsing outside Linux.
 - Automated staging retention, a managed certificate lifecycle, and a multi-host/managed-database deployment profile.
 
 ### Sprint 9 delivered scope and boundaries
@@ -246,8 +246,8 @@ The current implementation does not yet provide:
 - Workspace roles are `owner`, `admin`, `member`, and `viewer`. Owners/admins manage memberships; viewers have read-only access. Missing and cross-tenant resource IDs produce the same safe 404 response.
 - All currently exposed tenant-owned project, file, registration, processing-operation, and extraction routes require membership-based authorization. This does not claim that future routes are protected automatically; route reviews and tests remain required.
 - `/health/live` does not query dependencies. `/health/ready` checks PostgreSQL, Redis, and local storage availability with bounded timeouts. `/health/metrics` is authenticated and returns global aggregate counts only.
-- PDF parsing occurs in a spawned child process. Input size, page count, extracted-text output size, and wall-clock duration have configurable limits. Timeouts trigger bounded termination attempts; a surviving child remains owned by a reaper until confirmed exit. There is no OS-enforced memory limit, CPU quota, or container sandbox.
-- DOCX and XLSX parsing runs in bounded worker threads with input, package/XML, output, and duration limits. Caller timeout or cancellation does not stop a running parser thread; its temporary input and parser slot remain owned until the thread exits. Threads are not hard-isolated for CPU or memory.
+- PDF parsing occurs in a spawned child process. Input size, page count, extracted-text output size, and wall-clock duration have configurable limits. Timeouts trigger bounded termination attempts; a surviving child remains owned by a reaper until confirmed exit.
+- DOCX, XLSX, CSV, and TXT parsing also runs in bounded child processes. On Linux, the kernel enforces CPU, memory, and file-access limits for every parser. On Windows and macOS, it does not.
 - Exact environment variables, bootstrap, worker commands, endpoint usage, retry diagnostics, and operational limits are documented in `docs/OPERATIONS.md`.
 
 ## 6. Verification Baseline

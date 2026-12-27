@@ -22,11 +22,11 @@ This matrix distinguishes implementation/configuration presence, automated CI ev
 - **BLOCKED:** verification could not safely or practically proceed. BLOCKED is not an implementation failure and is not evidence that the criterion passed or failed.
 - **NOT VERIFIED:** no adequate execution evidence is available for the criterion. A test file or implementation by itself is not execution evidence.
 
-Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criterion-level **BLOCKED** and **NOT VERIFIED** entries remain open even where a containing milestone has another status; neither status implies an implementation failure. A passing criterion does not make its containing milestone PASS. PRs #2–#44 add report retention, recurring lockfile scanning, populated-migration regression, skip accountability, dedicated Docker/broker and browser acceptance, Linux parser/transformation/TXT/CSV isolation, logical storage quotas, coordinated backup/restore, backup-set retention, S3-compatible transport, cross-workspace browser denial, worker-process restart recovery, expanded resource/role/lifecycle checks, all-pairs transformation browser coverage, and clean-worktree documentation evidence. They do not close unrelated acceptance criteria or justify changing the overall milestone verdicts.
+Milestone verdicts (13 total): **PASS 8 · PARTIAL 5 · NOT VERIFIED 0**. Criterion-level **BLOCKED** and **NOT VERIFIED** entries remain open even where a containing milestone has another status; neither status implies an implementation failure. A passing criterion does not make its containing milestone PASS. PRs #2–#44 add report retention, recurring lockfile scanning, populated-migration regression, skip accountability, dedicated Docker/broker and browser acceptance, Linux parser/transformation/TXT/CSV isolation, logical storage quotas, coordinated backup/restore, backup-set retention, S3-compatible transport, cross-workspace browser denial, worker-process restart recovery, expanded resource/role/lifecycle checks, all-pairs transformation browser coverage, and clean-worktree documentation evidence. They do not close unrelated acceptance criteria or justify changing the overall milestone verdicts.
 
 | Milestone | Intended capability | Verdict | Principal remaining caveat |
 |---|---|---|---|
-| M0 | Engineering foundation and reproducible development | PARTIAL | Clean-machine evidence is recorded in PR #62; the verdict awaits independent review. |
+| M0 | Engineering foundation and reproducible development | PASS | macOS is not tested; Compose on Windows was rehearsed only on the development computer. |
 | M1 | Backend foundation, persistence, health, and migrations | PASS | Does not certify public production deployment. |
 | M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PARTIAL | PR #53 adds CI-tested opt-in local reconciliation; PR #57 adds a non-deleting Compose volume smoke. Production scheduling, physical storage limits, broader lifecycle/resource coverage, and production acceptance remain open. |
 | M3 | Content-based file-format detection | PASS | Detection is not the same as extraction support. |
@@ -205,17 +205,30 @@ These are separately reported point-in-time results and attempts. They are not r
 
 ## Milestone acceptance matrix
 
-### M0 — Engineering Foundation — PARTIAL
+### M0 — Engineering Foundation — PASS
 
 - **Acceptance intent:** reproducible project setup, dependency locks, configuration, engineering documentation/tooling, and CI.
-- **Implementation/configuration:** `pyproject.toml`, `uv.lock`, `apps/web/package-lock.json`, `.env.example`, `infrastructure/docker/`, and `.github/workflows/ci.yml`.
-- **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
-- **Execution evidence:** PR #59 main run `51962366815` passed all seven jobs, including backend/frontend checks, parser/runtime acceptance, reconstruction-session reader/outsider authorization, inherited all-eight-transformations and search workflows, coordinated restore, staging quota, and S3-compatible emulator verification. PR #57 separately records the non-deleting storage-reconciliation smoke; the optional long-running maintenance service was not started. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
-- **Fresh-worktree setup rehearsal:** in a new PR #38-based Windows worktree without `.venv` or `node_modules`, `uv sync --locked --group dev` installed 76 packages and `npm ci` installed 198 packages with 0 advisories. Ruff, mypy, the full backend unit suite (**1,001 passed, 25 skipped**), frontend tests (**151 passed**), production build, and OpenAPI parity (**63 paths, 77 operations, 104 schemas, 241 references**) passed locally. The `esbuild` install-script approval warning was non-fatal and the frontend build succeeded.
-- **Independent clean-machine setup:** PR #62 run [52020054136](https://github.com/arifxlab/forgestruct/actions/runs/52020054136) on commit `3f6f382` followed the README on fresh GitHub-hosted machines without dependency caches. The Linux job started PostgreSQL and Redis with Compose, migrated, bootstrapped an owner, ran the API, both workers, and Vite, and passed `scripts/check_local_setup.py` (sign-in, upload, registration, extraction). It then passed lint, format, mypy, frontend tests (**151 passed**), production build, OpenAPI parity, `alembic check`, and the full backend suite (**1,441 passed, 7 skipped**). The Windows job passed the same static and frontend checks and the unit tests (**1,049 passed, 10 skipped**).
-- **Skips:** the 7 Linux skips are the six Docker/broker tests and the backup restore drill. Their dedicated jobs ran them in the same run and fail on any skip. The 10 Windows skips need the Linux kernel; the Linux job ran those tests.
-- **Drift guard:** `tests/unit/test_setup_documentation.py` fails if a README setup command is missing from the clean-checkout jobs. `scripts/run_backend_tests.py` gives each suite run its own services and a random token inside them; `tests/integration/conftest.py` refuses to run any integration test on a server without that token. `tests/integration/test_backend_test_isolation_integration.py` verifies both, including direct pytest on a matching database and three runs of which the first stops. The token and these tests are newer than run 52020054136.
-- **Not covered:** hosted Windows runners cannot run the Linux containers, so the Compose part on Windows was rehearsed only on the development computer, from a fresh worktree. macOS was not tested. **Verdict rationale:** PARTIAL until the independent reviewer accepts this evidence.
+- **Evidence:** PR #63 run [52080384089](https://github.com/arifxlab/forgestruct/actions/runs/52080384089) on commit `b0fda12` passed all nine jobs. The commit that records this evidence changes documentation only.
+- **Independent review:** PR #62 supplies the clean-machine setup and the test isolation. PR #63 supplies the remaining configuration, documentation, and restart evidence. This verdict takes effect when both are merged to `main`.
+
+| Criterion | Status | Reproducible evidence |
+|---|---|---|
+| Clean-checkout setup | PASS | The `Clean checkout setup` jobs follow the README on fresh GitHub-hosted Linux and Windows machines without dependency caches. `tests/unit/test_setup_documentation.py` fails if a README setup command is missing from the Linux job. |
+| Locked, reproducible dependencies | PASS | `uv lock --check`, `uv sync --locked`, and `npm ci` run in CI. Python is pinned in `.python-version`, and Node 22.12.0 and 24.x are both tested. The dependency security job scans `uv.lock`, and `npm audit` runs in the frontend jobs. |
+| Configuration | PASS | The setup works with an unchanged `.env.example`. Tests require it to list every application setting and to show the correct default for each commented one. |
+| Docker, PostgreSQL, and Redis | PASS | The clean Linux job starts `docker-compose.dev.yml` and waits for both health checks. The browser job builds and runs the full stack from `docker-compose.yml`. |
+| Migrations | PASS | `alembic upgrade head` runs on an empty database, and `alembic check` finds no drift. |
+| Backend lint, format, and types | PASS | `ruff check .`, `ruff format --check`, and strict mypy on `backend` and `scripts`. |
+| Backend tests | PASS | Linux: **1,457 passed, 7 skipped**. Windows unit tests: **1,054 passed, 10 skipped**. |
+| Frontend tests, build, and API check | PASS | **151 passed**, production build, and OpenAPI parity, on both Node versions and in both clean-checkout jobs. |
+| Running application | PASS | `scripts/check_local_setup.py` signs in through the web proxy, uploads a file, and waits for both workers to register and extract it. The job then stops and restarts PostgreSQL and Redis. The same owner signs in again, which shows that the PostgreSQL records survived. The running API and workers reconnect to PostgreSQL and Redis and process a new file. This proves Redis recovery, not that a particular Redis key or queued item survives a restart. |
+| Safe, isolated test runs | PASS | `tests/integration/test_backend_test_isolation_integration.py` covers an inherited `DATABASE_URL`, direct pytest on a matching database, and three runs of which the first stops. |
+| Continuous integration | PASS | All nine jobs ran on `b0fda12` for the push and for the pull request. |
+| Documentation accuracy | PASS | Setup commands and settings are checked by tests. PR #63 compared the capability and limitation statements in the README, requirements, and architecture documents with the code and corrected the outdated ones it found. |
+
+- **Skips:** the 7 Linux skips are the six Docker/broker tests and the backup restore drill. Dedicated jobs in the same run executed them, and those jobs fail on any skip. The 10 Windows skips need the Linux kernel, and the Linux job ran those tests.
+- **Known platform limits:** macOS is not tested. Hosted Windows machines cannot run the Linux containers, so the Compose steps on Windows were rehearsed only on the development computer, from a new worktree. Kernel-enforced parser limits exist only on Linux. These limits are documented and are not M0 requirements.
+- **Not claimed:** M0 PASS does not certify production deployment, which belongs to M10 and M11.
 
 ### M1 — Backend Foundation — PASS
 

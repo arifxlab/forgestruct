@@ -35,7 +35,7 @@ The following capabilities are implemented in the current codebase.
 
 - Content-based file format detection.
 - Detection based on file signatures rather than filenames alone.
-- Initial format recognition for PDF, ZIP, PNG, JPEG, GIF, and unknown content.
+- Format recognition for PDF, DOCX, XLSX and related spreadsheet packages, plain text, ZIP, PNG, JPEG, GIF, and unknown content.
 
 ### Transformations
 
@@ -73,7 +73,7 @@ The following capabilities are implemented in the current codebase.
 
 AI output distinguishes observed facts, inferences, recommendations, evidence references, confidence, and limitations. Uploaded content is untrusted data, output is advisory, and generated code or commands are never executed.
 
-PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
+PDF processing currently targets text-based extraction. OCR, scanned-document recognition, and embeddings are not yet implemented. Extraction supports PDF, DOCX, XLSX, CSV, and TXT.
 
 ## Technology Stack
 
@@ -198,7 +198,7 @@ Set `AI_PROVIDER=none` for the default AI-disabled mode; no AI credential is nee
 
 ## Development Setup
 
-The commands below work unchanged in PowerShell and in a Linux or macOS shell, except where a separate version is shown. The `Clean checkout setup` CI jobs run them on fresh GitHub-hosted Linux and Windows machines, without dependency caches. The Windows job covers everything that does not need Docker.
+The commands below work unchanged in PowerShell and in a Linux or macOS shell, except where a separate version is shown. The `Clean checkout setup` CI jobs run them on fresh GitHub-hosted Linux and Windows machines, without dependency caches. The Windows job covers everything that does not need Docker. macOS is not tested.
 
 ### Prerequisites
 
@@ -235,7 +235,7 @@ npm --prefix apps/web ci
 docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
 ```
 
-The command returns when both services are healthy. They bind to `127.0.0.1` only and keep their data in named volumes, so stopping them does not remove local data. The full container stack in `docker-compose.yml` needs more settings; see [`docs/M11_PRODUCTION_READINESS.md`](docs/M11_PRODUCTION_READINESS.md).
+The command returns when both services are healthy. They bind to `127.0.0.1` only and store their files in named volumes, which stopping them does not remove. CI restarts both services and checks that the PostgreSQL data is still there and that the application reconnects to Redis. It does not check that individual Redis keys survive. The full container stack in `docker-compose.yml` needs more settings; see [`docs/M11_PRODUCTION_READINESS.md`](docs/M11_PRODUCTION_READINESS.md).
 
 ### Migrate and bootstrap an owner
 
@@ -357,7 +357,7 @@ uv run python -m scripts.run_backend_tests --unit-only
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. PR #62 adds clean-machine setup evidence for M0, which awaits independent review. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **8 PASS / 5 PARTIAL / 0 NOT VERIFIED** milestones. PRs #62 and #63 supply the M0 evidence. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
 PR #59 main run [51962366815](https://github.com/arifxlab/forgestruct/actions/runs/51962366815) passed all seven jobs, including authenticated reconstruction-session access checks. PR #58 docs-only main run [51960662472](https://github.com/arifxlab/forgestruct/actions/runs/51960662472) passed all seven jobs; PR #57 main run [51958640626](https://github.com/arifxlab/forgestruct/actions/runs/51958640626) passed all seven jobs with the non-deleting reconciliation smoke; PR #55 main run [51955104322](https://github.com/arifxlab/forgestruct/actions/runs/51955104322) verifies separate-owner search denial. Earlier runs verify PR #53 inventory/backup-guard tests, PR #51 exporter tests, PR #49 viewer search access/revocation, PR #47 owner TXT search, and PR #44 all eight transformations. The maintenance smoke does not launch the long-running daemon or establish production scheduling/alerting. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 
