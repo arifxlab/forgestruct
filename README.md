@@ -235,7 +235,7 @@ npm --prefix apps/web ci
 docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
 ```
 
-The command returns when both services are healthy. They bind to `127.0.0.1` only and keep their data in named volumes, so stopping them does not remove local data. The full container stack in `docker-compose.yml` needs more settings; see [`docs/M11_PRODUCTION_READINESS.md`](docs/M11_PRODUCTION_READINESS.md).
+The command returns when both services are healthy. They bind to `127.0.0.1` only and store their files in named volumes, which stopping them does not remove. CI restarts both services and checks that the PostgreSQL data is still there and that the application reconnects to Redis. It does not check that individual Redis keys survive. The full container stack in `docker-compose.yml` needs more settings; see [`docs/M11_PRODUCTION_READINESS.md`](docs/M11_PRODUCTION_READINESS.md).
 
 ### Migrate and bootstrap an owner
 

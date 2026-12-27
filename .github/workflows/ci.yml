@@ -837,13 +837,14 @@ jobs:
         run: uv run python scripts/check_backend_junit_skips.py artifacts/clean-checkout/junit.xml
       - name: Require the suite to have removed its services
         run: test -z "$(docker ps --all --quiet --filter name=forgestruct-test-)"
-      - name: Restart the development services and require the same data
+      - name: Restart the development services and require the database records and recovery
         run: |
           docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down
           docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
           curl --silent --show-error --fail --output /dev/null \
             --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5173/api/health/ready
-          # The owner signs in again, and the workers that lost their connections process a new file.
+          # The owner still exists in PostgreSQL, and the running API and workers recover and process a
+          # new file. This does not check that a Redis key or queued item survives the restart.
           export CHECK_EMAIL='owner@example.test'
           export CHECK_PASSWORD='replace-with-a-long-local-password'
           uv run python scripts/check_local_setup.py
