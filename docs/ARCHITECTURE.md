@@ -620,6 +620,27 @@ The file-registration API includes mappings for:
 
 The PDF, DOCX, and XLSX APIs additionally distinguish missing assets, unavailable or conflicting asset states, unsupported formats, and invalid extraction requests. XLSX parser failures use stable `XLSX_*` operation error codes without exposing parser diagnostics or workbook data.
 
+### 11.9 API Versioning
+
+**Decision (M1):** the API does not use a version prefix in its URLs. This is the current contract, not a missing feature.
+
+- The backend serves resource paths at its root, such as `/health/live`, `/auth/login`, and `/projects/{project_id}/files`.
+- `/api` belongs to the deployment. Nginx and the Vite development server remove it before a request reaches the backend, so it is not a version.
+- `info.version` in `/openapi.json` describes the release. Clients cannot use it to select behavior.
+- The generated frontend types are the compatibility check. CI fails when they differ from the backend's OpenAPI document.
+- The validation broker's `/internal/v1` paths are a separate private interface.
+
+**Reasons:** no M1 requirement asks for a prefix, and [`ENGINEERING_STANDARDS.md`](ENGINEERING_STANDARDS.md#5-api-standards) asks for versioning only when compatibility requirements justify it. The known consumers are the web client, the container health checks, and the setup check, which are all in this repository and change together with the API. Moving the paths to `/api/v1` now would break them without helping any client. `backend/app/api/v1/` is an empty package from the initial project layout and serves no routes.
+
+**Future decision:** decide on URL-prefix versioning before either of these happens:
+
+1. A client that is released separately from this repository starts to depend on the API.
+2. An incompatible change must be available beside the old behavior.
+
+A compatible introduction would serve the same routers under the new prefix and keep the current paths until their clients have moved.
+
+`tests/unit/test_openapi_contract.py` fails if a served path gains an `/api` or version prefix, so this contract cannot change by accident.
+
 ## 12. Redis and Asynchronous Work
 
 Redis is part of the infrastructure stack and supports coordination and worker-related workflows.
@@ -702,7 +723,7 @@ The current architecture includes several reliability and security-oriented boun
 - Best-effort cleanup of unused staged uploads
 - API responses that avoid exposing internal file storage keys
 
-Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks; automated staging retention, general storage quotas, malware scanning, and hard parser resource isolation remain future work.
+Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks. Parsers run in child processes, and on Linux the kernel enforces their CPU, memory, and file-access limits. Automated staging retention and malware scanning remain future work.
 
 ## 15. Current Architectural Limitations
 
@@ -716,7 +737,7 @@ The current implementation does not yet provide:
 - Automated staging retention and cleanup policies
 - Automatic worker/task repair beyond the existing lease and retry recovery
 - Public self-registration and external identity-provider integration
-- Hard memory/CPU caps and OS-level parser sandboxing
+- Kernel-enforced parser limits outside Linux
 - AI embeddings and semantic search
 - Semantic/vector retrieval; M9 provides lexical PostgreSQL full-text search only
 - Full document intelligence workflows
@@ -730,6 +751,7 @@ Future development may introduce:
 - Additional file format processors
 - Reusable asynchronous processing workflows
 - Extraction versioning and reprocessing
+- URL-prefix API versioning, when a condition in [section 11.9](#119-api-versioning) applies
 - Additional permanent storage providers
 - Storage/database reconciliation
 - Automated staging cleanup

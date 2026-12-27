@@ -35,7 +35,7 @@ The following capabilities are implemented in the current codebase.
 
 - Content-based file format detection.
 - Detection based on file signatures rather than filenames alone.
-- Initial format recognition for PDF, ZIP, PNG, JPEG, GIF, and unknown content.
+- Format recognition for PDF, DOCX, XLSX and related spreadsheet packages, plain text, ZIP, PNG, JPEG, GIF, and unknown content.
 
 ### Transformations
 
@@ -73,7 +73,7 @@ The following capabilities are implemented in the current codebase.
 
 AI output distinguishes observed facts, inferences, recommendations, evidence references, confidence, and limitations. Uploaded content is untrusted data, output is advisory, and generated code or commands are never executed.
 
-PDF processing currently targets text-based extraction. OCR, scanned-document recognition, embeddings, and additional document formats are not yet implemented.
+PDF processing currently targets text-based extraction. OCR, scanned-document recognition, and embeddings are not yet implemented. Extraction supports PDF, DOCX, XLSX, CSV, and TXT.
 
 ## Technology Stack
 
@@ -198,54 +198,60 @@ Set `AI_PROVIDER=none` for the default AI-disabled mode; no AI credential is nee
 
 ## Development Setup
 
+The commands below work unchanged in PowerShell and in a Linux or macOS shell, except where a separate version is shown. The `Clean checkout setup` CI jobs run them on fresh GitHub-hosted Linux and Windows machines, without dependency caches. The Windows job covers everything that does not need Docker. macOS is not tested.
+
 ### Prerequisites
 
-- Python 3.12.x (the repository pins 3.12.14 through `.python-version`)
-- uv
-- Docker Desktop
+- uv, which installs the Python 3.12.14 pinned in `.python-version` if it is missing
+- Docker Desktop, or Docker Engine with the Compose plugin
 - Node.js 22.12+ (22.x) or 24.x, with npm
 - Git
+- On Linux, `libseccomp2` (`sudo apt-get install libseccomp2` on Debian or Ubuntu) and a kernel with Landlock. The parsers refuse to run without their sandbox.
 
 ### Configure and install
 
+Run every command from the repository root. Create `.env` once, and keep the existing file if you already have one:
+
 ```powershell
 if (-not (Test-Path .env)) { Copy-Item .env.example .env }
-notepad .env
 ```
 
-Keep the existing `.env` if you already have one. For a new local database, replace the `CHANGE_ME` values and set `DATABASE_URL` to use the same URL-safe password as `POSTGRES_PASSWORD`. Set `SECRET_KEY` to a non-placeholder random value. Do not point these commands at a production or shared database. The Compose database and Redis use persistent named volumes; stopping the services does not remove local data.
+```bash
+[ -f .env ] || cp .env.example .env
+```
 
-Install the Python and frontend dependencies from the repository root:
+The example values work as they are for local development only. If you change `POSTGRES_PASSWORD`, use a URL-safe value and put the same one in `DATABASE_URL`. If port 5432 or 6379 is already in use, change `POSTGRES_PORT` or `REDIS_PORT` and the matching ports in `DATABASE_URL`, `REDIS_URL`, `CELERY_BROKER_URL`, and `CELERY_RESULT_BACKEND`. Do not point these commands at a production or shared database.
+
+Install the locked Python and frontend dependencies:
 
 ```powershell
 uv sync --locked
-npm --prefix apps\web ci
+npm --prefix apps/web ci
 ```
 
 ### Start PostgreSQL and Redis
 
 ```powershell
-docker compose --env-file .env -f infrastructure\docker\docker-compose.yml up -d
-docker compose --env-file .env -f infrastructure\docker\docker-compose.yml ps
+docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml up -d --wait
 ```
 
-The services bind to `127.0.0.1:5432` and `127.0.0.1:6379`. Confirm both report healthy before continuing.
+The command returns when both services are healthy. They bind to `127.0.0.1` only and store their files in named volumes, which stopping them does not remove. CI restarts both services and checks that the PostgreSQL data is still there and that the application reconnects to Redis. It does not check that individual Redis keys survive. The full container stack in `docker-compose.yml` needs more settings; see [`docs/M11_PRODUCTION_READINESS.md`](docs/M11_PRODUCTION_READINESS.md).
 
 ### Migrate and bootstrap an owner
 
-Use a PowerShell terminal at the repository root. The migration command changes the configured database schema, so verify `DATABASE_URL` first:
+The migration command changes the configured database schema, so verify `DATABASE_URL` first:
 
 ```powershell
 uv run alembic upgrade head
 ```
 
-When using local filesystem storage, initialize the configured storage and staging directories (this uses the paths from `.env`):
+Create the local storage and staging directories from the paths in `.env`:
 
 ```powershell
 uv run python -c 'from pathlib import Path; from backend.app.core.config import get_settings; s = get_settings(); Path(s.storage_local_path).mkdir(parents=True, exist_ok=True); Path(s.staging_local_path).mkdir(parents=True, exist_ok=True)'
 ```
 
-On a new local database, create the initial owner and workspace once. Substitute a local development password of at least 12 characters; do not reuse a production password:
+On a new local database, create the initial owner and workspace once. Substitute a local development password of at least 12 characters; do not reuse a production password. In PowerShell:
 
 ```powershell
 $env:BOOTSTRAP_EMAIL = 'owner@example.test'
@@ -255,11 +261,21 @@ uv run python -m scripts.bootstrap_owner
 Remove-Item Env:BOOTSTRAP_EMAIL, Env:BOOTSTRAP_PASSWORD, Env:BOOTSTRAP_WORKSPACE_NAME
 ```
 
+In a Linux or macOS shell:
+
+```bash
+export BOOTSTRAP_EMAIL='owner@example.test'
+export BOOTSTRAP_PASSWORD='replace-with-a-long-local-password'
+export BOOTSTRAP_WORKSPACE_NAME='My Workspace'
+uv run python -m scripts.bootstrap_owner
+unset BOOTSTRAP_EMAIL BOOTSTRAP_PASSWORD BOOTSTRAP_WORKSPACE_NAME
+```
+
 This is a one-time command and is not safe to repeat for the same email. It creates an owner and an empty workspace; after logging in, use **Create a project** on the workspace’s Projects page to start uploading files.
 
 ### Run the backend and workers
 
-Keep each process in its own PowerShell terminal, opened at the repository root. In the first terminal, start FastAPI:
+Keep each process in its own terminal, opened at the repository root. In the first terminal, start FastAPI:
 
 ```powershell
 uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000
@@ -284,14 +300,20 @@ uv run python -m backend.app.workers.processing
 In a fourth terminal at the repository root:
 
 ```powershell
-npm --prefix apps\web run dev -- --host 127.0.0.1 --port 5173
+npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173
 ```
 
 Open `http://127.0.0.1:5173/` in your browser and sign in with the bootstrapped owner credentials. Vite proxies `/api/*` to `http://127.0.0.1:8000/*` and strips the `/api` prefix; the frontend and API therefore use the same browser origin during development. To use a different backend address, set `API_PROXY_TARGET` in the frontend process environment before starting Vite.
 
 The normal workspace journey is: sign in → open the workspace → create/open a project → upload a supported file → follow registration/processing status → open extraction results or search completed extractions. XLSX export is available from a completed workbook extraction. Background status will not advance unless both worker processes are running. Health endpoints are `http://127.0.0.1:8000/health/live` and `http://127.0.0.1:8000/health/ready`.
 
-The Operations navigation item requires the separate platform-operator capability; workspace ownership does not grant it. To grant the local owner access, run this once from the repository root after user bootstrap, with the API stopped only if your environment requires exclusive database access:
+To check the whole setup, set `CHECK_EMAIL` and `CHECK_PASSWORD` to the owner credentials and run this in another terminal. It signs in through the web proxy, creates a project, uploads a text file, and waits for both workers to process it:
+
+```powershell
+uv run python scripts/check_local_setup.py
+```
+
+The Operations navigation item requires the separate platform-operator capability; workspace ownership does not grant it. To grant the local owner access, run this once from the repository root after user bootstrap, with the API stopped only if your environment requires exclusive database access. In a Linux or macOS shell, use `export` and `unset` as above:
 
 ```powershell
 $env:PLATFORM_OPERATOR_EMAIL = 'owner@example.test'
@@ -299,41 +321,43 @@ uv run python -m scripts.provision_platform_operator
 Remove-Item Env:PLATFORM_OPERATOR_EMAIL
 ```
 
-Stop the API, workers, and Vite with `Ctrl+C`. Stop only the local dependencies with `docker compose --env-file .env -f infrastructure\docker\docker-compose.yml down`; do not add `-v` unless you deliberately want to delete the local database and Redis data. For initial setup, authentication, workspace roles, health, metrics, and file-processing limits, see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
+Stop the API, workers, and Vite with `Ctrl+C`. Stop only the local dependencies with `docker compose --env-file .env -f infrastructure/docker/docker-compose.dev.yml down`; do not add `-v` unless you deliberately want to delete the local database and Redis data. For initial setup, authentication, workspace roles, health, metrics, and file-processing limits, see [`docs/OPERATIONS.md`](docs/OPERATIONS.md).
 
 ### Development checks
 
-Run linting:
+Run linting and static type checking:
 
 ```powershell
-uv run ruff check backend tests
-uv run ruff format --check backend tests
+uv run ruff check .
+uv run ruff format --check backend tests scripts
+uv run mypy backend scripts --explicit-package-bases
 ```
 
-Run static type checking:
+Run the frontend tests, production build, and API type check:
 
 ```powershell
-uv run mypy backend
+npm --prefix apps/web test
+npm --prefix apps/web run build
+npm --prefix apps/web run check:api
 ```
 
-Run the test suite:
+Run the backend suite. It needs Docker, but no other setup:
 
 ```powershell
-uv run pytest -v
-npm --prefix apps\web test
-npm --prefix apps\web run build
-npm --prefix apps\web run check:api
+uv run python -m scripts.run_backend_tests
 ```
 
-Check database migration consistency:
+The command starts PostgreSQL and Redis for this run only, on free loopback ports, then migrates, checks for schema drift, runs pytest, and removes those services. It ignores an inherited or `.env` `DATABASE_URL`, and stops before migrating if the settings do not reach its own PostgreSQL server. Several runs can work at the same time, beside the development services. Extra arguments go to pytest. Without Docker, run the unit tests only:
 
 ```powershell
-uv run alembic check
+uv run python -m scripts.run_backend_tests --unit-only
 ```
+
+[`docs/TESTING.md`](docs/TESTING.md#expected-skips) lists the tests that skip locally and the CI jobs that run them.
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **7 PASS / 6 PARTIAL / 0 NOT VERIFIED** milestones. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **8 PASS / 5 PARTIAL / 0 NOT VERIFIED** milestones. PRs #62 and #63 supply the M0 evidence. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
 PR #59 main run [51962366815](https://github.com/arifxlab/forgestruct/actions/runs/51962366815) passed all seven jobs, including authenticated reconstruction-session access checks. PR #58 docs-only main run [51960662472](https://github.com/arifxlab/forgestruct/actions/runs/51960662472) passed all seven jobs; PR #57 main run [51958640626](https://github.com/arifxlab/forgestruct/actions/runs/51958640626) passed all seven jobs with the non-deleting reconciliation smoke; PR #55 main run [51955104322](https://github.com/arifxlab/forgestruct/actions/runs/51955104322) verifies separate-owner search denial. Earlier runs verify PR #53 inventory/backup-guard tests, PR #51 exporter tests, PR #49 viewer search access/revocation, PR #47 owner TXT search, and PR #44 all eight transformations. The maintenance smoke does not launch the long-running daemon or establish production scheduling/alerting. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 

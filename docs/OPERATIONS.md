@@ -83,6 +83,17 @@ PDF, DOCX, XLSX, CSV, TXT, and registered deterministic transformations use boun
 
 PDF parser execution ownership is process-wide. Admission is bounded to four worker threads and eight total executions (running plus queued); excess work is rejected immediately as a retryable infrastructure failure. The registry retains accepted work independently of its asyncio caller, including input temporary directories. One reaper thread owns surviving child handles and result directories, checking child exit at a fixed 0.1-second interval; it does not create a thread per child. Reaper startup makes at most two attempts per trigger; a later drain retries when unresolved children remain. Startup failure is logged and leaves the child, result directory, and admission slot tracked. A persistent survivor remains tracked and retains its resources and admission capacity until exit and cleanup are confirmed.
 
+### Unknown environment variables
+
+The application stops at startup when a required setting is missing or a known setting is invalid. It ignores names that it does not know, both in `.env` and in the process environment. A misspelled optional setting therefore keeps its default without a message, so compare new names with `.env.example`.
+
+Rejecting unknown names was considered and is not compatible with the current configuration contract:
+
+- `.env` is shared. `.env.example` includes names for Docker Compose, the validation executor, storage maintenance, and the owner bootstrap command, which are not application settings. The documented setup would stop working.
+- It would not find the usual mistake. The settings library reports unknown names from the `.env` file only, so a misspelled process variable, which is how containers receive their settings, would still be ignored.
+
+`tests/unit/test_config_unknown_variables.py` checks each of these statements. Configuration errors name the setting and the rule that failed, but not the value, because a value from the shared file can be a secret.
+
 ## Database setup
 
 Apply the current schema before starting the API or workers:
@@ -253,6 +264,8 @@ uv run uvicorn backend.app.main:app --host 0.0.0.0 --port 8000
 uv run python -m backend.app.workers.registration
 uv run python -m backend.app.workers.processing
 ```
+
+If an API startup step fails, the API runs the same cleanup sequence as a normal shutdown and then stops with the original startup error. Each cleanup failure at that point, including a cancellation, is logged as `application_startup_cleanup_failed` with its exception type and does not replace the startup error. Cancellation during normal operation or normal shutdown is not suppressed.
 
 Workers handle `SIGINT`/`SIGTERM`, stop polling, and dispose their database resources. The processing worker and API close PDF parser admission and perform the bounded PDF execution/reaper drain before closing their shared resources. DOCX and XLSX threads are not forcibly cancelled at the per-operation timeout; they retain temporary inputs and parser slots until completion, and Python may wait for executor threads at interpreter shutdown. Durable operations remain in PostgreSQL; lease ownership and generation fencing remain authoritative. Recoverable iteration failures are logged with safe error codes and the worker continues polling. Do not interpret a worker process being alive as proof that it is making progress.
 

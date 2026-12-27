@@ -19,4 +19,4 @@ The local commands validate OpenAPI references and ensure every path, operation,
 
 Upload and CSV transformation retries reuse their idempotency key only while the current page workflow remains mounted. A reload loses those in-memory keys, so retry-after-reload is not guaranteed to deduplicate an operation.
 
-Run the real Vite-to-FastAPI proxy integration check with `uv run pytest tests/integration/test_vite_api_proxy_integration.py`. It starts both local servers and requires the configured test PostgreSQL/Redis services plus installed web dependencies (`npm ci` in `apps/web`).
+Run the real Vite-to-FastAPI proxy integration check with `uv run python -m scripts.run_backend_tests tests/integration/test_vite_api_proxy_integration.py`. It starts both local servers and requires Docker and installed web dependencies (`npm ci` in `apps/web`).

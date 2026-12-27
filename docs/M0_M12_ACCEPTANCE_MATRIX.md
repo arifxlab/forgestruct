@@ -22,11 +22,11 @@ This matrix distinguishes implementation/configuration presence, automated CI ev
 - **BLOCKED:** verification could not safely or practically proceed. BLOCKED is not an implementation failure and is not evidence that the criterion passed or failed.
 - **NOT VERIFIED:** no adequate execution evidence is available for the criterion. A test file or implementation by itself is not execution evidence.
 
-Milestone verdicts (13 total): **PASS 7 · PARTIAL 6 · NOT VERIFIED 0**. Criterion-level **BLOCKED** and **NOT VERIFIED** entries remain open even where a containing milestone has another status; neither status implies an implementation failure. A passing criterion does not make its containing milestone PASS. PRs #2–#44 add report retention, recurring lockfile scanning, populated-migration regression, skip accountability, dedicated Docker/broker and browser acceptance, Linux parser/transformation/TXT/CSV isolation, logical storage quotas, coordinated backup/restore, backup-set retention, S3-compatible transport, cross-workspace browser denial, worker-process restart recovery, expanded resource/role/lifecycle checks, all-pairs transformation browser coverage, and clean-worktree documentation evidence. They do not close unrelated acceptance criteria or justify changing the overall milestone verdicts.
+Milestone verdicts (13 total): **PASS 8 · PARTIAL 5 · NOT VERIFIED 0**. Criterion-level **BLOCKED** and **NOT VERIFIED** entries remain open even where a containing milestone has another status; neither status implies an implementation failure. A passing criterion does not make its containing milestone PASS. PRs #2–#44 add report retention, recurring lockfile scanning, populated-migration regression, skip accountability, dedicated Docker/broker and browser acceptance, Linux parser/transformation/TXT/CSV isolation, logical storage quotas, coordinated backup/restore, backup-set retention, S3-compatible transport, cross-workspace browser denial, worker-process restart recovery, expanded resource/role/lifecycle checks, all-pairs transformation browser coverage, and clean-worktree documentation evidence. They do not close unrelated acceptance criteria or justify changing the overall milestone verdicts.
 
 | Milestone | Intended capability | Verdict | Principal remaining caveat |
 |---|---|---|---|
-| M0 | Engineering foundation and reproducible development | PARTIAL | Fresh-machine setup is not independently demonstrated. |
+| M0 | Engineering foundation and reproducible development | PASS | macOS is not tested; Compose on Windows was rehearsed only on the development computer. |
 | M1 | Backend foundation, persistence, health, and migrations | PASS | Does not certify public production deployment. |
 | M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PARTIAL | PR #53 adds CI-tested opt-in local reconciliation; PR #57 adds a non-deleting Compose volume smoke. Production scheduling, physical storage limits, broader lifecycle/resource coverage, and production acceptance remain open. |
 | M3 | Content-based file-format detection | PASS | Detection is not the same as extraction support. |
@@ -205,17 +205,34 @@ These are separately reported point-in-time results and attempts. They are not r
 
 ## Milestone acceptance matrix
 
-### M0 — Engineering Foundation — PARTIAL
+### M0 — Engineering Foundation — PASS
 
 - **Acceptance intent:** reproducible project setup, dependency locks, configuration, engineering documentation/tooling, and CI.
-- **Implementation/configuration:** `pyproject.toml`, `uv.lock`, `apps/web/package-lock.json`, `.env.example`, `infrastructure/docker/`, and `.github/workflows/ci.yml`.
-- **Test/evidence type:** CI setup, locked dependency installation, lint/format/type checks, migrations, backend tests, frontend tests/build, and API parity; no separate M0 product test suite.
-- **Execution evidence:** PR #59 main run `51962366815` passed all seven jobs, including backend/frontend checks, parser/runtime acceptance, reconstruction-session reader/outsider authorization, inherited all-eight-transformations and search workflows, coordinated restore, staging quota, and S3-compatible emulator verification. PR #57 separately records the non-deleting storage-reconciliation smoke; the optional long-running maintenance service was not started. JUnit evidence and the distinction between broad-suite skips and targeted acceptance passes are detailed above.
-- **Fresh-worktree setup rehearsal:** in a new PR #38-based Windows worktree without `.venv` or `node_modules`, `uv sync --locked --group dev` installed 76 packages and `npm ci` installed 198 packages with 0 advisories. Ruff, mypy, the full backend unit suite (**1,001 passed, 25 skipped**), frontend tests (**151 passed**), production build, and OpenAPI parity (**63 paths, 77 operations, 104 schemas, 241 references**) passed locally. The `esbuild` install-script approval warning was non-fatal and the frontend build succeeded.
-- **Not covered / remaining:** this was a new worktree on the same Windows host, not an independently provisioned machine. The local shared Docker daemon was not used, so a clean-machine/operator Compose startup and service health rehearsal remains open. **Verdict rationale:** PARTIAL pending independent setup and runtime verification.
+- **Evidence:** PR #63 run [52080384089](https://github.com/arifxlab/forgestruct/actions/runs/52080384089) on commit `b0fda12` passed all nine jobs. The commit that records this evidence changes documentation only.
+- **Independent review:** PR #62 supplies the clean-machine setup and the test isolation. PR #63 supplies the remaining configuration, documentation, and restart evidence. This verdict takes effect when both are merged to `main`.
+
+| Criterion | Status | Reproducible evidence |
+|---|---|---|
+| Clean-checkout setup | PASS | The `Clean checkout setup` jobs follow the README on fresh GitHub-hosted Linux and Windows machines without dependency caches. `tests/unit/test_setup_documentation.py` fails if a README setup command is missing from the Linux job. |
+| Locked, reproducible dependencies | PASS | `uv lock --check`, `uv sync --locked`, and `npm ci` run in CI. Python is pinned in `.python-version`, and Node 22.12.0 and 24.x are both tested. The dependency security job scans `uv.lock`, and `npm audit` runs in the frontend jobs. |
+| Configuration | PASS | The setup works with an unchanged `.env.example`. Tests require it to list every application setting and to show the correct default for each commented one. |
+| Docker, PostgreSQL, and Redis | PASS | The clean Linux job starts `docker-compose.dev.yml` and waits for both health checks. The browser job builds and runs the full stack from `docker-compose.yml`. |
+| Migrations | PASS | `alembic upgrade head` runs on an empty database, and `alembic check` finds no drift. |
+| Backend lint, format, and types | PASS | `ruff check .`, `ruff format --check`, and strict mypy on `backend` and `scripts`. |
+| Backend tests | PASS | Linux: **1,457 passed, 7 skipped**. Windows unit tests: **1,054 passed, 10 skipped**. |
+| Frontend tests, build, and API check | PASS | **151 passed**, production build, and OpenAPI parity, on both Node versions and in both clean-checkout jobs. |
+| Running application | PASS | `scripts/check_local_setup.py` signs in through the web proxy, uploads a file, and waits for both workers to register and extract it. The job then stops and restarts PostgreSQL and Redis. The same owner signs in again, which shows that the PostgreSQL records survived. The running API and workers reconnect to PostgreSQL and Redis and process a new file. This proves Redis recovery, not that a particular Redis key or queued item survives a restart. |
+| Safe, isolated test runs | PASS | `tests/integration/test_backend_test_isolation_integration.py` covers an inherited `DATABASE_URL`, direct pytest on a matching database, and three runs of which the first stops. |
+| Continuous integration | PASS | All nine jobs ran on `b0fda12` for the push and for the pull request. |
+| Documentation accuracy | PASS | Setup commands and settings are checked by tests. PR #63 compared the capability and limitation statements in the README, requirements, and architecture documents with the code and corrected the outdated ones it found. |
+
+- **Skips:** the 7 Linux skips are the six Docker/broker tests and the backup restore drill. Dedicated jobs in the same run executed them, and those jobs fail on any skip. The 10 Windows skips need the Linux kernel, and the Linux job ran those tests.
+- **Known platform limits:** macOS is not tested. Hosted Windows machines cannot run the Linux containers, so the Compose steps on Windows were rehearsed only on the development computer, from a new worktree. Kernel-enforced parser limits exist only on Linux. These limits are documented and are not M0 requirements.
+- **Not claimed:** M0 PASS does not certify production deployment, which belongs to M10 and M11.
 
 ### M1 — Backend Foundation — PASS
 
+- **Exit criteria:** [`M1_EXIT_CRITERIA.md`](M1_EXIT_CRITERIA.md) lists the measurable criteria, their evidence, and the rule for this verdict. The verdict takes effect when PR #64 is merged to `main`.
 - **Acceptance intent:** FastAPI application/configuration, PostgreSQL persistence, async database access, Alembic migrations, health endpoints, and test infrastructure.
 - **Implementation:** `backend/app/main.py`, `backend/app/core/config.py`, `backend/app/db/`, SQLAlchemy models, and `alembic/`.
 - **Automated tests:** unit `tests/unit/test_config.py`, `tests/unit/test_health.py` (including `test_liveness_does_not_consult_external_dependencies` and `test_readiness_checks_database_redis_and_storage_with_bounded_timeout`); database integration `tests/integration/test_health.py` and `tests/integration/test_database_constraints.py`.
@@ -393,9 +410,7 @@ uv sync --locked
 uv run ruff check backend tests
 uv run ruff format --check backend tests
 uv run mypy backend
-uv run alembic upgrade head
-uv run alembic check
-uv run pytest -q --junitxml=artifacts/test-reports/backend/junit.xml --cov=backend/app --cov-report=xml:artifacts/test-reports/backend/coverage.xml
+uv run python -m scripts.run_backend_tests -q --junitxml=artifacts/test-reports/backend/junit.xml --cov=backend/app --cov-report=xml:artifacts/test-reports/backend/coverage.xml
 uv run python scripts/check_backend_junit_skips.py artifacts/test-reports/backend/junit.xml
 npm ci --prefix apps/web
 npm audit --prefix apps/web
@@ -409,10 +424,10 @@ osv-scanner scan source --lockfile=uv.lock --all-packages --format=json --output
 
 The backend JUnit/coverage, per-Node frontend JUnit, Python security, dedicated runtime, browser E2E, and coordinated backup/restore JUnit outputs are uploaded as artifacts even when corresponding tests or scans fail. The default checker call enforces approved skip accountability for the ordinary backend suite; the dedicated validation job separately runs six selected tests and invokes `scripts/check_backend_junit_skips.py --require-all-passed` against its runtime JUnit. The backup/restore job separately requires its restore test to appear and pass with no skip/failure/error; it also exercises the S3-compatible emulator. These are CI execution checks, not proof of deployed infrastructure boundaries. The browser job retains Playwright JUnit/traces; its JUnit gate passed in runs `51131907952`, `51582953168`, `51615398012`, `51619736766`, `51628923043`, `51646714002`, `51669534443`, `51683372130`, `51794649239`, `51802255526`, `51809299275`, `51814626505`, `51820786784`, `51823709797`, `51837245697`, `51933848348`, `51935719332`, `51937223191`, `51938766777`, `51940838094`, `51942287921`, `51948095994`, `51950545612`, `51952830593`, `51955104322`, `51958640626`, and `51962366815`. The workflow's OSV job verifies scanner release checksums and fails closed on download, verification, scan, or advisory-service errors.
 
-The dedicated job's selected pytest command was:
+The dedicated job's selected test command is:
 
 ```bash
-uv run pytest -q \
+uv run python -m scripts.run_backend_tests -q \
   tests/integration/test_validation_compose_broker_integration.py::test_live_compose_broker_accepts_authenticated_fixed_profile \
   tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles \
   tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_validates_generated_react_project_profiles \
@@ -431,11 +446,11 @@ The reconstruction integration and synthetic benchmark commands below still requ
 Run the following backend commands only with the required disposable database/Docker image and dedicated broker configured:
 
 ```powershell
-uv run pytest -q tests/integration/test_reconstruction_workflow_integration.py
-uv run pytest -q tests/unit/test_reconstruction_benchmark.py tests/unit/test_modernization_benchmark.py
-uv run pytest -q tests/integration/test_validation_runtime_integration.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_reconstruction_workflow_integration.py
+uv run python -m scripts.run_backend_tests -q tests/unit/test_reconstruction_benchmark.py tests/unit/test_modernization_benchmark.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_validation_runtime_integration.py
 $env:FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER = '<dedicated-test-broker-container>'
-uv run pytest -q tests/integration/test_validation_compose_broker_integration.py
+uv run python -m scripts.run_backend_tests -q tests/integration/test_validation_compose_broker_integration.py
 ```
 
 The benchmark command reruns synthetic development assertions; it does **not** adjudicate the held-out case. The Playwright journeys cover all eight transformations, owner/viewer TXT search, a separate-workspace owner denial, post-revocation search denial, and selected TXT-purge checks, but not exhaustive cross-account isolation, reconstruction equivalence, or formal penetration/container-escape certification. M11's documented isolated deployment and backup commands are in `docs/M11_PRODUCTION_READINESS.md` §§1, 7, and 15; use a unique Compose project and disposable data, and restore only to a new `forgestruct_restore_` target.
