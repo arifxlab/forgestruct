@@ -52,6 +52,31 @@ class StagingObjectAlreadyClaimedError(FileRegistrationError):
     """Raised when a staging object already belongs to another operation."""
 
 
+async def find_admitted_registration(
+    session: AsyncSession,
+    staging_key: str,
+) -> FileRegistrationOperation | None:
+    """Return the committed registration that owns a staged object, if there is one.
+
+    Use a new session to learn the outcome of an admission whose commit was not confirmed.
+    PostgreSQL may still be finishing that commit after its client has lost the connection.
+    Admission holds the staging lock until its transaction ends, so waiting for the same lock
+    makes the answer final: None means that the admission did not and will not commit.
+    """
+
+    if session.in_transaction():
+        raise RuntimeError("Finding an admitted registration requires an idle session.")
+
+    async with session.begin():
+        await acquire_staging_lock(session, staging_key)
+        operation: FileRegistrationOperation | None = await session.scalar(
+            select(FileRegistrationOperation).where(
+                FileRegistrationOperation.staging_key == staging_key
+            )
+        )
+        return operation
+
+
 async def admit_file_registration(
     session: AsyncSession,
     staging: DurableStagingBackend,

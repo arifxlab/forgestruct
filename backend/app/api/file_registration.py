@@ -1,3 +1,4 @@
+import asyncio
 from collections.abc import AsyncIterator
 from datetime import datetime
 from typing import Annotated
@@ -14,14 +15,16 @@ from backend.app.core.authorization import (
     require_project_writer,
 )
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import get_logger
 from backend.app.core.upload_admission import ProjectUploadRoute
-from backend.app.db.session import get_db_session
+from backend.app.db.session import AsyncSessionFactory, get_db_session
 from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.schemas.file_assets import FileAssetResponse
 from backend.app.services.file_registration import (
+    FileRegistrationError,
     IngestionBatchNotFoundError,
     IngestionBatchNotWritableError,
     InvalidFileMetadataError,
@@ -34,6 +37,7 @@ from backend.app.services.file_registration_admission import (
     StagedObjectMetadataMismatchError,
     StagingObjectAlreadyClaimedError,
     admit_file_registration,
+    find_admitted_registration,
 )
 from backend.app.services.project_storage_quota import ProjectStorageQuotaError
 from backend.app.services.storage_write_intents import (
@@ -48,6 +52,9 @@ from backend.app.staging.protocols import DurableStagingBackend
 from backend.app.staging.types import StagedObject
 
 logger = get_logger(__name__)
+
+_OUTCOME_CHECK_TIMEOUT_SECONDS = 10
+_UNKNOWN_OUTCOME_RETRY_AFTER_SECONDS = 30
 
 router = APIRouter(tags=["File Registration"])
 
@@ -125,6 +132,54 @@ async def _cleanup_staged_object(
     return cleanup_succeeded
 
 
+async def _find_registration_after_failed_admission(
+    admission_error: Exception,
+    staging_key: str,
+) -> FileRegistrationOperation | None:
+    """Find out from a new database session whether a failed admission committed after all.
+
+    Losing the connection during COMMIT raises an error even when PostgreSQL accepted the
+    registration. None means that it certainly did not commit. If that cannot be established,
+    the client is asked to retry, and the caller must keep the staged object.
+    """
+
+    try:
+        async with (
+            asyncio.timeout(_OUTCOME_CHECK_TIMEOUT_SECONDS),
+            AsyncSessionFactory() as session,
+        ):
+            operation = await find_admitted_registration(session, staging_key)
+    except Exception as check_error:
+        logger.error(
+            "Registration outcome is unknown; staged content was kept",
+            extra={
+                "event": "registration_outcome_unknown",
+                "error_code": "registration_outcome_unknown",
+                "staging_key": staging_key,
+                **describe_exception(check_error),
+            },
+        )
+        raise HTTPException(
+            status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+            detail=(
+                "The registration could not be confirmed. "
+                "Retry the same upload with the same Idempotency-Key."
+            ),
+            headers={"Retry-After": str(_UNKNOWN_OUTCOME_RETRY_AFTER_SECONDS)},
+        ) from None
+
+    if operation is not None:
+        logger.warning(
+            "Registration had committed although its confirmation was lost",
+            extra={
+                "event": "registration_commit_recovered",
+                "operation_id": str(operation.id),
+                **describe_exception(admission_error),
+            },
+        )
+    return operation
+
+
 async def register_project_file_endpoint(
     project_id: UUID,
     upload: Annotated[UploadFile, File()],
@@ -137,7 +192,7 @@ async def register_project_file_endpoint(
     """Stage an upload and admit it as a durable registration operation."""
 
     staged_object: StagedObject | None = None
-    operation_owns_staging = False
+    staging_is_unowned = True
     staging_key = str(uuid4())
     staging_intent_reserved = False
 
@@ -164,22 +219,39 @@ async def register_project_file_endpoint(
                 quota_bytes=settings.staging_total_quota_bytes,
             ),
         )
-        operation = await admit_file_registration(
-            session,
-            staging,
-            project_id=project_id,
-            staged_object=staged_object,
-            idempotency_key=idempotency_key,
-            original_filename=upload.filename or "",
-            storage_backend=settings.storage_backend,
-            ingestion_batch_id=ingestion_batch_id,
-            declared_media_type=upload.content_type,
-            storage_project_quota_bytes=settings.storage_project_quota_bytes,
-            storage_total_quota_bytes=settings.storage_total_quota_bytes,
-        )
+        # From here a committed operation may own the staged object. Only proof that none
+        # does allows its deletion; an error or cancellation is not proof.
+        staging_is_unowned = False
+        try:
+            operation = await admit_file_registration(
+                session,
+                staging,
+                project_id=project_id,
+                staged_object=staged_object,
+                idempotency_key=idempotency_key,
+                original_filename=upload.filename or "",
+                storage_backend=settings.storage_backend,
+                ingestion_batch_id=ingestion_batch_id,
+                declared_media_type=upload.content_type,
+                storage_project_quota_bytes=settings.storage_project_quota_bytes,
+                storage_total_quota_bytes=settings.storage_total_quota_bytes,
+            )
+        except (FileRegistrationError, ProjectStorageQuotaError):
+            # Admission rejects a request before it reaches COMMIT.
+            staging_is_unowned = True
+            raise
+        except Exception as admission_error:
+            committed_operation = await _find_registration_after_failed_admission(
+                admission_error,
+                staging_key,
+            )
+            if committed_operation is None:
+                staging_is_unowned = True
+                raise
+            operation = committed_operation
         # A matching idempotency replay returns the original operation.
         # Its original staged object must remain untouched.
-        operation_owns_staging = operation.staging_key == staged_object.staging_key
+        staging_is_unowned = operation.staging_key != staged_object.staging_key
         return FileRegistrationResponse.model_validate(operation)
     except StagingUploadTooLargeError:
         raise HTTPException(
@@ -229,14 +301,15 @@ async def register_project_file_endpoint(
         ) from None
     finally:
         try:
-            if staging_intent_reserved and not operation_owns_staging:
+            if staging_intent_reserved and staging_is_unowned:
                 cleanup_succeeded = await _cleanup_staged_object(staging, staging_key)
                 try:
-                    await settle_registration_staging_cleanup(
-                        session,
-                        staging_key,
-                        cleanup_succeeded=cleanup_succeeded,
-                    )
+                    async with AsyncSessionFactory() as cleanup_session:
+                        await settle_registration_staging_cleanup(
+                            cleanup_session,
+                            staging_key,
+                            cleanup_succeeded=cleanup_succeeded,
+                        )
                 except Exception:
                     logger.exception(
                         "Unable to update staging write intents after request cleanup",
