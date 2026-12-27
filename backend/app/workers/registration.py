@@ -1,6 +1,7 @@
 import asyncio
 import logging
 import signal
+import time
 from contextlib import suppress
 from uuid import uuid4
 
@@ -17,6 +18,10 @@ from backend.app.services.processing_worker_registry import (
     heartbeat_worker,
     register_worker,
     set_worker_state,
+)
+from backend.app.services.registration_staging_recovery import (
+    RECOVERY_BATCH_SIZE,
+    RegistrationStagingRecovery,
 )
 from backend.app.staging.factory import create_staging_backend
 from backend.app.storage.factory import create_storage_backend
@@ -49,6 +54,24 @@ async def _worker_heartbeat_loop(
         await asyncio.sleep(heartbeat_interval_seconds)
 
 
+async def _recover_staging_cleanups(recovery: RegistrationStagingRecovery, worker_id: str) -> bool:
+    """Run one recovery batch; return whether more due cleanups may be waiting."""
+
+    try:
+        result = await recovery.run_once()
+    except Exception:
+        logger.exception(
+            "Registration staging recovery iteration failed",
+            extra={
+                "event": "registration_staging_recovery_iteration_failed",
+                "worker_id": worker_id,
+                "error_code": "registration_staging_recovery_iteration_failed",
+            },
+        )
+        return False
+    return result.claimed_count >= RECOVERY_BATCH_SIZE
+
+
 async def run_worker() -> None:
     """Run the durable file-registration worker until shutdown."""
 
@@ -63,13 +86,20 @@ async def run_worker() -> None:
     heartbeat_task: asyncio.Task[None] | None = None
 
     try:
+        staging = create_staging_backend(settings)
         worker = FileRegistrationWorker(
             session_factory=AsyncSessionFactory,
-            staging=create_staging_backend(settings),
+            staging=staging,
             storage=create_storage_backend(settings),
             settings=settings,
             worker_id=worker_id,
         )
+        recovery = RegistrationStagingRecovery(
+            AsyncSessionFactory,
+            staging,
+            retry_seconds=settings.registration_staging_cleanup_retry_seconds,
+        )
+        next_recovery_at = time.monotonic()
         for shutdown_signal in (signal.SIGINT, signal.SIGTERM):
             previous_signal_handlers[shutdown_signal] = signal.signal(
                 shutdown_signal,
@@ -97,6 +127,14 @@ async def run_worker() -> None:
         )
 
         while not shutdown_event.is_set():
+            # Checked between operations, so a busy queue cannot postpone recovery indefinitely.
+            if time.monotonic() >= next_recovery_at and not await _recover_staging_cleanups(
+                recovery, worker_id
+            ):
+                next_recovery_at = (
+                    time.monotonic() + settings.registration_staging_cleanup_retry_seconds
+                )
+
             try:
                 result = await worker.run_once()
             except Exception:

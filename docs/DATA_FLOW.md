@@ -361,6 +361,8 @@ After successful storage verification, the worker completes the registration ope
 
 The file asset becomes available for downstream processing when registration completes successfully.
 
+The worker then deletes the staged copy. If that step is interrupted or fails, PostgreSQL still shows a completed operation with an unpurged staging intent, and the registration worker retries the cleanup until it succeeds. See "Interrupted staging cleanup after registration" in `docs/OPERATIONS.md`.
+
 ### 4.8 Failure Classification and Retry
 
 The registration worker classifies failures and records the corresponding operation outcome.
@@ -874,7 +876,7 @@ The current implementation does not yet perform:
 - Automatic PDF extraction retries.
 - Extraction versioning.
 - Deployment-managed worker supervision and restart policies.
-- Automated staging cleanup and abandoned upload cleanup.
+- Always-on cleanup of abandoned uploads that no registration owns. Staging cleanup of completed registrations is automatic.
 - Automated storage/database reconciliation.
 
 The registration worker and the shared PDF/DOCX/XLSX processing worker have separate responsibilities.

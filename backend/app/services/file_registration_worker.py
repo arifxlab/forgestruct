@@ -26,10 +26,11 @@ from backend.app.services.file_registration_lease import (
     renew_registration_lease,
 )
 from backend.app.services.registration_claim import RegistrationClaim
+from backend.app.services.registration_staging_recovery import (
+    delete_completed_registration_staging,
+)
 from backend.app.services.storage_write_intents import (
-    begin_registration_staging_cleanup,
     begin_registration_storage_write,
-    finish_registration_staging_cleanup,
     mark_registration_staging_missing,
     mark_registration_staging_published,
     mark_registration_storage_published,
@@ -356,10 +357,11 @@ class FileRegistrationWorker:
 
     async def _cleanup_completed_staging(self, claim: RegistrationClaim) -> None:
         try:
-            await self._staging.delete_ready_with_intent(
+            await delete_completed_registration_staging(
+                self._session_factory,
+                self._staging,
+                claim.operation_id,
                 claim.staging_key,
-                before_delete=lambda: self._begin_staging_cleanup(claim),
-                after_delete=lambda: self._finish_staging_cleanup(claim),
             )
         except Exception as error:
             logger.warning(
@@ -369,22 +371,6 @@ class FileRegistrationWorker:
                     "operation_id": str(claim.operation_id),
                     **describe_exception(error),
                 },
-            )
-
-    async def _begin_staging_cleanup(self, claim: RegistrationClaim) -> bool:
-        async with self._session_factory() as session:
-            return await begin_registration_staging_cleanup(
-                session,
-                claim.operation_id,
-                claim.staging_key,
-            )
-
-    async def _finish_staging_cleanup(self, claim: RegistrationClaim) -> None:
-        async with self._session_factory() as session:
-            await finish_registration_staging_cleanup(
-                session,
-                claim.operation_id,
-                claim.staging_key,
             )
 
     async def _recover_publication(

@@ -20,6 +20,7 @@ Security and runtime settings:
 | `REGISTRATION_WORKER_LEASE_SECONDS` | `120` | Registration lease duration; renewed while work is active |
 | `REGISTRATION_WORKER_LEASE_RENEWAL_SECONDS` | `30` | Registration lease-renewal interval |
 | `REGISTRATION_WORKER_MAX_ATTEMPTS` | `8` | Maximum registration execution attempts before intervention |
+| `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS` | `300` | How often the registration worker looks for interrupted staging cleanups, and the minimum wait before each one is tried again |
 | `REGISTRATION_RETRY_INITIAL_DELAY_SECONDS` | `5` | Initial bounded registration retry delay |
 | `REGISTRATION_RETRY_BACKOFF_MULTIPLIER` | `2.0` | Registration retry backoff multiplier |
 | `REGISTRATION_RETRY_MAX_DELAY_SECONDS` | `900` | Maximum registration retry delay before jitter |
@@ -119,6 +120,35 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T api python sc
 ```
 
 For a local persistent, incoming-staging, or ready-staging intent with unknown size, `--reconcile-sizes` records the size of its matching regular file under the object gate. Missing/non-regular objects and non-local backend objects remain unresolved; the command returns nonzero. Inspect results before recording orphan intents or using cleanup flags.
+
+## Interrupted staging cleanup after registration
+
+The registration worker deletes the staged copy right after it commits a completed registration. A lost commit acknowledgement, a crash, or a failed deletion can interrupt that step. The accepted file is not affected, but the staged copy stays on disk and counts against `STAGING_TOTAL_QUOTA_BYTES`.
+
+The registration worker finishes these cleanups itself; no profile, command, or migration is needed. At startup, and then every `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS`, it looks in PostgreSQL for completed registrations whose ready staging intent is still `published` or `purge_pending` and has not changed for that long. For each one it:
+
+1. Records the attempt time in the intent's `updated_at`, so other workers skip it and a crash only delays the next attempt.
+2. Takes the object's filesystem gate and checks again that the registration is committed as `completed`.
+3. Deletes the staged copy and marks the intent `purged`. A copy that is already gone is not an error.
+
+An interrupted cleanup is normally finished within twice the configured delay. A failed one is retried without limit, after the same delay, and does not hold up the others. Registrations that are pending, processing, waiting for a retry, failed, or in `needs_attention` keep their content. A registration whose commit has not finished is treated as not completed. Files deleted by a user are left to the purge worker.
+
+| Signal | Meaning |
+|---|---|
+| `registration_staging_cleanup.pending_count` in `/health/metrics`; `forgestruct_registration_staging_cleanup_pending` in Prometheus | Completed registrations whose staged copy is not confirmed deleted. Brief nonzero values are normal. |
+| `registration_staging_cleanup.oldest_pending_age_seconds`; `forgestruct_registration_staging_cleanup_oldest_age_seconds` | Time since the oldest of those registrations finished. Absent when nothing is pending. |
+| `registration_staging_cleanup_deferred` | The first cleanup, right after completion, failed. Recovery will retry it. |
+| `registration_staging_cleanup_recovered` | Recovery finished an interrupted cleanup. |
+| `registration_staging_cleanup_recovery_failed` | A recovery attempt failed; `operation_id` and the exception type identify it. It will be retried. |
+| `registration_staging_recovery_iteration_failed` | Recovery could not read or claim work, usually because PostgreSQL was unavailable. |
+
+Unlike the operation aggregates, these two metrics are not limited to the 30-day window. Alert when the oldest age stays above three times the configured delay (900 seconds by default). The application does not deliver alerts. Then:
+
+1. Check that a registration worker is `ready`; without one, nothing is recovered.
+2. Find `registration_staging_cleanup_recovery_failed` and fix the cause it names, usually permissions on the staging volume or an unexpected non-regular file at `ready/<staging key>`.
+3. Wait for the next attempt, or restart the worker to look at once. An attempt made within the delay is still not repeated early.
+
+Do not edit intents or delete staging files by hand. The maintenance command below also handles these objects after its own minimum age, so running both is safe.
 
 ## Scheduled local storage reconciliation
 
@@ -275,8 +305,8 @@ Apply Alembic migrations before starting API or worker processes; workers do not
 
 - `GET /health/live` is liveness only and does not query external dependencies.
 - `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
-- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, and worker-process readiness/staleness by type with recent heartbeat ages.
-- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
+- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
 
 Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. Prometheus values are gauges over this rolling window, not monotonically increasing counters; worker gauges report the current bounded registry snapshot. The application does not configure scrape targets, retain external time series, or provide alert rules; production monitoring and alerting remain operator responsibilities. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
 
