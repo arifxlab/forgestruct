@@ -123,7 +123,7 @@ API endpoints must:
 - Support pagination for potentially large collections.
 - Document important operational constraints.
 
-API versioning must be introduced when compatibility requirements justify it.
+API versioning must be introduced when compatibility requirements justify it. [`ARCHITECTURE.md`](ARCHITECTURE.md#119-api-versioning) records the current contract and the conditions for changing it.
 
 ## 6. Database Standards
 

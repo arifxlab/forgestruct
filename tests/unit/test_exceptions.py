@@ -2,6 +2,7 @@ import logging
 
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.request_context import RequestContextMiddleware
+from backend.app.main import app as production_app
 from fastapi import FastAPI, HTTPException
 from fastapi.testclient import TestClient
 
@@ -177,3 +178,16 @@ def test_unexpected_exception_uses_standard_error_contract(
     assert request_logs[0].exception_type == "RuntimeError"
     assert request_logs[0].request_id == request_id
     assert request_logs[0].status_code == 500
+
+
+def test_production_application_uses_the_standard_error_contract() -> None:
+    client = TestClient(production_app)
+
+    missing = client.get("/no-such-route")
+    wrong_method = client.post("/health/live")
+
+    assert missing.status_code == 404
+    assert missing.json()["error"]["code"] == "resource_not_found"
+    assert missing.json()["error"]["request_id"] == missing.headers["x-request-id"]
+    assert wrong_method.status_code == 405
+    assert wrong_method.json()["error"]["code"] == "method_not_allowed"
