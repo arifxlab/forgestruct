@@ -7,6 +7,7 @@ from contextlib import suppress
 from uuid import uuid4
 
 from backend.app.core.config import get_settings
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import WorkerState, WorkerType
@@ -65,9 +66,10 @@ async def _run_worker_loop(
                     "operation_id": error.operation_id,
                     "outcome": "iteration_failed",
                     "error_code": "processing_operation_execution_failed",
+                    **describe_exception(error),
                 },
             )
-        except Exception:
+        except Exception as error:
             logger.error(
                 "Processing worker iteration failed",
                 extra={
@@ -75,6 +77,7 @@ async def _run_worker_loop(
                     "worker_id": worker_id,
                     "outcome": "iteration_failed",
                     "error_code": "processing_worker_iteration_failed",
+                    **describe_exception(error),
                 },
             )
         else:
@@ -118,7 +121,7 @@ async def _worker_heartbeat_loop(
                     "worker_id": worker_id,
                     "outcome": "heartbeat_failed",
                     "error_code": "processing_worker_heartbeat_failed",
-                    "exception_type": type(error).__name__,
+                    **describe_exception(error),
                 },
             )
         await asyncio.sleep(heartbeat_interval_seconds)

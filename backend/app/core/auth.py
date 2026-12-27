@@ -94,6 +94,17 @@ async def get_auth_db_session() -> AsyncIterator[AsyncSession]:
         yield session
 
 
+async def release_auth_connection(session: AsyncSession) -> None:
+    """Return an auth check's connection to the pool as soon as its read is finished.
+
+    FastAPI keeps this session open until the request ends. Holding its connection while
+    the handler waits for a second one lets concurrent requests exhaust the pool and block
+    each other. The session stays usable, and auth checks only read, so nothing is written.
+    """
+
+    await session.commit()
+
+
 def _unauthorized() -> HTTPException:
     return HTTPException(
         status_code=status.HTTP_401_UNAUTHORIZED,
@@ -113,6 +124,7 @@ async def get_current_user(
     if user_id is None:
         raise _unauthorized()
     user = await session.scalar(select(User).where(User.id == user_id, User.is_active.is_(True)))
+    await release_auth_connection(session)
     if user is None:
         raise _unauthorized()
     return user

@@ -7,6 +7,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
+from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration_claim import claim_next_registration
@@ -128,9 +129,10 @@ class FileRegistrationWorker:
                     operation_id=claim.operation_id,
                     outcome=RegistrationWorkerOutcome.LEASE_LOST,
                 )
-            except RegistrationCompletionIntegrityError:
+            except RegistrationCompletionIntegrityError as error:
                 return await self._record_failure(
                     claim,
+                    error,
                     RegistrationFailureDisposition.INTEGRITY,
                     "completion_integrity_conflict",
                     "Registration completion failed an integrity check.",
@@ -138,13 +140,15 @@ class FileRegistrationWorker:
             except _RegistrationProcessingError as error:
                 return await self._record_failure(
                     claim,
+                    error,
                     error.disposition,
                     error.error_code,
                     error.error_message,
                 )
-            except Exception:
+            except Exception as error:
                 return await self._record_failure(
                     claim,
+                    error,
                     RegistrationFailureDisposition.RETRYABLE,
                     "registration_worker_error",
                     "File registration processing failed.",
@@ -180,8 +184,16 @@ class FileRegistrationWorker:
                         claim,
                         lease_seconds=self._settings.registration_worker_lease_seconds,
                     )
-            except Exception:
+            except Exception as error:
                 lease_lost.set()
+                logger.warning(
+                    "Registration lease renewal failed",
+                    extra={
+                        "event": "registration_lease_renewal_failed",
+                        "operation_id": str(claim.operation_id),
+                        **describe_exception(error),
+                    },
+                )
                 return
 
     @staticmethod
@@ -355,7 +367,7 @@ class FileRegistrationWorker:
                 extra={
                     "event": "registration_staging_cleanup_deferred",
                     "operation_id": str(claim.operation_id),
-                    "exception_type": type(error).__name__,
+                    **describe_exception(error),
                 },
             )
 
@@ -405,11 +417,23 @@ class FileRegistrationWorker:
     async def _record_failure(
         self,
         claim: RegistrationClaim,
+        error: Exception,
         disposition: RegistrationFailureDisposition,
         error_code: str,
         error_message: str,
     ) -> RegistrationWorkerResult:
-        """Persist a classified failure using the existing fenced transition."""
+        """Log the cause and persist a classified failure using the fenced transition."""
+
+        logger.warning(
+            "Registration operation attempt failed",
+            extra={
+                "event": "registration_operation_attempt_failed",
+                "operation_id": str(claim.operation_id),
+                "outcome": disposition.value,
+                "error_code": error_code,
+                **describe_exception(error),
+            },
+        )
         try:
             async with self._session_factory() as session:
                 result: RegistrationFailureResult = await transition_registration_failure(

@@ -6,6 +6,7 @@ from uuid import UUID, uuid4
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.app.core.error_responses import build_error_response
+from backend.app.core.exception_reporting import ExceptionDescription, describe_exception
 
 _request_id_context: ContextVar[str | None] = ContextVar(
     "forgestruct_request_id",
@@ -77,7 +78,7 @@ class RequestContextMiddleware:
         started_at = perf_counter()
         status_code = 500
         response_started = False
-        exception_type: str | None = None
+        failure: ExceptionDescription | None = None
 
         async def send_with_request_id(message: Message) -> None:
             nonlocal status_code, response_started
@@ -100,7 +101,7 @@ class RequestContextMiddleware:
             await self.app(scope, receive, send_with_request_id)
 
         except Exception as exc:
-            exception_type = type(exc).__name__
+            failure = describe_exception(exc)
 
             if response_started:
                 raise
@@ -121,9 +122,7 @@ class RequestContextMiddleware:
         finally:
             duration_ms = round((perf_counter() - started_at) * 1000, 2)
 
-            log_level = (
-                logging.ERROR if exception_type is not None or status_code >= 500 else logging.INFO
-            )
+            log_level = logging.ERROR if failure is not None or status_code >= 500 else logging.INFO
 
             logger.log(
                 log_level,
@@ -135,7 +134,7 @@ class RequestContextMiddleware:
                     "path": path,
                     "status_code": status_code,
                     "duration_ms": duration_ms,
-                    **({"exception_type": exception_type} if exception_type is not None else {}),
+                    **(failure if failure is not None else {}),
                 },
             )
 

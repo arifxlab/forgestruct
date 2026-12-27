@@ -87,6 +87,20 @@ async function registerTransformationAsset(
   return { assetId, registrationId };
 }
 
+async function anonymousUploadStatus(
+  page: Page,
+  projectId: string,
+  sizeBytes: number,
+): Promise<number> {
+  const response = await page.context().request.post(`/api/projects/${projectId}/files`, {
+    headers: { "Idempotency-Key": crypto.randomUUID() },
+    multipart: {
+      upload: { name: "anonymous.txt", mimeType: "text/plain", buffer: Buffer.alloc(sizeBytes, "x") },
+    },
+  });
+  return response.status();
+}
+
 async function waitForProcessingOperation(
   page: Page,
   operationId: string,
@@ -952,6 +966,19 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     return Promise.all(paths.map(async (path) => (await fetch(path, { headers })).status));
   }, { fileAssetId: txtAssetId, accessToken: purgeOwnerAccessToken });
   expect(purgedOwnerResourceStatuses).toEqual([404, 404, 404]);
+
+  // Larger than the 1 MiB general request limit, which the proxied upload route must not inherit.
+  const largeUpload = Buffer.alloc(3 * 1024 * 1024, "large upload line\n");
+  await registerTransformationAsset(
+    page,
+    projectId,
+    purgeOwnerAccessToken,
+    "large-notes.txt",
+    "text/plain",
+    largeUpload,
+  );
+  const anonymousUpload = await anonymousUploadStatus(page, projectId, largeUpload.length);
+  expect(anonymousUpload).toBe(401);
 
   await page.getByRole("button", { name: "Sign out" }).click();
   await expect(page).toHaveURL(/\/login$/);

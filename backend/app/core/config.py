@@ -37,6 +37,7 @@ class Settings(BaseSettings):
     api_host: str = "127.0.0.1"
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_max_request_body_bytes: int = Field(default=1048576, gt=0, le=16777216)
+    api_max_concurrent_uploads: int = Field(default=6, ge=1, le=64)
     allowed_hosts: str = "*"
 
     # PostgreSQL

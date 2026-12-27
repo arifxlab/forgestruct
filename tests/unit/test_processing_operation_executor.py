@@ -943,6 +943,7 @@ async def test_extraction_failure_uses_safe_classification(
     disposition: ProcessingFailureDisposition,
     error_code: str,
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     claim = build_claim()
     extract = AsyncMock(side_effect=error)
@@ -971,6 +972,17 @@ async def test_extraction_failure_uses_safe_classification(
     assert "private-value" not in transition.await_args.kwargs["error_message"]
     assert "document contents" not in transition.await_args.kwargs["error_message"]
     assert session_factory.call_count == 2
+
+    attempt_log = next(
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "processing_operation_attempt_failed"
+    )
+    assert attempt_log.operation_id == str(claim.operation_id)
+    assert attempt_log.error_code == error_code
+    assert attempt_log.exception_type == type(error).__name__
+    assert attempt_log.exception_trace[0]["frames"]
+    assert str(error) not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -1212,6 +1224,7 @@ async def test_cancelled_processing_caller_retains_real_input_directory_until_wo
 @pytest.mark.asyncio
 async def test_unexpected_renewal_task_exit_cancels_extraction(
     monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     extraction_started = asyncio.Event()
     extraction_cancelled = asyncio.Event()
@@ -1243,6 +1256,13 @@ async def test_unexpected_renewal_task_exit_cancels_extraction(
     assert extraction_cancelled.is_set()
     complete.assert_not_awaited()
     transition.assert_not_awaited()
+    renewal_log = next(
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "processing_lease_renewal_failed"
+    )
+    assert renewal_log.operation_id == str(claim.operation_id)
+    assert renewal_log.exception_type == "RuntimeError"
 
 
 @pytest.mark.asyncio

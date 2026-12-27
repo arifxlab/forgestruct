@@ -19,6 +19,8 @@ from backend.app.ai.analysis import (
 )
 from backend.app.ai.providers.base import AIProviderError
 from backend.app.core.config import Settings
+from backend.app.core.exception_reporting import describe_exception
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     ProcessingOperationType,
     ReconstructionJobStatus,
@@ -221,6 +223,8 @@ from backend.app.services.xlsx_extraction import (
     XlsxResourceLimitError,
 )
 from backend.app.validation.client import ValidationBrokerClientError
+
+logger = get_logger(__name__)
 
 
 class ProcessingExecutionOutcome(StrEnum):
@@ -1590,8 +1594,16 @@ class ProcessingOperationExecutor:
                     )
         except asyncio.CancelledError:
             raise
-        except Exception:
+        except Exception as error:
             lease_lost.set()
+            logger.warning(
+                "Processing lease renewal failed",
+                extra={
+                    "event": "processing_lease_renewal_failed",
+                    "operation_id": str(claim.operation_id),
+                    **describe_exception(error),
+                },
+            )
 
     async def _transition_failure(
         self,
@@ -1605,6 +1617,16 @@ class ProcessingOperationExecutor:
         disposition, error_code, error_message = _classify_failure(
             error,
             ProcessingOperationType(claim.operation_type),
+        )
+        logger.warning(
+            "Processing operation attempt failed",
+            extra={
+                "event": "processing_operation_attempt_failed",
+                "operation_id": str(claim.operation_id),
+                "outcome": disposition.value,
+                "error_code": error_code,
+                **describe_exception(error),
+            },
         )
         try:
             async with self._session_factory() as session:

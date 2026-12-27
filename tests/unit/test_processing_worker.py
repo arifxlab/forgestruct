@@ -212,6 +212,8 @@ async def test_iteration_error_is_logged_safely_and_worker_keeps_polling(
     assert error_record.__dict__["worker_id"] == "worker-test"
     assert error_record.__dict__["outcome"] == "iteration_failed"
     assert error_record.__dict__["error_code"] == "processing_worker_iteration_failed"
+    assert error_record.__dict__["exception_type"] == "RuntimeError"
+    assert error_record.__dict__["exception_trace"][0]["frames"]
     assert "secret or document content" not in caplog.text
 
 
