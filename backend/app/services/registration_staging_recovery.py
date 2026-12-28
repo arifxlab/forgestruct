@@ -3,6 +3,10 @@
 A worker deletes the staged copy right after it commits a registration. It can lose the commit
 acknowledgement, crash, or fail to delete, and nothing would then retry. PostgreSQL still records
 the debt: a completed operation whose ready-staging intent is not purged.
+
+Releases before durable intents could also leave a second hard link in the incoming directory.
+Closing a ready intent records that link first, so its bytes stay in the staging quota. Ready
+intents that an earlier release closed without this check are picked up here as well.
 """
 
 from collections.abc import Sequence
@@ -10,7 +14,7 @@ from dataclasses import dataclass
 from datetime import timedelta
 from uuid import UUID
 
-from sqlalchemy import ColumnElement, and_, func, select, update
+from sqlalchemy import ColumnElement, and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.exception_reporting import describe_exception
@@ -22,6 +26,7 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.services.staging_quota import is_unchecked_legacy_staging
 from backend.app.services.storage_write_intents import (
     begin_registration_staging_cleanup,
     finish_registration_staging_cleanup,
@@ -55,9 +60,12 @@ class StagingCleanupBacklog:
 
 
 def _owes_staging_cleanup() -> ColumnElement[bool]:
-    """Match committed registrations only; deleted files belong to the purge worker."""
+    """Match committed registrations, and closed legacy intents of any registration.
 
-    return and_(
+    Deleted files belong to the purge worker.
+    """
+
+    owes_deletion = and_(
         StorageWriteIntent.registration_operation_id == FileRegistrationOperation.id,
         StorageWriteIntent.backend == "local",
         StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
@@ -67,6 +75,7 @@ def _owes_staging_cleanup() -> ColumnElement[bool]:
         ),
         FileRegistrationOperation.status == FileRegistrationStatus.COMPLETED,
     )
+    return or_(owes_deletion, is_unchecked_legacy_staging())
 
 
 async def delete_completed_registration_staging(
@@ -78,12 +87,15 @@ async def delete_completed_registration_staging(
     """Delete a completed registration's staged copy; return False if nothing was owed.
 
     The registration is checked again under the object's staging gate, so an operation that is
-    not committed as completed keeps its content.
+    not committed as completed keeps its content. A leftover incoming link is recorded, not deleted.
     """
 
     async def before_delete() -> bool:
+        incoming_size = await staging.incoming_size(staging_key)
         async with session_factory() as session:
-            return await begin_registration_staging_cleanup(session, operation_id, staging_key)
+            return await begin_registration_staging_cleanup(
+                session, operation_id, staging_key, incoming_size=incoming_size
+            )
 
     async def after_delete() -> None:
         async with session_factory() as session:

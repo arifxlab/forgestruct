@@ -1,6 +1,7 @@
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.enums import (
@@ -16,6 +17,7 @@ from backend.app.models.file_registration_operation import FileRegistrationOpera
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.services.staging_quota import lock_staging_accounting
 
 _PURGE_OPERATION_KEY = "file-purge-v1"
 _ACTIVE_PROCESSING_STATUSES = {
@@ -62,10 +64,95 @@ async def _linked_output_ids(session: AsyncSession, source_id: UUID) -> set[UUID
     return {output_id for output_id in output_ids if output_id is not None}
 
 
+def _is_backfilled_ready_intent(
+    intent: StorageWriteIntent,
+    registration: FileRegistrationOperation,
+) -> bool:
+    """Match only a completed registration that predates durable storage intents.
+
+    Revision d04e2bc597a1 gave such a registration a ready intent and no incoming intent. Uploads
+    since then always record when writing started, so without that time the intent was backfilled.
+    """
+
+    return (
+        registration.status == FileRegistrationStatus.COMPLETED
+        and intent.object_kind == StorageWriteIntentObjectKind.STAGING_READY
+        and intent.write_started_at is None
+    )
+
+
+def known_staged_size(
+    ready: StorageWriteIntent,
+    registration: FileRegistrationOperation,
+) -> int | None:
+    """Return the staged size only if both durable records agree on it.
+
+    The registration size was measured from the staged file at admission, and every later size of
+    the ready intent describes that same file. A ready intent purged before sizes were recorded
+    has none, and one that disagrees proves nothing, so both stay unknown.
+    """
+
+    return ready.size_bytes if ready.size_bytes == registration.size_bytes else None
+
+
+async def _own_legacy_incoming_intent(
+    session: AsyncSession,
+    registration_id: UUID,
+    staging_key: str,
+    asset_id: UUID,
+    size_bytes: int | None,
+) -> None:
+    """Record the missing incoming intent so that the purge also deletes that path.
+
+    It starts as reserved, not purged: releases without intents only logged a failure to remove
+    the incoming link after publication, so the file may still exist. It is a hard link to the
+    ready file and therefore has the same size. The staging quota counts it only once the ready
+    intent is purged, and refuses new uploads while such a size is unknown.
+    """
+
+    await session.execute(
+        insert(StorageWriteIntent)
+        .values(
+            backend="local",
+            object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+            object_key=staging_key,
+            size_bytes=size_bytes,
+            registration_operation_id=registration_id,
+            file_asset_id=asset_id,
+        )
+        .on_conflict_do_nothing(constraint="uq_storage_write_intents_physical_identity")
+    )
+    intent = await session.scalar(
+        select(StorageWriteIntent)
+        .where(
+            StorageWriteIntent.backend == "local",
+            StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_INCOMING,
+            StorageWriteIntent.object_key == staging_key,
+        )
+        .with_for_update()
+    )
+    if (
+        intent is None
+        or intent.registration_operation_id not in (None, registration_id)
+        or intent.file_asset_id not in (None, asset_id)
+    ):
+        raise FileDeletionIntentCoverageError(
+            "The incoming staging object of a registered asset belongs to another owner."
+        )
+
+    # The physical inventory may already have recorded a leftover file without an owner.
+    intent.is_orphan_cleanup = False
+    intent.registration_operation_id = registration_id
+    intent.file_asset_id = asset_id
+
+
 async def _verify_intent_coverage(
     session: AsyncSession,
     assets: list[FileAsset],
-) -> None:
+) -> bool:
+    """Check that every object has a cleanup intent; return True if a legacy one was added."""
+
+    repaired = False
     asset_ids = {asset.id for asset in assets}
     transformations = list(
         (
@@ -128,7 +215,7 @@ async def _verify_intent_coverage(
             )
         staging_rows = (
             await session.scalars(
-                select(StorageWriteIntent.id).where(
+                select(StorageWriteIntent).where(
                     StorageWriteIntent.backend == "local",
                     StorageWriteIntent.object_key == registration.staging_key,
                     StorageWriteIntent.object_kind.in_(
@@ -141,7 +228,16 @@ async def _verify_intent_coverage(
                 )
             )
         ).all()
-        if len(staging_rows) != 2:
+        if len(staging_rows) == 1 and _is_backfilled_ready_intent(staging_rows[0], registration):
+            await _own_legacy_incoming_intent(
+                session,
+                registration_id,
+                registration.staging_key,
+                asset.id,
+                known_staged_size(staging_rows[0], registration),
+            )
+            repaired = True
+        elif len(staging_rows) != 2:
             raise FileDeletionIntentCoverageError(
                 "A registered asset is missing one or more staging cleanup intents."
             )
@@ -162,6 +258,7 @@ async def _verify_intent_coverage(
             raise FileDeletionIntentCoverageError(
                 "A linked transformation is missing its output cleanup intent."
             )
+    return repaired
 
 
 async def request_file_deletion(
@@ -211,7 +308,7 @@ async def request_file_deletion(
                     return operation
 
                 targets = [asset for asset in assets if asset.status != FileAssetStatus.DELETED]
-                await _verify_intent_coverage(session, targets)
+                staging_repaired = await _verify_intent_coverage(session, targets)
 
                 operation_id = uuid4()
                 operation = ProcessingOperation(
@@ -302,6 +399,8 @@ async def request_file_deletion(
                     asset.registration_operation_id = None
 
                 await session.flush()
+                if staging_repaired:
+                    await lock_staging_accounting(session)
                 return operation
         except _OutputSetChanged:
             continue

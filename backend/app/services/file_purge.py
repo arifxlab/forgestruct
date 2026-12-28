@@ -2,6 +2,7 @@ from dataclasses import dataclass
 from uuid import UUID
 
 from sqlalchemy import delete, func, or_, select, update
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
@@ -44,8 +45,9 @@ from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.txt_extraction import TxtExtraction
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.models.xlsx_extraction import XlsxExtraction
-from backend.app.services.file_deletion import request_file_deletion
+from backend.app.services.file_deletion import known_staged_size, request_file_deletion
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.staging_quota import lock_staging_accounting
 from backend.app.staging.factory import create_staging_backend
 from backend.app.storage.factory import create_storage_backend_for
 
@@ -661,6 +663,50 @@ async def purge_file_asset(
     )
 
 
+async def _own_unfinished_legacy_incoming(
+    session: AsyncSession,
+    registrations: list[FileRegistrationOperation],
+) -> bool:
+    """Add the incoming intents that registrations older than durable intents never had.
+
+    The purge deletes only recorded objects, and an old release may have left an incoming link.
+    Registrations with a file are covered when that file's deletion is requested.
+    """
+
+    by_id = {registration.id: registration for registration in registrations}
+    ready_intents = (
+        await session.scalars(
+            select(StorageWriteIntent).where(
+                StorageWriteIntent.registration_operation_id.in_(by_id),
+                StorageWriteIntent.backend == "local",
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+                StorageWriteIntent.write_started_at.is_(None),
+                StorageWriteIntent.file_asset_id.is_(None),
+            )
+        )
+    ).all()
+    values = [
+        {
+            "backend": "local",
+            "object_kind": StorageWriteIntentObjectKind.STAGING_INCOMING,
+            "object_key": ready.object_key,
+            "size_bytes": known_staged_size(ready, by_id[ready.registration_operation_id]),
+            "registration_operation_id": ready.registration_operation_id,
+        }
+        for ready in ready_intents
+        if ready.registration_operation_id is not None
+    ]
+    if not values:
+        return False
+    # An existing intent already accounts for the path, whoever owns it.
+    await session.execute(
+        insert(StorageWriteIntent)
+        .values(values)
+        .on_conflict_do_nothing(constraint="uq_storage_write_intents_physical_identity")
+    )
+    return True
+
+
 async def _prepare_project_purge(
     claim: ProcessingClaim,
     session_factory: async_sessionmaker[AsyncSession],
@@ -799,6 +845,9 @@ async def _prepare_project_purge(
             ).all()
         )
         registration_ids = {registration.id for registration in registrations}
+        if await _own_unfinished_legacy_incoming(session, registrations):
+            await session.flush()
+            await lock_staging_accounting(session)
         return asset_ids, registration_ids
 
 
@@ -1049,12 +1098,6 @@ async def _finalize_project_purge(
         ):
             raise FilePurgeError("Not every parent-project storage object is conclusively purged.")
 
-        if registration_ids:
-            await session.execute(
-                delete(FileRegistrationOperation).where(
-                    FileRegistrationOperation.id.in_(registration_ids)
-                )
-            )
         await session.execute(
             delete(ModernizationPlan).where(
                 ModernizationPlan.modernization_run_id.in_(modernization_run_ids)
@@ -1098,6 +1141,13 @@ async def _finalize_project_purge(
         if intent_ids:
             await session.execute(
                 delete(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))
+            )
+        # Registrations without a file are still referenced by their intents until here.
+        if registration_ids:
+            await session.execute(
+                delete(FileRegistrationOperation).where(
+                    FileRegistrationOperation.id.in_(registration_ids)
+                )
             )
         project.status = ProjectStatus.DELETED
         project.deleted_at = func.clock_timestamp()

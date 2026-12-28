@@ -45,6 +45,14 @@ class DurableStagingBackend(Protocol):
 
         ...
 
+    async def incoming_size(self, staging_key: str) -> int | None:
+        """Measure the incoming file, or return None if there is none.
+
+        Call this only from an intent callback, which already holds the staging gate.
+        """
+
+        ...
+
     def consume_ready(self, staging_key: str) -> AbstractAsyncContextManager[Path]:
         """Keep the ready-object gate held for the complete scoped read."""
 
