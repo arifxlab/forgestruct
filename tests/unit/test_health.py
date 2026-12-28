@@ -210,6 +210,10 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
             "last_attempt_duration": {"sample_count": 0, "average_seconds": None},
         },
         "expired_processing_leases": 1,
+        "registration_staging_cleanup": {
+            "pending_count": 3,
+            "oldest_pending_age_seconds": 712.5,
+        },
         "worker_processes": {
             "by_type": {
                 "registration": {
@@ -238,6 +242,8 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
     )
     assert 'forgestruct_worker_processes_active{worker_type="processing"} 2' in text
     assert "forgestruct_processing_expired_leases_30d 1" in text
+    assert "forgestruct_registration_staging_cleanup_pending 3" in text
+    assert "forgestruct_registration_staging_cleanup_oldest_age_seconds 712.5" in text
     assert "private-worker-id" not in text
     assert health._escape_prometheus_label('quote" newline\n slash\\') == (
         'quote\\" newline\\n slash\\\\'

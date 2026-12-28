@@ -137,7 +137,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-STORAGE_QUOTA_SCHEMA_HEAD = "b7e91f36c4ad"
+CURRENT_SCHEMA_HEAD = "c4e8a7d15b92"
 
 
 def load_reconstruction_migration() -> ModuleType:
@@ -280,7 +280,7 @@ async def reconstruction_session() -> AsyncGenerator[AsyncSession, None]:
             def create_schema(sync_connection: Connection) -> None:
                 config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, STORAGE_QUOTA_SCHEMA_HEAD)
+                command.upgrade(config, CURRENT_SCHEMA_HEAD)
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)
@@ -317,7 +317,7 @@ async def modernization_session() -> AsyncGenerator[AsyncSession, None]:
             def create_schema(sync_connection: Connection) -> None:
                 config = Config(str(Path(__file__).resolve().parents[2] / "alembic.ini"))
                 config.attributes["connection"] = sync_connection
-                command.upgrade(config, STORAGE_QUOTA_SCHEMA_HEAD)
+                command.upgrade(config, CURRENT_SCHEMA_HEAD)
 
             await connection.run_sync(create_schema)
         factory = async_sessionmaker(engine, expire_on_commit=False, autoflush=False)

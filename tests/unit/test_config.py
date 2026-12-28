@@ -439,6 +439,7 @@ def test_registration_worker_defaults() -> None:
     assert settings.registration_worker_lease_seconds == 120
     assert settings.registration_worker_lease_renewal_seconds == 30
     assert settings.registration_worker_max_attempts == 8
+    assert settings.registration_staging_cleanup_retry_seconds == 300
 
 
 def test_registration_retry_defaults() -> None:
@@ -484,6 +485,7 @@ def test_rejects_renewal_interval_greater_than_lease_duration() -> None:
         "registration_worker_lease_seconds",
         "registration_worker_lease_renewal_seconds",
         "registration_worker_max_attempts",
+        "registration_staging_cleanup_retry_seconds",
         "registration_retry_initial_delay_seconds",
         "registration_retry_max_delay_seconds",
     ],

@@ -403,6 +403,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 "registration_operations",
                 "processing_operations",
                 "expired_processing_leases",
+                "registration_staging_cleanup",
                 "worker_processes",
             }
             assert metrics_payload["window_days"] == 30

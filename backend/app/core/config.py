@@ -57,6 +57,7 @@ class Settings(BaseSettings):
     registration_worker_lease_seconds: int = Field(default=120, gt=0)
     registration_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
     registration_worker_max_attempts: int = Field(default=8, gt=0)
+    registration_staging_cleanup_retry_seconds: int = Field(default=300, gt=0)
 
     registration_retry_initial_delay_seconds: int = Field(default=5, gt=0)
     registration_retry_backoff_multiplier: float = Field(

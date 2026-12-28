@@ -20,6 +20,7 @@ Security and runtime settings:
 | `REGISTRATION_WORKER_LEASE_SECONDS` | `120` | Registration lease duration; renewed while work is active |
 | `REGISTRATION_WORKER_LEASE_RENEWAL_SECONDS` | `30` | Registration lease-renewal interval |
 | `REGISTRATION_WORKER_MAX_ATTEMPTS` | `8` | Maximum registration execution attempts before intervention |
+| `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS` | `300` | How often the registration worker looks for interrupted staging cleanups, and the minimum wait before each one is tried again |
 | `REGISTRATION_RETRY_INITIAL_DELAY_SECONDS` | `5` | Initial bounded registration retry delay |
 | `REGISTRATION_RETRY_BACKOFF_MULTIPLIER` | `2.0` | Registration retry backoff multiplier |
 | `REGISTRATION_RETRY_MAX_DELAY_SECONDS` | `900` | Maximum registration retry delay before jitter |
@@ -106,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current verified Alembic head is `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current verified Alembic head is `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). It follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Logical storage quotas
 
@@ -119,6 +120,35 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T api python sc
 ```
 
 For a local persistent, incoming-staging, or ready-staging intent with unknown size, `--reconcile-sizes` records the size of its matching regular file under the object gate. Missing/non-regular objects and non-local backend objects remain unresolved; the command returns nonzero. Inspect results before recording orphan intents or using cleanup flags.
+
+## Interrupted staging cleanup after registration
+
+The registration worker deletes the staged copy right after it commits a completed registration. A lost commit acknowledgement, a crash, or a failed deletion can interrupt that step. The accepted file is not affected, but the staged copy stays on disk and counts against `STAGING_TOTAL_QUOTA_BYTES`.
+
+The registration worker finishes these cleanups itself; no profile, command, or migration is needed. At startup, and then every `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS`, it looks in PostgreSQL for completed registrations whose ready staging intent is still `published` or `purge_pending` and has not changed for that long. For each one it:
+
+1. Records the attempt time in the intent's `updated_at`, so other workers skip it and a crash only delays the next attempt.
+2. Takes the object's filesystem gate and checks again that the registration is committed as `completed`.
+3. Deletes the staged copy and marks the intent `purged`. A copy that is already gone is not an error.
+
+An interrupted cleanup is normally finished within twice the configured delay. A failed one is retried without limit, after the same delay, and does not hold up the others. Registrations that are pending, processing, waiting for a retry, failed, or in `needs_attention` keep their content. A registration whose commit has not finished is treated as not completed. Files deleted by a user are left to the purge worker.
+
+| Signal | Meaning |
+|---|---|
+| `registration_staging_cleanup.pending_count` in `/health/metrics`; `forgestruct_registration_staging_cleanup_pending` in Prometheus | Completed registrations whose staged copy is not confirmed deleted. Brief nonzero values are normal. |
+| `registration_staging_cleanup.oldest_pending_age_seconds`; `forgestruct_registration_staging_cleanup_oldest_age_seconds` | Time since the oldest of those registrations finished. Absent when nothing is pending. |
+| `registration_staging_cleanup_deferred` | The first cleanup, right after completion, failed. Recovery will retry it. |
+| `registration_staging_cleanup_recovered` | Recovery finished an interrupted cleanup. |
+| `registration_staging_cleanup_recovery_failed` | A recovery attempt failed; `operation_id` and the exception type identify it. It will be retried. |
+| `registration_staging_recovery_iteration_failed` | Recovery could not read or claim work, usually because PostgreSQL was unavailable. |
+
+Unlike the operation aggregates, these two metrics are not limited to the 30-day window. Alert when the oldest age stays above three times the configured delay (900 seconds by default). The application does not deliver alerts. Then:
+
+1. Check that a registration worker is `ready`; without one, nothing is recovered.
+2. Find `registration_staging_cleanup_recovery_failed` and fix the cause it names, usually permissions on the staging volume or an unexpected non-regular file at `ready/<staging key>`.
+3. Wait for the next attempt, or restart the worker to look at once. An attempt made within the delay is still not repeated early.
+
+Do not edit intents or delete staging files by hand. The maintenance command below also handles these objects after its own minimum age, so running both is safe.
 
 ## Scheduled local storage reconciliation
 
@@ -275,8 +305,8 @@ Apply Alembic migrations before starting API or worker processes; workers do not
 
 - `GET /health/live` is liveness only and does not query external dependencies.
 - `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
-- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, and worker-process readiness/staleness by type with recent heartbeat ages.
-- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
+- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
 
 Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. Prometheus values are gauges over this rolling window, not monotonically increasing counters; worker gauges report the current bounded registry snapshot. The application does not configure scrape targets, retain external time series, or provide alert rules; production monitoring and alerting remain operator responsibilities. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
 
@@ -420,6 +450,17 @@ Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Sto
 ## Durable storage-intent cutover and inventory
 
 Revision `d04e2bc597a1` backfills only objects discoverable from PostgreSQL rows: every `file_assets` storage location, every file-registration persistent key and ready-staging key regardless of operation status, and every XLSX-to-CSV deterministic output key (`str(transformation.id)`), including transformations without an output asset. Transformation output backfill uses the source asset's recorded storage backend. Registration-only and not-yet-produced transformation objects are marked `reserved`; an asset-backed object is marked `published`. These states describe relational intent and do not verify that bytes exist.
+
+Revision `c4e8a7d15b92` corrects the ready-staging intents that this backfill created. It changes data only:
+
+- **Size:** every unpurged ready-staging intent without a size gets the size stored on its registration, which was measured from the staged file at admission. Without it, one such intent makes the staging quota reject every new upload.
+- **State:** a `reserved` intent becomes `published` only if its registration is committed as `completed` and has a file that is not deleted. The registration worker then deletes the staged copy as described in [Interrupted staging cleanup after registration](#interrupted-staging-cleanup-after-registration). `published_at` is set to the registration's creation time, the latest moment at which the file can have been published.
+
+Registrations that are not completed keep their state and content; the worker publishes their intent when it processes them. The migration deletes no files. After the upgrade, expect `registration_staging_cleanup.pending_count` to start at the number of old completed registrations, including those whose staged copy is already gone, and to fall to zero as the worker closes them in batches.
+
+The size stays unknown for a file that was deleted before the upgrade, because its registration details were erased, and for staged objects that no registration owns. The purge operation of a deleted file deletes its staged copy and removes its intent. Use `--reconcile-sizes` for unowned objects that still exist. New uploads are rejected until no unknown size is left.
+
+Downgrading `c4e8a7d15b92` changes nothing, because the corrected values are also valid under the previous schema.
 
 The stable logical identity is `(backend, object_kind, object_key)`. A retry reuses that logical identity; lease generations/attempt counters are not encoded into the key. If a later design requires attempt-specific physical keys, each attempt must receive its own immutable intent rather than overwriting the key on this row.
 

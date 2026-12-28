@@ -1,16 +1,19 @@
 """Registration must stay safe when the outcome of its database commit is unknown.
 
 A small TCP proxy sits between the application and PostgreSQL and breaks the connection at the
-exact COMMIT that admits a registration, so these tests exercise real lost acknowledgements and
-real rollbacks, then check the resulting rows and files.
+exact COMMIT that admits or completes a registration, so these tests exercise real lost
+acknowledgements and real rollbacks, then check the resulting rows and files. The second half
+covers the staging cleanup that a completed registration still owes after such an interruption.
 """
 
 import asyncio
 import hashlib
-from collections.abc import AsyncGenerator, AsyncIterable
+import logging
+import signal
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass, field
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from enum import Enum, auto
 from pathlib import Path
 from uuid import UUID, uuid4
@@ -37,13 +40,19 @@ from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
 )
+from backend.app.services.registration_staging_recovery import (
+    RegistrationStagingRecovery,
+    delete_completed_registration_staging,
+    measure_staging_cleanup_backlog,
+)
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.staging.locking import staging_lock_id
 from backend.app.staging.types import StagedObject
 from backend.app.storage.local import LocalStorageBackend
+from backend.app.workers import registration as registration_worker
 from httpx import ASGITransport, AsyncClient, Response
 from scripts.storage_write_intent_inventory import cleanup_orphan_intents
-from sqlalchemy import delete, select, text
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
@@ -53,6 +62,7 @@ pytestmark = pytest.mark.asyncio(loop_scope="module")
 SESSION_FACTORY_PATH = "backend.app.api.file_registration.AsyncSessionFactory"
 ADMISSION_INSERT = b"INSERT INTO file_registration_operations"
 COMPLETION_INSERT = b"INSERT INTO file_assets"
+CLEANUP_FINISH_UPDATE = b"purged_at="
 CONTENT = b"accepted document content"
 
 
@@ -534,4 +544,338 @@ async def test_worker_completion_with_lost_acknowledgement_creates_one_asset(
     await registration.assert_one_published_asset()
     idle = await registration.worker(AsyncSessionFactory).run_once()
     assert idle.outcome == RegistrationWorkerOutcome.NO_WORK
+    await registration.assert_one_published_asset()
+
+
+class WorkerCrash(BaseException):
+    """Stands in for a killed process: no handler in the worker may absorb it."""
+
+
+class CrashingStaging(RecordingStaging):
+    """The real staging backend, with the process dying at one point of the cleanup."""
+
+    def __init__(self, root: Path, crash_point: str) -> None:
+        super().__init__(root)
+        self._crash_point = crash_point
+
+    async def delete_ready_with_intent(
+        self,
+        staging_key: str,
+        before_delete: Callable[[], Awaitable[bool]],
+        after_delete: Callable[[], Awaitable[None]],
+    ) -> bool:
+        if self._crash_point == "before_cleanup":
+            raise WorkerCrash
+
+        async def crash_after_begin() -> bool:
+            await before_delete()
+            raise WorkerCrash
+
+        async def crash_before_finish() -> None:
+            raise WorkerCrash
+
+        if self._crash_point == "after_begin":
+            return await super().delete_ready_with_intent(
+                staging_key, crash_after_begin, after_delete
+            )
+        return await super().delete_ready_with_intent(
+            staging_key, before_delete, crash_before_finish
+        )
+
+
+def staging_recovery(
+    registration: Registration,
+    sessions: async_sessionmaker[AsyncSession] = AsyncSessionFactory,
+    batch_size: int = 50,
+) -> RegistrationStagingRecovery:
+    return RegistrationStagingRecovery(
+        sessions, registration.staging, retry_seconds=300, batch_size=batch_size
+    )
+
+
+async def make_cleanup_due(staging_key: str, year: int = 2000) -> None:
+    """Age one intent past the retry delay; the shared test database may hold other rows."""
+
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            update(StorageWriteIntent)
+            .where(
+                StorageWriteIntent.object_key == staging_key,
+                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+            )
+            .values(updated_at=datetime(year, 1, 1, tzinfo=UTC))
+        )
+
+
+async def complete_without_cleanup(registration: Registration) -> tuple[UUID, str]:
+    """Commit a completion whose acknowledgement is lost, leaving its staged copy behind."""
+
+    response = await registration.upload()
+    staging_key = registration.staging.keys[-1]
+    registration.proxy.insert_statement = COMPLETION_INSERT
+    registration.proxy.faults = [CommitFault.ACKNOWLEDGEMENT_LOST]
+    result = await registration.worker(registration.proxied_sessions).run_once()
+
+    assert result.outcome == RegistrationWorkerOutcome.LEASE_LOST
+    assert registration.staging.content(staging_key) == CONTENT
+    intent = await registration.ready_intent(staging_key)
+    assert intent.state == StorageWriteIntentState.PUBLISHED
+    return UUID(response.json()["id"]), staging_key
+
+
+async def assert_staging_purged(registration: Registration, staging_key: str) -> None:
+    assert registration.staging.content(staging_key) is None
+    intent = await registration.ready_intent(staging_key)
+    assert intent.state == StorageWriteIntentState.PURGED
+    assert intent.purged_at is not None
+
+
+async def test_recovery_cleans_up_after_a_lost_completion_acknowledgement(
+    registration: Registration,
+) -> None:
+    operation_id, staging_key = await complete_without_cleanup(registration)
+    recovery = staging_recovery(registration)
+
+    # A cleanup that has only just become due still belongs to the worker that completed it.
+    assert operation_id not in (await recovery.run_once()).recovered
+    assert registration.staging.content(staging_key) == CONTENT
+
+    await make_cleanup_due(staging_key)
+    assert operation_id in (await recovery.run_once()).recovered
+    await assert_staging_purged(registration, staging_key)
+    await registration.assert_one_published_asset()
+
+    await make_cleanup_due(staging_key)
+    repeated = await recovery.run_once()
+    assert operation_id not in repeated.recovered + repeated.skipped + repeated.failed
+    await registration.assert_one_published_asset()
+
+
+@pytest.mark.parametrize("crash_point", ["before_cleanup", "after_begin", "after_delete"])
+async def test_recovery_finishes_cleanup_after_a_worker_crash(
+    registration: Registration, crash_point: str
+) -> None:
+    response = await registration.upload()
+    operation_id = UUID(response.json()["id"])
+    staging_key = registration.staging.keys[0]
+    worker = FileRegistrationWorker(
+        session_factory=AsyncSessionFactory,
+        staging=CrashingStaging(registration.staging.root, crash_point),
+        storage=registration.storage,
+        settings=registration.settings,
+        worker_id=f"crashing-{uuid4()}",
+    )
+
+    with pytest.raises(WorkerCrash):
+        await worker.run_once()
+
+    interrupted = await registration.ready_intent(staging_key)
+    assert interrupted.state == (
+        StorageWriteIntentState.PUBLISHED
+        if crash_point == "before_cleanup"
+        else StorageWriteIntentState.PURGE_PENDING
+    )
+    assert (registration.staging.content(staging_key) is None) == (crash_point == "after_delete")
+
+    await make_cleanup_due(staging_key)
+    assert operation_id in (await staging_recovery(registration).run_once()).recovered
+    await assert_staging_purged(registration, staging_key)
+    await registration.assert_one_published_asset()
+
+
+async def test_failed_cleanup_is_reported_retried_later_and_does_not_block_others(
+    registration: Registration, caplog: pytest.LogCaptureFixture
+) -> None:
+    failing_id, failing_key = await complete_without_cleanup(registration)
+    registration.key = f"commit-outcome-{uuid4()}"
+    healthy_id, healthy_key = await complete_without_cleanup(registration)
+    await make_cleanup_due(failing_key, year=2000)
+    await make_cleanup_due(healthy_key, year=2001)
+
+    # The backend refuses to delete anything that is not a regular file.
+    failing_path = registration.staging.root / "ready" / failing_key
+    failing_path.unlink()
+    failing_path.mkdir()
+    async with AsyncSessionFactory() as session:
+        before = await measure_staging_cleanup_backlog(session)
+
+    recovery = staging_recovery(registration, batch_size=1)
+    with caplog.at_level(logging.WARNING):
+        first = await recovery.run_once()
+    second = await recovery.run_once()
+
+    assert first.failed == (failing_id,)
+    assert second.recovered == (healthy_id,)
+    await assert_staging_purged(registration, healthy_key)
+    (record,) = [
+        record
+        for record in caplog.records
+        if getattr(record, "event", None) == "registration_staging_cleanup_recovery_failed"
+    ]
+    assert record.operation_id == str(failing_id)
+    failed_intent = await registration.ready_intent(failing_key)
+    assert failed_intent.state == StorageWriteIntentState.PURGE_PENDING
+    async with AsyncSessionFactory() as session:
+        after = await measure_staging_cleanup_backlog(session)
+    assert after.pending_count == before.pending_count - 1
+    assert after.oldest_age_seconds is not None and after.oldest_age_seconds > 0
+
+    # Every failure, not only the first, waits for the retry delay before the next attempt.
+    for _ in range(2):
+        waiting = await staging_recovery(registration).run_once()
+        assert failing_id not in waiting.recovered + waiting.skipped + waiting.failed
+        await make_cleanup_due(failing_key)
+        assert failing_id in (await staging_recovery(registration).run_once()).failed
+
+    failing_path.rmdir()
+    await make_cleanup_due(failing_key)
+    assert failing_id in (await staging_recovery(registration).run_once()).recovered
+    await assert_staging_purged(registration, failing_key)
+
+
+@pytest.mark.parametrize(
+    ("fault", "state"),
+    [
+        (CommitFault.ACKNOWLEDGEMENT_LOST, StorageWriteIntentState.PURGED),
+        (CommitFault.COMMIT_NEVER_ARRIVED, StorageWriteIntentState.PURGE_PENDING),
+    ],
+)
+async def test_recovery_survives_an_unknown_outcome_of_its_own_commit(
+    registration: Registration, fault: CommitFault, state: StorageWriteIntentState
+) -> None:
+    operation_id, staging_key = await complete_without_cleanup(registration)
+    await make_cleanup_due(staging_key)
+    registration.proxy.insert_statement = CLEANUP_FINISH_UPDATE
+    registration.proxy.faults = [fault]
+
+    interrupted = await staging_recovery(
+        registration, registration.proxied_sessions, batch_size=1
+    ).run_once()
+
+    assert registration.proxy.faults == []
+    assert interrupted.failed == (operation_id,)
+    assert (await registration.ready_intent(staging_key)).state == state
+
+    await make_cleanup_due(staging_key)
+    await staging_recovery(registration).run_once()
+    await assert_staging_purged(registration, staging_key)
+    await registration.assert_one_published_asset()
+
+
+async def test_recovery_ignores_a_completion_that_has_not_committed(
+    registration: Registration,
+) -> None:
+    response = await registration.upload()
+    operation_id = UUID(response.json()["id"])
+    staging_key = registration.staging.keys[0]
+    registration.proxy.insert_statement = COMPLETION_INSERT
+    registration.proxy.faults = [CommitFault.COMMIT_STILL_IN_FLIGHT]
+
+    # The worker's failure transition waits for the row lock of its own unfinished commit.
+    working = asyncio.create_task(registration.worker(registration.proxied_sessions).run_once())
+    try:
+        async with asyncio.timeout(10):
+            while not registration.proxy.broken_commits:
+                await asyncio.sleep(0.02)
+        early = await staging_recovery(registration).run_once()
+        assert operation_id not in early.recovered + early.skipped + early.failed
+        async with asyncio.timeout(10):
+            assert not await delete_completed_registration_staging(
+                AsyncSessionFactory, registration.staging, operation_id, staging_key
+            )
+        assert registration.staging.content(staging_key) == CONTENT
+    finally:
+        registration.proxy.release_commit.set()
+
+    async with asyncio.timeout(10):
+        assert (await working).outcome == RegistrationWorkerOutcome.LEASE_LOST
+    await make_cleanup_due(staging_key)
+    assert operation_id in (await staging_recovery(registration).run_once()).recovered
+    await assert_staging_purged(registration, staging_key)
+    await registration.assert_one_published_asset()
+
+
+@pytest.mark.parametrize(
+    "status", [status for status in FileRegistrationStatus if status != "completed"]
+)
+async def test_recovery_never_deletes_content_of_an_incomplete_registration(
+    registration: Registration, status: FileRegistrationStatus
+) -> None:
+    response = await registration.upload()
+    operation_id = UUID(response.json()["id"])
+    staging_key = registration.staging.keys[0]
+    processing = status == FileRegistrationStatus.PROCESSING
+    expired = func.clock_timestamp() - timedelta(hours=1)
+    async with AsyncSessionFactory() as session, session.begin():
+        await session.execute(
+            update(FileRegistrationOperation)
+            .where(FileRegistrationOperation.id == operation_id)
+            .values(
+                status=status,
+                lease_owner="another-worker" if processing else None,
+                lease_expires_at=expired if processing else None,
+                next_attempt_at=expired if status == FileRegistrationStatus.RETRY_WAIT else None,
+            )
+        )
+    await make_cleanup_due(staging_key)
+
+    result = await staging_recovery(registration).run_once()
+
+    assert operation_id not in result.recovered + result.skipped + result.failed
+    # The recheck under the staging gate refuses too, should a stale claim ever get that far.
+    assert not await delete_completed_registration_staging(
+        AsyncSessionFactory, registration.staging, operation_id, staging_key
+    )
+    assert registration.staging.content(staging_key) == CONTENT
+    intent = await registration.ready_intent(staging_key)
+    assert intent.state == StorageWriteIntentState.PUBLISHED
+
+
+async def test_concurrent_recoveries_handle_each_cleanup_once(registration: Registration) -> None:
+    operation_id, staging_key = await complete_without_cleanup(registration)
+    await make_cleanup_due(staging_key)
+
+    results = await asyncio.gather(*(staging_recovery(registration).run_once() for _ in range(4)))
+
+    handled = [
+        handled_id
+        for result in results
+        for handled_id in result.recovered + result.skipped + result.failed
+        if handled_id == operation_id
+    ]
+    assert handled == [operation_id]
+    await assert_staging_purged(registration, staging_key)
+
+
+async def test_running_worker_process_recovers_interrupted_cleanup(
+    registration: Registration, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, staging_key = await complete_without_cleanup(registration)
+    await make_cleanup_due(staging_key)
+
+    class IdleWorker:
+        async def run_once(self) -> None:
+            """Leave registrations of other tests in the shared database alone."""
+
+    monkeypatch.setattr(registration_worker, "get_settings", lambda: registration.settings)
+    monkeypatch.setattr(registration_worker, "configure_logging", lambda _level: None)
+    monkeypatch.setattr(
+        registration_worker, "FileRegistrationWorker", lambda **_kwargs: IdleWorker()
+    )
+
+    running = asyncio.create_task(registration_worker.run_worker())
+    try:
+        async with asyncio.timeout(15):
+            while (
+                await registration.ready_intent(staging_key)
+            ).state != StorageWriteIntentState.PURGED:
+                assert not running.done()
+                await asyncio.sleep(0.05)
+    finally:
+        if not running.done():
+            signal.raise_signal(signal.SIGINT)
+        async with asyncio.timeout(15):
+            await running
+
+    await assert_staging_purged(registration, staging_key)
     await registration.assert_one_published_asset()

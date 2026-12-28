@@ -26,6 +26,7 @@ from backend.app.services.processing_worker_registry import (
     WorkerRegistryError,
     worker_processes_health,
 )
+from backend.app.services.registration_staging_recovery import measure_staging_cleanup_backlog
 
 router = APIRouter(tags=["Health"])
 logger = get_logger(__name__)
@@ -349,6 +350,21 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
         [({}, int(snapshot["expired_processing_leases"]))],
     )
 
+    staging_cleanup = snapshot["registration_staging_cleanup"]
+    cleanup_age = staging_cleanup["oldest_pending_age_seconds"]
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_registration_staging_cleanup_pending",
+        "Completed registrations whose staged copy is not yet confirmed deleted.",
+        [({}, int(staging_cleanup["pending_count"]))],
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_registration_staging_cleanup_oldest_age_seconds",
+        "Seconds since the oldest registration with a pending staging cleanup finished.",
+        [({}, float(cleanup_age))] if cleanup_age is not None else [],
+    )
+
     worker_types = snapshot["worker_processes"]["by_type"]
     active_worker_samples: list[tuple[dict[str, str], int | float]] = []
     stale_worker_samples: list[tuple[dict[str, str], int | float]] = []
@@ -415,11 +431,16 @@ async def metrics_snapshot(
                 session,
                 stale_after_seconds=settings.worker_stale_after_seconds,
             )
+            staging_cleanup = await measure_staging_cleanup_backlog(session)
         return {
             "window_days": METRICS_WINDOW_DAYS,
             "registration_operations": registrations,
             "processing_operations": processing,
             "expired_processing_leases": int(expired_leases or 0),
+            "registration_staging_cleanup": {
+                "pending_count": staging_cleanup.pending_count,
+                "oldest_pending_age_seconds": staging_cleanup.oldest_age_seconds,
+            },
             "worker_processes": workers,
         }
 
