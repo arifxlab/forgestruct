@@ -1,6 +1,7 @@
 from uuid import UUID, uuid4
 
 from sqlalchemy import func, select
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.enums import (
@@ -60,6 +61,72 @@ async def _linked_output_ids(session: AsyncSession, source_id: UUID) -> set[UUID
         )
     ).all()
     return {output_id for output_id in output_ids if output_id is not None}
+
+
+def _is_backfilled_ready_intent(
+    intent: StorageWriteIntent,
+    registration: FileRegistrationOperation,
+) -> bool:
+    """Match only a completed registration that predates durable storage intents.
+
+    Revision d04e2bc597a1 gave such a registration a ready intent and no incoming intent. Uploads
+    since then always record when writing started, so without that time the intent was backfilled.
+    """
+
+    return (
+        registration.status == FileRegistrationStatus.COMPLETED
+        and intent.object_kind == StorageWriteIntentObjectKind.STAGING_READY
+        and intent.write_started_at is None
+    )
+
+
+async def _own_legacy_incoming_intent(
+    session: AsyncSession,
+    registration_id: UUID,
+    staging_key: str,
+    asset_id: UUID,
+) -> None:
+    """Record the missing incoming intent so that the purge also deletes that path.
+
+    It starts as reserved, not purged: releases without intents only logged a failure to remove
+    the incoming link after publication, so the file may still exist. The link shares its bytes
+    with the ready file, so it adds none; an unknown size would block every new upload.
+    """
+
+    await session.execute(
+        insert(StorageWriteIntent)
+        .values(
+            backend="local",
+            object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+            object_key=staging_key,
+            size_bytes=0,
+            registration_operation_id=registration_id,
+            file_asset_id=asset_id,
+        )
+        .on_conflict_do_nothing(constraint="uq_storage_write_intents_physical_identity")
+    )
+    intent = await session.scalar(
+        select(StorageWriteIntent)
+        .where(
+            StorageWriteIntent.backend == "local",
+            StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_INCOMING,
+            StorageWriteIntent.object_key == staging_key,
+        )
+        .with_for_update()
+    )
+    if (
+        intent is None
+        or intent.registration_operation_id not in (None, registration_id)
+        or intent.file_asset_id not in (None, asset_id)
+    ):
+        raise FileDeletionIntentCoverageError(
+            "The incoming staging object of a registered asset belongs to another owner."
+        )
+
+    # The physical inventory may already have recorded a leftover file without an owner.
+    intent.is_orphan_cleanup = False
+    intent.registration_operation_id = registration_id
+    intent.file_asset_id = asset_id
 
 
 async def _verify_intent_coverage(
@@ -128,7 +195,7 @@ async def _verify_intent_coverage(
             )
         staging_rows = (
             await session.scalars(
-                select(StorageWriteIntent.id).where(
+                select(StorageWriteIntent).where(
                     StorageWriteIntent.backend == "local",
                     StorageWriteIntent.object_key == registration.staging_key,
                     StorageWriteIntent.object_kind.in_(
@@ -141,7 +208,11 @@ async def _verify_intent_coverage(
                 )
             )
         ).all()
-        if len(staging_rows) != 2:
+        if len(staging_rows) == 1 and _is_backfilled_ready_intent(staging_rows[0], registration):
+            await _own_legacy_incoming_intent(
+                session, registration_id, registration.staging_key, asset.id
+            )
+        elif len(staging_rows) != 2:
             raise FileDeletionIntentCoverageError(
                 "A registered asset is missing one or more staging cleanup intents."
             )

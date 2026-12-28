@@ -11,23 +11,45 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from uuid import UUID, uuid4
 
+import httpx
 import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
+from backend.app.core.authorization import require_file_asset_writer
 from backend.app.core.config import Settings, get_settings
+from backend.app.db.session import get_db_session
+from backend.app.main import app
 from backend.app.models.enums import (
+    FileAssetStatus,
     FileRegistrationStatus,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
     StorageWriteIntentObjectKind,
     StorageWriteIntentState,
+    WorkspaceRole,
 )
+from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.services.file_deletion import (
+    FileDeletionIntentCoverageError,
+    request_file_deletion,
+)
+from backend.app.services.file_purge import (
+    ProjectPurgePendingError,
+    purge_file_asset,
+    purge_project,
+)
 from backend.app.services.file_registration_admission import admit_file_registration
 from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
 )
+from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.project_deletion import request_project_deletion
 from backend.app.services.registration_staging_recovery import (
     RegistrationStagingRecovery,
     StagingRecoveryResult,
@@ -41,8 +63,9 @@ from backend.app.services.storage_write_intents import (
 )
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection, make_url
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import (
     AsyncEngine,
     AsyncSession,
@@ -157,6 +180,96 @@ class LegacyDatabase:
     def staged_content(self, staging_key: UUID | str) -> bytes | None:
         path = self.staging_root / "ready" / str(staging_key)
         return path.read_bytes() if path.exists() else None
+
+    def incoming_path(self, staging_key: UUID | str) -> Path:
+        return self.staging_root / "incoming" / f"{staging_key}.part"
+
+    async def add_stored_file(self, *, leftover_incoming: bool = False) -> tuple[UUID, UUID]:
+        """Add a registration that an older release completed; return operation and asset IDs."""
+
+        operation_id = await self.add_registration(
+            FileRegistrationStatus.COMPLETED, asset_status="available"
+        )
+        source = self.staging_root / "ready" / str(operation_id)
+        await self.storage.store(source, str(operation_id))
+        if leftover_incoming:
+            # Older releases only logged a failure to remove this link after publication.
+            self.incoming_path(operation_id).hardlink_to(source)
+        return operation_id, await self.asset_id(operation_id)
+
+    async def asset_id(self, operation_id: UUID) -> UUID:
+        async with self.engine.connect() as connection:
+            asset_id = await connection.scalar(
+                text("SELECT id FROM file_assets WHERE registration_operation_id = :id"),
+                {"id": operation_id},
+            )
+        assert isinstance(asset_id, UUID)
+        return asset_id
+
+    async def staging_intents(self, staging_key: UUID | str) -> dict[str, StorageWriteIntent]:
+        async with self.sessions() as session:
+            intents = (
+                await session.scalars(
+                    select(StorageWriteIntent).where(
+                        StorageWriteIntent.object_key == str(staging_key),
+                        StorageWriteIntent.object_kind.in_(
+                            (
+                                StorageWriteIntentObjectKind.STAGING_INCOMING,
+                                StorageWriteIntentObjectKind.STAGING_READY,
+                            )
+                        ),
+                    )
+                )
+            ).all()
+        by_kind = {intent.object_kind.value: intent for intent in intents}
+        assert len(by_kind) == len(intents)
+        return by_kind
+
+    async def delete_file(self, asset_id: UUID) -> httpx.Response:
+        """Call the real delete endpoint against this schema."""
+
+        async def session() -> AsyncGenerator[AsyncSession, None]:
+            async with self.sessions() as database_session:
+                yield database_session
+
+        original_overrides = app.dependency_overrides.copy()
+        app.dependency_overrides[get_db_session] = session
+        app.dependency_overrides[require_file_asset_writer] = lambda: WorkspaceRole.ADMIN
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test"
+            ) as client:
+                return await client.delete(f"/files/{asset_id}")
+        finally:
+            app.dependency_overrides.clear()
+            app.dependency_overrides.update(original_overrides)
+
+    async def claim(self, operation_type: ProcessingOperationType) -> ProcessingClaim:
+        async with self.sessions() as session:
+            claim = await claim_next_processing_operation(
+                session, worker_id="purge-worker", lease_seconds=300, settings=self.settings
+            )
+        assert claim is not None
+        assert claim.operation_type == operation_type.value
+        return claim
+
+    async def purge(self) -> None:
+        claim = await self.claim(ProcessingOperationType.FILE_PURGE)
+        await purge_file_asset(claim, self.sessions, self.settings)
+
+    async def assert_purged(self, operation_id: UUID, asset_id: UUID) -> None:
+        async with self.sessions() as session:
+            asset = await session.get(FileAsset, asset_id)
+            assert asset is not None
+            assert asset.status == FileAssetStatus.DELETED
+            purge = await session.get(ProcessingOperation, asset.deletion_operation_id)
+            assert purge is not None
+            assert purge.status == ProcessingOperationStatus.COMPLETED
+            assert await session.get(FileRegistrationOperation, operation_id) is None
+        assert await self.staging_intents(operation_id) == {}
+        assert self.staged_content(operation_id) is None
+        assert not self.incoming_path(operation_id).exists()
+        assert not await self.storage.exists(str(operation_id))
 
     async def recover(self) -> StagingRecoveryResult:
         return await RegistrationStagingRecovery(
@@ -430,3 +543,306 @@ async def test_backfill_leaves_current_intents_alone_and_can_be_reapplied(
         assert (await connection.execute(snapshot)).all() == before
     assert (await legacy.recover()).recovered == (interrupted,)
     assert legacy.staged_content(pending.staging_key) == CONTENT
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recovered_first", [False, True])
+async def test_file_registered_before_the_upgrade_can_be_deleted(
+    legacy: LegacyDatabase, recovered_first: bool
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    if recovered_first:
+        assert (await legacy.recover()).recovered == (operation_id,)
+
+    first = await legacy.delete_file(asset_id)
+    repeated = await legacy.delete_file(asset_id)
+
+    assert first.status_code == 202, first.text
+    assert repeated.status_code == 202
+    assert repeated.json()["operation_id"] == first.json()["operation_id"]
+    intents = await legacy.staging_intents(operation_id)
+    assert set(intents) == {"staging_incoming", "staging_ready"}
+    assert intents["staging_incoming"].file_asset_id == asset_id
+    # Nothing was physically deleted yet, so the leftover link must still be owed.
+    assert intents["staging_incoming"].state == StorageWriteIntentState.RESERVED
+    assert legacy.incoming_path(operation_id).exists()
+    # An unknown size here would make the staging quota reject every upload until the purge.
+    await legacy.admit_new_upload()
+
+    await legacy.purge()
+
+    await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+async def test_registration_pending_during_the_upgrade_can_be_deleted_after_it_completes(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id = await legacy.add_registration(FileRegistrationStatus.PENDING)
+    await legacy.migrate("head")
+    result = await FileRegistrationWorker(
+        session_factory=legacy.sessions,
+        staging=legacy.staging,
+        storage=legacy.storage,
+        settings=legacy.settings,
+        worker_id="after-upgrade",
+    ).run_once()
+    assert result.outcome == RegistrationWorkerOutcome.COMPLETED
+    asset_id = await legacy.asset_id(operation_id)
+
+    response = await legacy.delete_file(asset_id)
+
+    assert response.status_code == 202, response.text
+    await legacy.purge()
+    await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+async def test_concurrent_deletions_of_an_old_file_share_one_purge_and_one_intent_pair(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file()
+    await legacy.migrate("head")
+
+    async def delete() -> UUID:
+        async with legacy.sessions() as session:
+            return (await request_file_deletion(session, asset_id)).id
+
+    async with asyncio.timeout(60):
+        purge_ids = await asyncio.gather(*(delete() for _ in range(8)))
+
+    assert len(set(purge_ids)) == 1
+    async with legacy.sessions() as session:
+        purges = await session.scalar(
+            select(func.count())
+            .select_from(ProcessingOperation)
+            .where(ProcessingOperation.operation_type == ProcessingOperationType.FILE_PURGE)
+        )
+    assert purges == 1
+    assert set(await legacy.staging_intents(operation_id)) == {"staging_incoming", "staging_ready"}
+    await legacy.purge()
+    await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", INCOMPLETE_STATUSES)
+async def test_unfinished_old_registration_is_never_opened_to_deletion(
+    legacy: LegacyDatabase, status: FileRegistrationStatus
+) -> None:
+    protected = await legacy.add_registration(status, asset_status="available")
+    protected_asset = await legacy.asset_id(protected)
+    unrelated = await legacy.add_registration(status)
+    _, deletable_asset = await legacy.add_stored_file()
+    await legacy.migrate("head")
+
+    assert (await legacy.delete_file(protected_asset)).status_code == 503
+    assert (await legacy.delete_file(deletable_asset)).status_code == 202
+    await legacy.purge()
+
+    for operation_id in (protected, unrelated):
+        assert (await legacy.operation(operation_id)).status == status
+        assert set(await legacy.staging_intents(operation_id)) == {"staging_ready"}
+        assert legacy.staged_content(operation_id) == CONTENT
+
+
+@pytest.mark.asyncio
+async def test_failed_deletion_of_an_old_file_changes_nothing_and_can_be_retried(
+    legacy: LegacyDatabase, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "ALTER TABLE file_assets ADD CONSTRAINT injected_failure "
+                "CHECK (status <> 'deleted')"
+            )
+        )
+    async with legacy.sessions() as session:
+        with pytest.raises(IntegrityError, match="injected_failure"):
+            await request_file_deletion(session, asset_id)
+    assert set(await legacy.staging_intents(operation_id)) == {"staging_ready"}
+    assert await legacy.storage.exists(str(operation_id))
+    async with legacy.engine.begin() as connection:
+        await connection.execute(text("ALTER TABLE file_assets DROP CONSTRAINT injected_failure"))
+
+    assert (await legacy.delete_file(asset_id)).status_code == 202
+    claim = await legacy.claim(ProcessingOperationType.FILE_PURGE)
+    original_delete = LocalDurableStaging._delete_sync
+
+    def fail_on_incoming(
+        staging: LocalDurableStaging, path: Path, *args: object, **kwargs: object
+    ) -> None:
+        if path.suffix == ".part":
+            raise OSError("Injected incoming deletion failure.")
+        original_delete(staging, path, *args, **kwargs)  # type: ignore[arg-type]
+
+    with monkeypatch.context() as patch:
+        patch.setattr(LocalDurableStaging, "_delete_sync", fail_on_incoming)
+        with pytest.raises(OSError, match="Injected incoming"):
+            await purge_file_asset(claim, legacy.sessions, legacy.settings)
+    incoming = (await legacy.staging_intents(operation_id))["staging_incoming"]
+    assert incoming.state == StorageWriteIntentState.PURGE_PENDING
+    assert legacy.incoming_path(operation_id).exists()
+
+    await purge_file_asset(claim, legacy.sessions, legacy.settings)
+
+    await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+async def test_old_file_deletion_survives_repeated_migration(legacy: LegacyDatabase) -> None:
+    first_operation, first_asset = await legacy.add_stored_file()
+    second_operation, second_asset = await legacy.add_stored_file()
+    await legacy.migrate("head")
+    await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL, downgrade=True)
+    await legacy.migrate("head")
+
+    assert (await legacy.delete_file(first_asset)).status_code == 202
+    accepted = await legacy.staging_intents(first_operation)
+    await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL, downgrade=True)
+    await legacy.migrate("head")
+    await legacy.migrate("head")
+
+    reapplied = await legacy.staging_intents(first_operation)
+    assert {kind: (item.id, item.state) for kind, item in reapplied.items()} == {
+        kind: (item.id, item.state) for kind, item in accepted.items()
+    }
+    await legacy.purge()
+    await legacy.assert_purged(first_operation, first_asset)
+    assert (await legacy.delete_file(second_asset)).status_code == 202
+    await legacy.purge()
+    await legacy.assert_purged(second_operation, second_asset)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "state",
+    [
+        StorageWriteIntentState.RESERVED,
+        StorageWriteIntentState.PURGE_PENDING,
+        StorageWriteIntentState.PURGED,
+    ],
+)
+async def test_deletion_adopts_an_incoming_intent_recorded_by_the_inventory(
+    legacy: LegacyDatabase, state: StorageWriteIntentState
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(
+        leftover_incoming=state != StorageWriteIntentState.PURGED
+    )
+    await legacy.migrate("head")
+    async with legacy.sessions() as session, session.begin():
+        recorded = StorageWriteIntent(
+            backend="local",
+            object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+            object_key=str(operation_id),
+            size_bytes=len(CONTENT),
+            is_orphan_cleanup=state != StorageWriteIntentState.PURGED,
+            state=state,
+            purged_at=func.now() if state == StorageWriteIntentState.PURGED else None,
+        )
+        session.add(recorded)
+
+    response = await legacy.delete_file(asset_id)
+
+    assert response.status_code == 202, response.text
+    incoming = (await legacy.staging_intents(operation_id))["staging_incoming"]
+    assert incoming.id == recorded.id
+    assert incoming.state == state
+    assert incoming.registration_operation_id == operation_id
+    assert not incoming.is_orphan_cleanup
+    await legacy.purge()
+    await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+async def test_deletion_never_takes_an_incoming_intent_from_another_registration(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file()
+    other = await legacy.add_registration(FileRegistrationStatus.PENDING)
+    await legacy.migrate("head")
+    async with legacy.sessions() as session, session.begin():
+        session.add(
+            StorageWriteIntent(
+                backend="local",
+                object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+                object_key=str(operation_id),
+                size_bytes=0,
+                registration_operation_id=other,
+            )
+        )
+
+    assert (await legacy.delete_file(asset_id)).status_code == 503
+
+    incoming = (await legacy.staging_intents(operation_id))["staging_incoming"]
+    assert incoming.registration_operation_id == other
+    assert await legacy.storage.exists(str(operation_id))
+
+
+@pytest.mark.asyncio
+async def test_current_registrations_keep_strict_deletion_coverage(legacy: LegacyDatabase) -> None:
+    await legacy.migrate("head")
+    worker = FileRegistrationWorker(
+        session_factory=legacy.sessions,
+        staging=legacy.staging,
+        storage=legacy.storage,
+        settings=legacy.settings,
+        worker_id="current",
+    )
+    intact, damaged = [(await legacy.admit_new_upload()).id for _ in range(2)]
+    for _ in range(2):
+        assert (await worker.run_once()).outcome == RegistrationWorkerOutcome.COMPLETED
+    intact_asset = await legacy.asset_id(intact)
+    damaged_asset = await legacy.asset_id(damaged)
+    intact_key = (await legacy.operation(intact)).staging_key
+    damaged_key = (await legacy.operation(damaged)).staging_key
+    assert intact_key is not None and damaged_key is not None
+    before = await legacy.staging_intents(intact_key)
+    assert before["staging_incoming"].state == StorageWriteIntentState.PURGED
+
+    assert (await legacy.delete_file(intact_asset)).status_code == 202
+
+    after = await legacy.staging_intents(intact_key)
+    assert {kind: item.id for kind, item in after.items()} == {
+        kind: item.id for kind, item in before.items()
+    }
+    assert after["staging_incoming"].state == StorageWriteIntentState.PURGED
+    await legacy.purge()
+    await legacy.assert_purged(intact, intact_asset)
+
+    # A current upload always records both intents, so a missing one is damage, not history.
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "DELETE FROM storage_write_intents "
+                "WHERE object_key = :key AND object_kind = 'staging_incoming'"
+            ),
+            {"key": damaged_key},
+        )
+    async with legacy.sessions() as session:
+        with pytest.raises(FileDeletionIntentCoverageError):
+            await request_file_deletion(session, damaged_asset)
+    assert set(await legacy.staging_intents(damaged_key)) == {"staging_ready"}
+
+
+@pytest.mark.asyncio
+async def test_project_with_an_old_file_can_be_deleted(legacy: LegacyDatabase) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    async with legacy.sessions() as session:
+        await request_project_deletion(session, legacy.project_id)
+    project_claim = await legacy.claim(ProcessingOperationType.PROJECT_PURGE)
+
+    with pytest.raises(ProjectPurgePendingError):
+        await purge_project(project_claim, legacy.sessions, legacy.settings)
+    await legacy.purge()
+    await legacy.assert_purged(operation_id, asset_id)
+    await purge_project(project_claim, legacy.sessions, legacy.settings)
+
+    async with legacy.sessions() as session:
+        purge = await session.get(ProcessingOperation, project_claim.operation_id)
+        assert purge is not None
+        assert purge.status == ProcessingOperationStatus.COMPLETED
