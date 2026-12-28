@@ -352,8 +352,11 @@ class FileRegistrationWorker:
             )
 
     async def _mark_staging_intent_missing(self, staging_key: str) -> None:
+        incoming_size = await self._staging.incoming_size(staging_key)
         async with self._session_factory() as session:
-            await mark_registration_staging_missing(session, staging_key)
+            await mark_registration_staging_missing(
+                session, staging_key, incoming_size=incoming_size
+            )
 
     async def _cleanup_completed_staging(self, claim: RegistrationClaim) -> None:
         try:

@@ -1,13 +1,14 @@
 """Global admission control for durable incoming and ready staging objects."""
 
-from typing import cast
+import typing
 
-from sqlalchemy import case, func, select, union_all
+from sqlalchemy import BigInteger, ColumnElement, and_, case, cast, func, null, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
 from backend.app.core.config import DEFAULT_STAGING_TOTAL_QUOTA_BYTES
 from backend.app.models.enums import StorageWriteIntentObjectKind, StorageWriteIntentState
+from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.services.project_storage_quota import (
     ProjectStorageQuotaError,
@@ -23,6 +24,43 @@ class StagingStorageQuotaExceededError(ProjectStorageQuotaError):
 
 class StagingStorageUsageUnknownError(ProjectStorageUsageUnknownError):
     """Raised when an existing staging object has no trustworthy size."""
+
+
+async def lock_staging_accounting(session: AsyncSession) -> None:
+    """Order this transaction's staging changes against upload admission.
+
+    Write and flush the staging intents first, then take this lock last and commit. Reservations
+    follow the same order, so no holder of the lock ever waits for a row.
+    """
+
+    await session.execute(select(func.pg_advisory_xact_lock(_STAGING_QUOTA_ADVISORY_LOCK)))
+
+
+def is_unchecked_legacy_staging() -> ColumnElement[bool]:
+    """Match a closed ready intent whose incoming path nobody has looked at.
+
+    Join StorageWriteIntent to FileRegistrationOperation on this. Registrations older than durable
+    intents have no incoming intent, and earlier releases closed their ready intent without
+    checking for a leftover incoming link. Uploads since then always record when writing started.
+    """
+
+    incoming = aliased(StorageWriteIntent)
+    return and_(
+        StorageWriteIntent.registration_operation_id == FileRegistrationOperation.id,
+        StorageWriteIntent.backend == "local",
+        StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+        StorageWriteIntent.object_key == FileRegistrationOperation.staging_key,
+        StorageWriteIntent.state == StorageWriteIntentState.PURGED,
+        StorageWriteIntent.write_started_at.is_(None),
+        ~select(incoming.id)
+        .where(
+            incoming.backend == StorageWriteIntent.backend,
+            incoming.object_key == StorageWriteIntent.object_key,
+            incoming.object_kind == StorageWriteIntentObjectKind.STAGING_INCOMING,
+        )
+        .correlate(StorageWriteIntent)
+        .exists(),
+    )
 
 
 async def ensure_staging_storage_capacity(
@@ -46,7 +84,7 @@ async def ensure_staging_storage_capacity(
     if session.get_bind().dialect.name != "postgresql":
         raise RuntimeError("Staging quota enforcement requires PostgreSQL advisory locks.")
 
-    await session.execute(select(func.pg_advisory_xact_lock(_STAGING_QUOTA_ADVISORY_LOCK)))
+    await lock_staging_accounting(session)
 
     ready_intent = aliased(StorageWriteIntent)
     active_ready = (
@@ -69,7 +107,13 @@ async def ensure_staging_storage_capacity(
         StorageWriteIntent.state != StorageWriteIntentState.PURGED,
         ~active_ready,
     )
-    usage_rows = union_all(ready_usage, incoming_only_usage).subquery()
+    # A leftover that nobody has looked for has an unknown size until recovery checks its path.
+    unchecked_usage = (
+        select(cast(null(), BigInteger).label("size_bytes"))
+        .select_from(StorageWriteIntent)
+        .join(FileRegistrationOperation, is_unchecked_legacy_staging())
+    )
+    usage_rows = union_all(ready_usage, incoming_only_usage, unchecked_usage).subquery()
     used_bytes = func.coalesce(func.sum(usage_rows.c.size_bytes), 0)
     unknown_sizes = func.count(case((usage_rows.c.size_bytes.is_(None), 1)))
     used, unknown = (await session.execute(select(used_bytes, unknown_sizes))).one()
@@ -77,5 +121,5 @@ async def ensure_staging_storage_capacity(
         raise StagingStorageUsageUnknownError(
             "Staging usage cannot be verified until outstanding objects are reconciled."
         )
-    if cast(int, used) + additional_bytes > quota_bytes:
+    if typing.cast(int, used) + additional_bytes > quota_bytes:
         raise StagingStorageQuotaExceededError("The total staging storage quota would be exceeded.")

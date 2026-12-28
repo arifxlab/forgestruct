@@ -129,13 +129,14 @@ The registration worker finishes these cleanups itself; no profile, command, or 
 
 1. Records the attempt time in the intent's `updated_at`, so other workers skip it and a crash only delays the next attempt.
 2. Takes the object's filesystem gate and checks again that the registration is committed as `completed`.
-3. Deletes the staged copy and marks the intent `purged`. A copy that is already gone is not an error.
+3. Measures `incoming/<staging key>.part` and records it, in the transaction that closes the ready intent. An old release may have left a second hard link there. Recovery does not delete such a leftover, but its bytes stay in the staging quota.
+4. Deletes the staged copy and marks the intent `purged`. A copy that is already gone is not an error.
 
 An interrupted cleanup is normally finished within twice the configured delay. A failed one is retried without limit, after the same delay, and does not hold up the others. Registrations that are pending, processing, waiting for a retry, failed, or in `needs_attention` keep their content. A registration whose commit has not finished is treated as not completed. Files deleted by a user are left to the purge worker.
 
 | Signal | Meaning |
 |---|---|
-| `registration_staging_cleanup.pending_count` in `/health/metrics`; `forgestruct_registration_staging_cleanup_pending` in Prometheus | Completed registrations whose staged copy is not confirmed deleted. Brief nonzero values are normal. |
+| `registration_staging_cleanup.pending_count` in `/health/metrics`; `forgestruct_registration_staging_cleanup_pending` in Prometheus | Completed registrations whose staged copy is not confirmed deleted, plus old registrations whose ready intent was closed before leftover incoming links were checked. Brief nonzero values are normal. |
 | `registration_staging_cleanup.oldest_pending_age_seconds`; `forgestruct_registration_staging_cleanup_oldest_age_seconds` | Time since the oldest of those registrations finished. Absent when nothing is pending. |
 | `registration_staging_cleanup_deferred` | The first cleanup, right after completion, failed. Recovery will retry it. |
 | `registration_staging_cleanup_recovered` | Recovery finished an interrupted cleanup. |
@@ -462,7 +463,15 @@ The size stays unknown for a file that was deleted before the upgrade, because i
 
 Downgrading `c4e8a7d15b92` changes nothing, because the corrected values are also valid under the previous schema.
 
-Neither revision records an incoming-staging intent for these registrations. When such a file is deleted, the deletion request adds the missing intent in the same transaction, and the purge then removes any `incoming/<uuid>.part` file that an older release left behind. This applies only if the registration is `completed` and its ready-staging intent has no `write_started_at`, which every upload made since `d04e2bc597a1` records. The added intent takes the size of the ready-staging intent if it matches the size stored on the registration, so a surviving `.part` file counts against the staging quota after the ready copy is gone. While both are open, the pair counts once. If the size is missing or does not match, it stays unknown, and new uploads can be rejected until the purge finishes or `--reconcile-sizes` measures the file. An incoming intent that `--record-orphans` already created for the same key is reused. In every other case, incomplete staging coverage still rejects the deletion with HTTP 503.
+Neither revision records an incoming-staging intent for these registrations, although an older release may have left an `incoming/<uuid>.part` hard link behind. The application adds the intent as soon as it matters:
+
+- **Closing the ready copy.** The registration worker, its recovery loop, and `--cleanup-orphans --apply-cleanup` look at the incoming path under the object's filesystem gate before they close a ready intent. A leftover gets a `reserved` incoming intent with its measured size. If there is none, a `purged` intent records that the path was checked. All staging changes that affect usage take the same PostgreSQL advisory lock as upload admission.
+- **Ready copies closed by an earlier version.** The database cannot tell whether a leftover exists, so new uploads are rejected with unknown staging usage until recovery has checked those registrations. This happens in batches as soon as a registration worker starts. `registration_staging_cleanup.pending_count` includes them. If it does not fall to zero, look for `registration_staging_cleanup_recovery_failed`.
+- **Deleting a project.** The purge adds the intent for old registrations that never produced a file.
+
+A recorded leftover counts against the staging quota until its file or project is deleted. To free the space without deleting the file, run `--cleanup-orphans --apply-cleanup`, which removes leftovers of completed registrations after the minimum age.
+
+When a file is deleted before any of this has happened, the deletion request adds the missing intent in the same transaction, and the purge then removes any `incoming/<uuid>.part` file that an older release left behind. This applies only if the registration is `completed` and its ready-staging intent has no `write_started_at`, which every upload made since `d04e2bc597a1` records. The added intent takes the size of the ready-staging intent if it matches the size stored on the registration, so a surviving `.part` file counts against the staging quota after the ready copy is gone. While both are open, the pair counts once. If the size is missing or does not match, it stays unknown, and new uploads can be rejected until the purge finishes or `--reconcile-sizes` measures the file. An incoming intent that `--record-orphans` already created for the same key is reused. In every other case, incomplete staging coverage still rejects the deletion with HTTP 503.
 
 The stable logical identity is `(backend, object_kind, object_key)`. A retry reuses that logical identity; lease generations/attempt counters are not encoded into the key. If a later design requires attempt-specific physical keys, each attempt must receive its own immutable intent rather than overwriting the key on this row.
 

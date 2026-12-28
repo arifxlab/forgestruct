@@ -296,6 +296,19 @@ class LocalDurableStaging:
             sha256=digest.hexdigest(),
         )
 
+    def _incoming_size_sync(self, staging_key: str) -> int | None:
+        if not self._validate_directories_sync(create=False, require_ready=False):
+            return None
+        try:
+            object_stat = self._get_incoming_path(staging_key).lstat()
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise StagingBackendError("Unable to inspect incoming staging file.") from exc
+        if not stat.S_ISREG(object_stat.st_mode):
+            raise StagingBackendError("Incoming staging file must be a regular file.")
+        return object_stat.st_size
+
     def _get_ready_path_sync(self, staging_key: str) -> Path:
         """Return the path of an existing regular ready object."""
 
@@ -497,6 +510,15 @@ class LocalDurableStaging:
                 raise
             await after_inspect(metadata)
             return metadata
+
+    async def incoming_size(self, staging_key: str) -> int | None:
+        """Measure the incoming file, or return None if there is none.
+
+        The caller must hold the staging gate, so call this only from an intent callback.
+        """
+
+        canonical_key = self._validate_staging_key(staging_key)
+        return await run_blocking_to_completion(self._incoming_size_sync, canonical_key)
 
     @asynccontextmanager
     async def consume_ready(self, staging_key: str) -> AsyncIterator[Path]:

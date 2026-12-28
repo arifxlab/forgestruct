@@ -484,12 +484,21 @@ async def _transition_orphan_intent(
     session_factory: Any,
     identity: CleanupIntentIdentity,
     minimum_age: timedelta,
+    incoming_size: int | None = None,
 ) -> bool:
     from backend.app.models.enums import StorageWriteIntentState
     from backend.app.models.storage_write_intent import StorageWriteIntent
+    from backend.app.services.staging_quota import lock_staging_accounting
+    from backend.app.services.storage_write_intents import (
+        account_for_incoming_staging,
+        lock_staging_owner,
+    )
     from sqlalchemy import func, select
 
+    closes_ready = identity.object_kind == StorageWriteIntentObjectKind.STAGING_READY
     async with session_factory() as session, session.begin():
+        if closes_ready:
+            await lock_staging_owner(session, identity.object_key, backend=identity.backend)
         intent = await session.scalar(
             select(StorageWriteIntent)
             .where(
@@ -507,9 +516,17 @@ async def _transition_orphan_intent(
         references = await _load_intent_references(session)
         if not _is_cleanup_candidate(intent, references, now, minimum_age):
             return False
+        if closes_ready:
+            # A leftover incoming link must stay counted once the ready copy is gone.
+            await account_for_incoming_staging(
+                session, identity.object_key, incoming_size, backend=identity.backend
+            )
         if intent.state != StorageWriteIntentState.PURGE_PENDING:
             intent.state = StorageWriteIntentState.PURGE_PENDING
             intent.purge_started_at = func.clock_timestamp()
+        if closes_ready:
+            await session.flush()
+            await lock_staging_accounting(session)
         return True
 
 
@@ -519,6 +536,7 @@ async def _finish_orphan_intent(
 ) -> None:
     from backend.app.models.enums import StorageWriteIntentState
     from backend.app.models.storage_write_intent import StorageWriteIntent
+    from backend.app.services.staging_quota import lock_staging_accounting
     from sqlalchemy import func, select
 
     async with session_factory() as session, session.begin():
@@ -536,6 +554,12 @@ async def _finish_orphan_intent(
         intent.state = StorageWriteIntentState.PURGED
         intent.purged_at = func.clock_timestamp()
         intent.is_orphan_cleanup = False
+        if identity.object_kind in (
+            StorageWriteIntentObjectKind.STAGING_INCOMING,
+            StorageWriteIntentObjectKind.STAGING_READY,
+        ):
+            await session.flush()
+            await lock_staging_accounting(session)
 
 
 async def _delete_orphan_intent(
@@ -580,9 +604,16 @@ async def _delete_orphan_intent(
             after_delete,
         )
     if identity.object_kind == StorageWriteIntentObjectKind.STAGING_READY:
+
+        async def before_ready_delete() -> bool:
+            incoming_size = await staging.incoming_size(identity.object_key)
+            return await _transition_orphan_intent(
+                session_factory, identity, minimum_age, incoming_size
+            )
+
         return await staging.delete_ready_with_intent(
             identity.object_key,
-            before_delete,
+            before_ready_delete,
             after_delete,
         )
     return False

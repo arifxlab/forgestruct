@@ -17,6 +17,7 @@ from backend.app.models.file_registration_operation import FileRegistrationOpera
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.services.staging_quota import lock_staging_accounting
 
 _PURGE_OPERATION_KEY = "file-purge-v1"
 _ACTIVE_PROCESSING_STATUSES = {
@@ -80,7 +81,7 @@ def _is_backfilled_ready_intent(
     )
 
 
-def _known_staged_size(
+def known_staged_size(
     ready: StorageWriteIntent,
     registration: FileRegistrationOperation,
 ) -> int | None:
@@ -148,7 +149,10 @@ async def _own_legacy_incoming_intent(
 async def _verify_intent_coverage(
     session: AsyncSession,
     assets: list[FileAsset],
-) -> None:
+) -> bool:
+    """Check that every object has a cleanup intent; return True if a legacy one was added."""
+
+    repaired = False
     asset_ids = {asset.id for asset in assets}
     transformations = list(
         (
@@ -230,8 +234,9 @@ async def _verify_intent_coverage(
                 registration_id,
                 registration.staging_key,
                 asset.id,
-                _known_staged_size(staging_rows[0], registration),
+                known_staged_size(staging_rows[0], registration),
             )
+            repaired = True
         elif len(staging_rows) != 2:
             raise FileDeletionIntentCoverageError(
                 "A registered asset is missing one or more staging cleanup intents."
@@ -253,6 +258,7 @@ async def _verify_intent_coverage(
             raise FileDeletionIntentCoverageError(
                 "A linked transformation is missing its output cleanup intent."
             )
+    return repaired
 
 
 async def request_file_deletion(
@@ -302,7 +308,7 @@ async def request_file_deletion(
                     return operation
 
                 targets = [asset for asset in assets if asset.status != FileAssetStatus.DELETED]
-                await _verify_intent_coverage(session, targets)
+                staging_repaired = await _verify_intent_coverage(session, targets)
 
                 operation_id = uuid4()
                 operation = ProcessingOperation(
@@ -393,6 +399,8 @@ async def request_file_deletion(
                     asset.registration_operation_id = None
 
                 await session.flush()
+                if staging_repaired:
+                    await lock_staging_accounting(session)
                 return operation
         except _OutputSetChanged:
             continue

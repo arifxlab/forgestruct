@@ -1,6 +1,6 @@
 from uuid import UUID
 
-from sqlalchemy import func, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import DEFAULT_STAGING_TOTAL_QUOTA_BYTES
@@ -11,6 +11,7 @@ from backend.app.models.enums import (
     StorageWriteIntentObjectKind,
     StorageWriteIntentState,
 )
+from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
@@ -19,7 +20,10 @@ from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.registration_claim import RegistrationClaim
-from backend.app.services.staging_quota import ensure_staging_storage_capacity
+from backend.app.services.staging_quota import (
+    ensure_staging_storage_capacity,
+    lock_staging_accounting,
+)
 
 
 class StorageWriteIntentError(RuntimeError):
@@ -113,6 +117,104 @@ async def _staging_intents(
     return {row.object_kind: row for row in rows}
 
 
+async def lock_staging_owner(
+    session: AsyncSession,
+    staging_key: str,
+    *,
+    backend: str = "local",
+) -> None:
+    """Lock the file, then the registration, that own a ready object.
+
+    File and project deletion lock these before staging intents. Whoever closes a ready intent
+    must do the same, or adding an incoming intent could deadlock with a deletion adding it too.
+    """
+
+    operation_id = await session.scalar(
+        select(StorageWriteIntent.registration_operation_id).where(
+            StorageWriteIntent.backend == backend,
+            StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
+            StorageWriteIntent.object_key == staging_key,
+        )
+    )
+    if operation_id is None:
+        return
+    await _lock_registered_asset(session, operation_id)
+    await session.execute(
+        select(FileRegistrationOperation.id)
+        .where(FileRegistrationOperation.id == operation_id)
+        .with_for_update(read=True, key_share=True)
+    )
+
+
+async def _lock_registered_asset(session: AsyncSession, operation_id: UUID) -> None:
+    await session.execute(
+        select(FileAsset.id)
+        .where(FileAsset.registration_operation_id == operation_id)
+        .with_for_update(read=True, key_share=True)
+    )
+
+
+async def account_for_incoming_staging(
+    session: AsyncSession,
+    staging_key: str,
+    incoming_size: int | None,
+    *,
+    backend: str = "local",
+) -> None:
+    """Make the incoming intent match the incoming path before its ready intent is closed.
+
+    A pair of hard links counts once, through the ready intent. Once that is purged only an open
+    incoming intent keeps a leftover link counted, so both must change in the same transaction.
+    The caller holds the staging gate, measured the path under it (None means no file), and
+    called lock_staging_owner.
+    """
+
+    intents = await _staging_intents(session, staging_key, backend=backend)
+    ready = intents.get(StorageWriteIntentObjectKind.STAGING_READY)
+    incoming = intents.get(StorageWriteIntentObjectKind.STAGING_INCOMING)
+    if ready is None:
+        raise StorageWriteIntentError("Ready staging intent is missing.")
+
+    if incoming is None:
+        if incoming_size is None and ready.registration_operation_id is None:
+            return
+        # Without a file this still records that the path was checked.
+        incoming = StorageWriteIntent(
+            backend=backend,
+            object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
+            object_key=staging_key,
+            state=StorageWriteIntentState.RESERVED,
+        )
+        session.add(incoming)
+    elif incoming.registration_operation_id not in (
+        None,
+        ready.registration_operation_id,
+    ) or incoming.file_asset_id not in (None, ready.file_asset_id):
+        raise StorageWriteIntentError("Incoming staging intent belongs to another owner.")
+
+    incoming.registration_operation_id = ready.registration_operation_id
+    incoming.file_asset_id = ready.file_asset_id
+    incoming.is_orphan_cleanup = ready.is_orphan_cleanup
+
+    if incoming.state == StorageWriteIntentState.PURGE_PENDING:
+        # Its deletion is already recorded and stays counted until it finishes.
+        if incoming.size_bytes is None:
+            incoming.size_bytes = incoming_size
+    elif incoming_size is None:
+        if incoming.state != StorageWriteIntentState.PURGED:
+            incoming.state = StorageWriteIntentState.PURGED
+            incoming.purged_at = func.clock_timestamp()
+    else:
+        if incoming.state == StorageWriteIntentState.PURGED:
+            incoming.state = StorageWriteIntentState.RESERVED
+            incoming.purged_at = None
+        incoming.size_bytes = incoming_size
+        if incoming.published_at is None:
+            # Operator cleanup measures the age of a completed registration's objects from this.
+            incoming.published_at = ready.published_at or func.clock_timestamp()
+    await session.flush()
+
+
 async def mark_registration_staging_writing(
     session: AsyncSession,
     staging_key: str,
@@ -203,44 +305,82 @@ async def begin_registration_staging_cleanup(
     operation_id: UUID,
     staging_key: str,
     *,
+    incoming_size: int | None,
     backend: str = "local",
 ) -> bool:
+    """Record the incoming path, then close the ready intent of a completed registration.
+
+    Return False if the ready copy must not be deleted. If its intent is already purged, the
+    incoming path is still recorded, because earlier releases did not check it.
+    """
+
     _require_idle_session(session)
     async with session.begin():
+        # Look before locking, so that a completion still being committed is not waited for.
+        eligible = await session.scalar(
+            select(FileRegistrationOperation.id)
+            .join(
+                StorageWriteIntent,
+                StorageWriteIntent.registration_operation_id == FileRegistrationOperation.id,
+                isouter=True,
+            )
+            .where(
+                FileRegistrationOperation.id == operation_id,
+                FileRegistrationOperation.staging_key == staging_key,
+                or_(
+                    FileRegistrationOperation.status == FileRegistrationStatus.COMPLETED,
+                    and_(
+                        StorageWriteIntent.backend == backend,
+                        StorageWriteIntent.object_kind
+                        == StorageWriteIntentObjectKind.STAGING_READY,
+                        StorageWriteIntent.object_key == staging_key,
+                        StorageWriteIntent.state == StorageWriteIntentState.PURGED,
+                    ),
+                ),
+            )
+            .limit(1)
+        )
+        if eligible is None:
+            return False
+
+        await _lock_registered_asset(session, operation_id)
         operation = await session.scalar(
             select(FileRegistrationOperation)
             .where(
                 FileRegistrationOperation.id == operation_id,
                 FileRegistrationOperation.staging_key == staging_key,
-                FileRegistrationOperation.status == FileRegistrationStatus.COMPLETED,
             )
             .with_for_update()
         )
         if operation is None:
             return False
+        completed = operation.status == FileRegistrationStatus.COMPLETED
 
-        intent = await session.scalar(
-            select(StorageWriteIntent)
-            .where(
-                StorageWriteIntent.registration_operation_id == operation_id,
-                StorageWriteIntent.backend == backend,
-                StorageWriteIntent.object_kind == StorageWriteIntentObjectKind.STAGING_READY,
-                StorageWriteIntent.object_key == staging_key,
-            )
-            .with_for_update()
-        )
-        if intent is None:
-            raise StorageWriteIntentError("Completed registration has no ready staging intent.")
-        if intent.state == StorageWriteIntentState.PURGED:
+        intents = await _staging_intents(session, staging_key, backend=backend)
+        ready = intents.get(StorageWriteIntentObjectKind.STAGING_READY)
+        if ready is None or ready.registration_operation_id != operation_id:
+            if completed:
+                raise StorageWriteIntentError("Completed registration has no ready staging intent.")
             return False
-        if intent.state == StorageWriteIntentState.PURGE_PENDING:
-            return True
-        if intent.state != StorageWriteIntentState.PUBLISHED:
-            raise StorageWriteIntentError("Completed registration staging object is not published.")
+        already_purged = ready.state == StorageWriteIntentState.PURGED
+        if not already_purged:
+            if not completed:
+                return False
+            if ready.state not in (
+                StorageWriteIntentState.PUBLISHED,
+                StorageWriteIntentState.PURGE_PENDING,
+            ):
+                raise StorageWriteIntentError(
+                    "Completed registration staging object is not published."
+                )
 
-        intent.state = StorageWriteIntentState.PURGE_PENDING
-        intent.purge_started_at = func.clock_timestamp()
-        return True
+        await account_for_incoming_staging(session, staging_key, incoming_size, backend=backend)
+        if ready.state == StorageWriteIntentState.PUBLISHED:
+            ready.state = StorageWriteIntentState.PURGE_PENDING
+            ready.purge_started_at = func.clock_timestamp()
+            await session.flush()
+        await lock_staging_accounting(session)
+        return not already_purged
 
 
 async def finish_registration_staging_cleanup(
@@ -271,6 +411,8 @@ async def finish_registration_staging_cleanup(
 
         intent.state = StorageWriteIntentState.PURGED
         intent.purged_at = func.clock_timestamp()
+        await session.flush()
+        await lock_staging_accounting(session)
 
 
 async def begin_registration_storage_write(
@@ -342,21 +484,25 @@ async def mark_registration_staging_missing(
     session: AsyncSession,
     staging_key: str,
     *,
+    incoming_size: int | None,
     backend: str = "local",
 ) -> None:
     _require_idle_session(session)
     async with session.begin():
+        await lock_staging_owner(session, staging_key, backend=backend)
+        await account_for_incoming_staging(session, staging_key, incoming_size, backend=backend)
         intents = await _staging_intents(session, staging_key, backend=backend)
         ready = intents.get(StorageWriteIntentObjectKind.STAGING_READY)
         if ready is None:
             raise StorageWriteIntentError("Ready staging intent is missing.")
-        if ready.state in (
+        if ready.state not in (
             StorageWriteIntentState.PURGE_PENDING,
             StorageWriteIntentState.PURGED,
         ):
-            return
-        ready.state = StorageWriteIntentState.PURGED
-        ready.purged_at = func.clock_timestamp()
+            ready.state = StorageWriteIntentState.PURGED
+            ready.purged_at = func.clock_timestamp()
+            await session.flush()
+        await lock_staging_accounting(session)
 
 
 async def mark_registration_storage_published(
@@ -406,7 +552,15 @@ async def attach_registration_intents(
         or ready is None
         or persistent.state != StorageWriteIntentState.PUBLISHED
         or ready.state not in (StorageWriteIntentState.PUBLISHED, StorageWriteIntentState.PURGED)
-        or (incoming is not None and incoming.state != StorageWriteIntentState.PURGED)
+        or (
+            incoming is not None
+            and incoming.state != StorageWriteIntentState.PURGED
+            # A leftover incoming link stays open once the ready copy is gone.
+            and not (
+                ready.state == StorageWriteIntentState.PURGED
+                and incoming.state == StorageWriteIntentState.RESERVED
+            )
+        )
     ):
         raise StorageWriteIntentError("Completed registration is missing published object intents.")
 
