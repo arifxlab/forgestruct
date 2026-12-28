@@ -107,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current verified Alembic head is `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current verified Alembic head is `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). It follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Logical storage quotas
 
@@ -450,6 +450,17 @@ Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Sto
 ## Durable storage-intent cutover and inventory
 
 Revision `d04e2bc597a1` backfills only objects discoverable from PostgreSQL rows: every `file_assets` storage location, every file-registration persistent key and ready-staging key regardless of operation status, and every XLSX-to-CSV deterministic output key (`str(transformation.id)`), including transformations without an output asset. Transformation output backfill uses the source asset's recorded storage backend. Registration-only and not-yet-produced transformation objects are marked `reserved`; an asset-backed object is marked `published`. These states describe relational intent and do not verify that bytes exist.
+
+Revision `c4e8a7d15b92` corrects the ready-staging intents that this backfill created. It changes data only:
+
+- **Size:** every unpurged ready-staging intent without a size gets the size stored on its registration, which was measured from the staged file at admission. Without it, one such intent makes the staging quota reject every new upload.
+- **State:** a `reserved` intent becomes `published` only if its registration is committed as `completed` and has a file that is not deleted. The registration worker then deletes the staged copy as described in [Interrupted staging cleanup after registration](#interrupted-staging-cleanup-after-registration). `published_at` is set to the registration's creation time, the latest moment at which the file can have been published.
+
+Registrations that are not completed keep their state and content; the worker publishes their intent when it processes them. The migration deletes no files. After the upgrade, expect `registration_staging_cleanup.pending_count` to start at the number of old completed registrations, including those whose staged copy is already gone, and to fall to zero as the worker closes them in batches.
+
+The size stays unknown for a file that was deleted before the upgrade, because its registration details were erased, and for staged objects that no registration owns. The purge operation of a deleted file deletes its staged copy and removes its intent. Use `--reconcile-sizes` for unowned objects that still exist. New uploads are rejected until no unknown size is left.
+
+Downgrading `c4e8a7d15b92` changes nothing, because the corrected values are also valid under the previous schema.
 
 The stable logical identity is `(backend, object_kind, object_key)`. A retry reuses that logical identity; lease generations/attempt counters are not encoded into the key. If a later design requires attempt-specific physical keys, each attempt must receive its own immutable intent rather than overwriting the key on this row.
 
