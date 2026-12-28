@@ -15,6 +15,9 @@ x-application-environment: &application-environment
   STORAGE_BACKEND: local
   STORAGE_LOCAL_PATH: /var/lib/forgestruct/storage
   STAGING_LOCAL_PATH: /var/lib/forgestruct/staging
+  MALWARE_SCANNER: clamd
+  CLAMD_HOST: clamav
+  CLAMD_PORT: "3310"
   VALIDATION_BROKER_TOKEN: ""
   VALIDATION_BROKER_TOKEN_FILE: ""
   VALIDATION_TOKEN_SECRET_FILE: ""
@@ -129,6 +132,9 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
+      # Registrations wait while the scanner loads its signatures, so the worker need not.
+      clamav:
+        condition: service_started
     healthcheck:
       test: ["CMD", "python", "-m", "backend.app.workers.healthcheck", "registration"]
       interval: 30s
@@ -137,11 +143,38 @@ services:
       start_period: 30s
     networks:
       - forgestruct-data
+      - forgestruct-scanner
     security_opt:
       - no-new-privileges:true
     tmpfs:
       - /tmp:rw,noexec,nosuid,nodev,size=256m
     stop_grace_period: 150s
+
+  # Scans every upload before it is published. It receives file content over the private scanner
+  # network only and mounts no ForgeStruct volume. The second network is for signature updates.
+  clamav:
+    image: clamav/clamav:1.5.5
+    restart: unless-stopped
+    deploy:
+      resources:
+        limits:
+          cpus: "2.0"
+          memory: 3G
+          pids: 128
+    volumes:
+      - ../clamav/clamd.conf:/etc/clamav/clamd.conf:ro
+      - clamav_data:/var/lib/clamav
+    healthcheck:
+      test: ["CMD-SHELL", "clamdcheck.sh"]
+      interval: 15s
+      timeout: 10s
+      retries: 3
+      start_period: 360s
+    networks:
+      - forgestruct-scanner
+      - forgestruct-scanner-updates
+    security_opt:
+      - no-new-privileges:true
 
   processing-worker:
     build:
@@ -205,7 +238,6 @@ services:
     build:
       context: ../..
       dockerfile: infrastructure/docker/Dockerfile.api
-    profiles: ["maintenance"]
     restart: unless-stopped
     deploy:
       resources:
@@ -225,6 +257,7 @@ services:
       - python
       - scripts/storage_write_intent_inventory.py
       - --record-orphans
+      - --record-run
       - --reconcile-sizes
       - --cleanup-orphans
       - --apply-cleanup
@@ -361,8 +394,14 @@ volumes:
   storage_data:
   staging_data:
   filesystem_gates_data:
+  clamav_data:
 
 networks:
+  forgestruct-scanner:
+    driver: bridge
+    internal: true
+  forgestruct-scanner-updates:
+    driver: bridge
   forgestruct-data:
     driver: bridge
     internal: true

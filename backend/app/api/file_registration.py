@@ -1,21 +1,19 @@
 import asyncio
 from collections.abc import AsyncIterator
-from datetime import datetime
 from typing import Annotated
 from uuid import UUID, uuid4
 
 from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, UploadFile, status
 from pydantic import BaseModel, ConfigDict
-from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.authorization import (
     require_file_asset_reader,
-    require_project_reader,
     require_project_writer,
 )
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.exception_reporting import describe_exception
+from backend.app.core.exceptions import PublicHTTPException
 from backend.app.core.logging import get_logger
 from backend.app.core.upload_admission import ProjectUploadRoute
 from backend.app.db.session import AsyncSessionFactory, get_db_session
@@ -32,6 +30,7 @@ from backend.app.services.file_registration import (
     ProjectNotFoundError,
 )
 from backend.app.services.file_registration_admission import (
+    BatchFileRejectedError,
     IdempotencyConflictError,
     InvalidIdempotencyKeyError,
     StagedObjectMetadataMismatchError,
@@ -39,6 +38,7 @@ from backend.app.services.file_registration_admission import (
     admit_file_registration,
     find_admitted_registration,
 )
+from backend.app.services.ingestion_batches import InvalidRelativePathError
 from backend.app.services.project_storage_quota import ProjectStorageQuotaError
 from backend.app.services.storage_write_intents import (
     mark_registration_staging_published,
@@ -65,6 +65,7 @@ class FileRegistrationResponse(BaseModel):
     id: UUID
     project_id: UUID
     ingestion_batch_id: UUID | None
+    relative_path: str | None
     status: FileRegistrationStatus
     idempotency_key: str
     original_filename: str
@@ -74,24 +75,6 @@ class FileRegistrationResponse(BaseModel):
     sha256: str
     storage_backend: str
     attempt_count: int
-
-
-class FileRegistrationStatusResponse(BaseModel):
-    model_config = ConfigDict(from_attributes=True)
-
-    id: UUID
-    project_id: UUID
-    ingestion_batch_id: UUID | None
-    status: FileRegistrationStatus
-    original_filename: str
-    size_bytes: int
-    sha256: str
-    attempt_count: int
-    recovery_count: int
-    last_recovered_at: datetime | None
-    last_error_code: str | None
-    created_at: datetime
-    updated_at: datetime
 
 
 def get_staging_backend(
@@ -188,6 +171,7 @@ async def register_project_file_endpoint(
     settings: Annotated[Settings, Depends(get_settings)],
     staging: Annotated[DurableStagingBackend, Depends(get_staging_backend)],
     ingestion_batch_id: Annotated[UUID | None, Form()] = None,
+    relative_path: Annotated[str | None, Form()] = None,
 ) -> FileRegistrationResponse:
     """Stage an upload and admit it as a durable registration operation."""
 
@@ -216,7 +200,6 @@ async def register_project_file_endpoint(
                 session,
                 staging_key,
                 size_bytes=metadata.size_bytes,
-                quota_bytes=settings.staging_total_quota_bytes,
             ),
         )
         # From here a committed operation may own the staged object. Only proof that none
@@ -235,6 +218,9 @@ async def register_project_file_endpoint(
                 declared_media_type=upload.content_type,
                 storage_project_quota_bytes=settings.storage_project_quota_bytes,
                 storage_total_quota_bytes=settings.storage_total_quota_bytes,
+                relative_path=relative_path,
+                batch_max_files=settings.batch_max_files,
+                batch_max_total_bytes=settings.batch_max_total_bytes,
             )
         except (FileRegistrationError, ProjectStorageQuotaError):
             # Admission rejects a request before it reaches COMMIT.
@@ -279,6 +265,16 @@ async def register_project_file_endpoint(
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,
             detail="Ingestion batch not found for this project.",
+        ) from None
+    except BatchFileRejectedError as error:
+        raise PublicHTTPException(
+            status.HTTP_409_CONFLICT, code="batch_file_rejected", message=str(error)
+        ) from None
+    except InvalidRelativePathError as error:
+        raise PublicHTTPException(
+            status.HTTP_422_UNPROCESSABLE_CONTENT,
+            code="invalid_relative_path",
+            message=str(error),
         ) from None
     except (
         ProjectArchivedError,
@@ -330,34 +326,6 @@ router.add_api_route(
     dependencies=[Depends(require_project_writer)],
     route_class_override=ProjectUploadRoute,
 )
-
-
-@router.get(
-    "/projects/{project_id}/file-registrations/{operation_id}",
-    response_model=FileRegistrationStatusResponse,
-    status_code=status.HTTP_200_OK,
-    dependencies=[Depends(require_project_reader)],
-)
-async def get_file_registration_status_endpoint(
-    project_id: UUID,
-    operation_id: UUID,
-    session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> FileRegistrationStatusResponse:
-    """Retrieve a registration operation belonging to the specified project."""
-
-    operation = await session.scalar(
-        select(FileRegistrationOperation).where(
-            FileRegistrationOperation.id == operation_id,
-            FileRegistrationOperation.project_id == project_id,
-        )
-    )
-    if operation is None:
-        raise HTTPException(
-            status_code=status.HTTP_404_NOT_FOUND,
-            detail="File registration operation not found for this project.",
-        ) from None
-
-    return FileRegistrationStatusResponse.model_validate(operation)
 
 
 @router.get(

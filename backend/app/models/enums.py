@@ -28,12 +28,14 @@ class IngestionStatus(StrEnum):
     PROCESSING = "processing"
     COMPLETED = "completed"
     FAILED = "failed"
+    CANCELLED = "cancelled"
 
 
 class FileAssetStatus(StrEnum):
     REGISTERED = "registered"
     AVAILABLE = "available"
     FAILED = "failed"
+    QUARANTINED = "quarantined"
     DELETED = "deleted"
 
 
@@ -44,6 +46,27 @@ class FileRegistrationStatus(StrEnum):
     COMPLETED = "completed"
     FAILED = "failed"
     NEEDS_ATTENTION = "needs_attention"
+    QUARANTINED = "quarantined"
+    DISCARDED = "discarded"
+
+
+class MalwareScanStatus(StrEnum):
+    NOT_SCANNED = "not_scanned"
+    CLEAN = "clean"
+    INFECTED = "infected"
+
+
+class RegistrationEventAction(StrEnum):
+    RETRY_REQUESTED = "retry_requested"
+    RESCAN_REQUESTED = "rescan_requested"
+    QUARANTINED = "quarantined"
+    DISCARDED = "discarded"
+    QUARANTINE_EXPIRED = "quarantine_expired"
+
+
+class StorageFindingKind(StrEnum):
+    MISSING_OBJECT = "missing_object"
+    CLEANUP_FAILED = "cleanup_failed"
 
 
 class ProcessingOperationType(StrEnum):

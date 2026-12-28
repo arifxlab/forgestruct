@@ -238,6 +238,15 @@ async def test_catalog_authorization_pagination_and_empty_results() -> None:
                 "status",
                 "created_at",
                 "updated_at",
+                "relative_path",
+                "detected_format",
+                "detected_media_type",
+                "file_category",
+                "extension_mismatch",
+                "scan_status",
+                "scan_engine",
+                "scan_signature",
+                "scanned_at",
             }
             assert first_page_payload["next_after_created_at"] is not None
             assert first_page_payload["next_after_id"] == str(file_ids[1])

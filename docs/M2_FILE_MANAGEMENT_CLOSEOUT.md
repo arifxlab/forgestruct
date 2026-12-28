@@ -1,5 +1,7 @@
 # M2 File Management Stabilization Closeout
 
+> Historical record of the December 15 stabilization. [`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md) describes the current scope and evidence.
+
 **Status:** In progress — not accepted as complete<br>
 **Updated:** 2026-12-15<br>
 **Baseline:** `ec90834c5a31a5df2f6b299760f2150be6667701`

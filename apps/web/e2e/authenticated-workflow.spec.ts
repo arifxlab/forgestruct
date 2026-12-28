@@ -1,4 +1,6 @@
-import { stat } from "node:fs/promises";
+import { mkdir, mkdtemp, rm, stat, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 import { expect, test, type Page } from "@playwright/test";
 
@@ -85,6 +87,70 @@ async function registerTransformationAsset(
     throw new Error(`Registered asset ${filename} was not listed in its project.`);
   }
   return { assetId, registrationId };
+}
+
+async function uploadFolder(page: Page): Promise<void> {
+  const parent = await mkdtemp(join(tmpdir(), "forgestruct-e2e-"));
+  try {
+    for (const site of ["north", "south"]) {
+      await mkdir(join(parent, "survey", site), { recursive: true });
+      await writeFile(join(parent, "survey", site, "readings.txt"), `Readings of the ${site} site.`);
+    }
+    await page.getByLabel("Select a folder").setInputFiles(join(parent, "survey"));
+    await page.getByRole("button", { name: "Upload 2 files" }).click();
+    await expect(page.getByText(/^2 of 2 files uploaded\./)).toBeVisible({ timeout: 60_000 });
+  } finally {
+    await rm(parent, { recursive: true });
+  }
+  await page.getByRole("link", { name: "View batch" }).click();
+  await expect(page.getByRole("heading", { name: "survey", exact: true })).toBeVisible();
+  const registrations = page.getByRole("list", { name: "File registrations" });
+  for (const site of ["north", "south"]) {
+    const item = registrations.getByRole("listitem").filter({ hasText: `survey/${site}/readings.txt` });
+    await expect(item.getByText("completed", { exact: true })).toBeVisible({ timeout: 120_000 });
+    await expect(item).toContainText("No malware found");
+  }
+}
+
+/** The scanner is real; its harmless test file is joined here so that nobody's antivirus reacts. */
+async function uploadMalwareAndDiscard(
+  page: Page,
+  projectId: string,
+  accessToken: string,
+): Promise<void> {
+  const eicar = ["X5O!P%@AP[4\\PZX54(P^)7CC)7}", "$EICAR-STANDARD-ANTIVIRUS-TEST-FILE!", "$H+H*"].join("");
+  await page.getByLabel("Select several files").setInputFiles([
+    { name: "harmless.txt", mimeType: "text/plain", buffer: Buffer.from("A harmless neighbour.") },
+    { name: "infected.txt", mimeType: "text/plain", buffer: Buffer.from(eicar) },
+  ]);
+  await page.getByRole("button", { name: "Upload 2 files" }).click();
+  await page.getByRole("link", { name: "View batch" }).click();
+  const registrations = page.getByRole("list", { name: "File registrations" });
+  const infected = registrations.getByRole("listitem").filter({ hasText: "infected.txt" });
+  await expect(infected.getByText("quarantined", { exact: true })).toBeVisible({ timeout: 120_000 });
+  await expect(infected).toContainText("Malware found: Eicar");
+  await expect(
+    registrations.getByRole("listitem").filter({ hasText: "harmless.txt" })
+      .getByText("completed", { exact: true }),
+  ).toBeVisible({ timeout: 120_000 });
+
+  const listing = await page.evaluate(async ({ targetProjectId, token }) => {
+    const response = await fetch(`/api/projects/${targetProjectId}/files`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    const payload = await response.json() as { items: Array<{ original_filename: string }> };
+    return payload.items.map((item) => item.original_filename);
+  }, { targetProjectId: projectId, token: accessToken });
+  expect(listing).toContain("harmless.txt");
+  expect(listing).not.toContain("infected.txt");
+
+  await infected.getByRole("button", { name: "Discard infected.txt" }).click();
+  await page.getByLabel(/^Reason/).fill("Browser acceptance");
+  await page.getByRole("button", { name: "Discard permanently" }).click();
+  await expect(infected.getByText("discarded", { exact: true })).toBeVisible();
+  await infected.getByRole("link", { name: "infected.txt" }).click();
+  await expect(page.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  await expect(page.getByText("Browser acceptance")).toBeVisible();
 }
 
 async function anonymousUploadStatus(
@@ -327,7 +393,7 @@ test("authenticates, verifies file roles and purge, and executes all registered 
   await expect(page.getByText("Status: completed", { exact: true })).toBeVisible({ timeout: 120_000 });
 
   await page.getByRole("link", { name: "Back to project files" }).click();
-  await expect(page.getByText("index.html", { exact: true })).toBeVisible();
+  await expect(page.getByRole("rowheader", { name: "index.html" })).toBeVisible();
   await page.getByLabel("Choose file").setInputFiles({
     name: "private-notes.txt",
     mimeType: "text/plain",
@@ -463,6 +529,17 @@ test("authenticates, verifies file roles and purge, and executes all registered 
     accessToken: ownerAccessToken,
   });
   expect(ownerResourceStatuses).toEqual([200, 200, 200]);
+  const originalDownload = page.waitForEvent("download");
+  await page.getByRole("button", { name: "Download private-notes.txt" }).click();
+  expect((await originalDownload).suggestedFilename()).toBe("private-notes.txt");
+  const projectFilesUrl = page.url();
+  await uploadFolder(page);
+  await page.getByRole("link", { name: "← Uploads and quarantine" }).click();
+  await page.getByRole("link", { name: "← Project files" }).click();
+  await expect(page).toHaveURL(projectFilesUrl);
+  await expect(page.getByRole("rowheader", { name: "survey/north/readings.txt" })).toBeVisible();
+  await uploadMalwareAndDiscard(page, projectId, ownerAccessToken);
+  await page.getByRole("link", { name: "Back to project files" }).click();
   const csvSource = await registerTransformationAsset(
     page,
     projectId,

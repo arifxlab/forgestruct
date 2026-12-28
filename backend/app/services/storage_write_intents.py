@@ -238,9 +238,15 @@ async def mark_registration_staging_published(
     staging_key: str,
     *,
     size_bytes: int,
-    quota_bytes: int = DEFAULT_STAGING_TOTAL_QUOTA_BYTES,
     backend: str = "local",
 ) -> None:
+    """Record that a complete staged object exists under its earlier reservation.
+
+    The aggregate quota is enforced only when bytes are reserved. Publication cannot add usage,
+    because an upload may not exceed its reservation, so a quota that was lowered or became
+    unknown since then must not reject content that was already admitted.
+    """
+
     if isinstance(size_bytes, bool) or not isinstance(size_bytes, int) or size_bytes < 0:
         raise ValueError("Published staging size must be a non-negative integer.")
     _require_idle_session(session)
@@ -255,6 +261,14 @@ async def mark_registration_staging_published(
             StorageWriteIntentState.PURGED,
         ):
             raise StorageWriteIntentError("Ready staging intent is already closed.")
+        # The worker compares an owned object with its registration, so a changed file is only
+        # recorded at its true size here.
+        if (
+            ready.registration_operation_id is None
+            and ready.size_bytes is not None
+            and size_bytes > ready.size_bytes
+        ):
+            raise StorageWriteIntentError("Staged content exceeds its reservation.")
 
         ready.size_bytes = size_bytes
         if incoming is not None:
@@ -269,11 +283,7 @@ async def mark_registration_staging_published(
         ready.state = StorageWriteIntentState.PUBLISHED
         ready.published_at = func.clock_timestamp()
         await session.flush()
-        await ensure_staging_storage_capacity(
-            session,
-            additional_bytes=0,
-            quota_bytes=quota_bytes,
-        )
+        await lock_staging_accounting(session)
 
 
 async def settle_registration_staging_cleanup(

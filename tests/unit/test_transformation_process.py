@@ -314,9 +314,10 @@ async def test_wall_clock_timeout_terminates_and_reaps_child(
     plan, request = _case(CSV_TO_JSON_TRANSFORMATION_ID)
     started = tmp_path / "timeout-started"
     completed = tmp_path / "timeout-completed"
+    # The limit leaves a slow computer enough time to start the child process.
     script = (
         "import pathlib,sys,time; pathlib.Path(sys.argv[1]).write_text('started'); "
-        "time.sleep(0.5); pathlib.Path(sys.argv[2]).write_text('completed')"
+        "time.sleep(4); pathlib.Path(sys.argv[2]).write_text('completed')"
     )
     monkeypatch.setattr(
         transformation_process,
@@ -328,11 +329,11 @@ async def test_wall_clock_timeout_terminates_and_reaps_child(
         await execute_transformation_in_sandbox(
             plan,
             request,
-            settings=_settings(processing_transformation_timeout_seconds=0.1),
+            settings=_settings(processing_transformation_timeout_seconds=2),
         )
 
     assert started.is_file()
-    await asyncio.sleep(0.6)
+    await asyncio.sleep(2.5)
     assert not completed.exists()
 
 

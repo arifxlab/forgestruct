@@ -8,7 +8,7 @@ import pytest
 from backend.app.core.authorization import require_project_reader
 from backend.app.db.session import get_db_session
 from backend.app.main import app
-from backend.app.models.enums import FileRegistrationStatus
+from backend.app.models.enums import FileRegistrationStatus, MalwareScanStatus
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -50,11 +50,24 @@ def test_file_registration_status_returns_operation_for_project(
         attempt_count=2,
         recovery_count=0,
         last_recovered_at=None,
+        next_attempt_at=None,
         last_error_code="temporary_failure",
+        last_error="A temporary failure.",
+        relative_path="docs/report.txt",
+        detected_format="txt",
+        detected_media_type="text/plain",
+        file_category="text",
+        extension_mismatch=False,
+        scan_status=MalwareScanStatus.CLEAN,
+        scan_engine="ClamAV 1.5.5/1/date",
+        scan_signature=None,
+        scanned_at=created_at,
         created_at=created_at,
         updated_at=updated_at,
     )
     session.scalar.return_value = operation
+    asset_id = uuid4()
+    session.execute.return_value = [(operation_id, asset_id)]
 
     response = test_client.get(f"/projects/{project_id}/file-registrations/{operation_id}")
 
@@ -70,7 +83,19 @@ def test_file_registration_status_returns_operation_for_project(
         "attempt_count": 2,
         "recovery_count": 0,
         "last_recovered_at": None,
+        "next_attempt_at": None,
         "last_error_code": "temporary_failure",
+        "last_error": "A temporary failure.",
+        "file_asset_id": str(asset_id),
+        "relative_path": "docs/report.txt",
+        "detected_format": "txt",
+        "detected_media_type": "text/plain",
+        "file_category": "text",
+        "extension_mismatch": False,
+        "scan_status": "clean",
+        "scan_engine": "ClamAV 1.5.5/1/date",
+        "scan_signature": None,
+        "scanned_at": created_at.isoformat().replace("+00:00", "Z"),
         "created_at": created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": updated_at.isoformat().replace("+00:00", "Z"),
     }

@@ -214,6 +214,11 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
             "pending_count": 3,
             "oldest_pending_age_seconds": 712.5,
         },
+        "discarded_registration_objects": 5,
+        "storage_reconciliation": {
+            "last_run_age_seconds": 60.5,
+            "open_findings": {"missing_object": 2, "cleanup_failed": 0},
+        },
         "worker_processes": {
             "by_type": {
                 "registration": {
@@ -244,6 +249,9 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
     assert "forgestruct_processing_expired_leases_30d 1" in text
     assert "forgestruct_registration_staging_cleanup_pending 3" in text
     assert "forgestruct_registration_staging_cleanup_oldest_age_seconds 712.5" in text
+    assert "forgestruct_discarded_registration_objects_pending 5" in text
+    assert "forgestruct_storage_reconciliation_last_run_age_seconds 60.5" in text
+    assert 'forgestruct_storage_findings_open{kind="missing_object"} 2' in text
     assert "private-worker-id" not in text
     assert health._escape_prometheus_label('quote" newline\n slash\\') == (
         'quote\\" newline\\n slash\\\\'

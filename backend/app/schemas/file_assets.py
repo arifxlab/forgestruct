@@ -3,10 +3,24 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict
 
-from backend.app.models.enums import FileAssetStatus
+from backend.app.models.enums import FileAssetStatus, MalwareScanStatus
 
 
-class FileAssetResponse(BaseModel):
+class FileInspectionFields(BaseModel):
+    """What the content itself showed. A null format means that it was never inspected."""
+
+    relative_path: str | None
+    detected_format: str | None
+    detected_media_type: str | None
+    file_category: str | None
+    extension_mismatch: bool | None
+    scan_status: MalwareScanStatus
+    scan_engine: str | None
+    scan_signature: str | None
+    scanned_at: datetime | None
+
+
+class FileAssetResponse(FileInspectionFields):
     model_config = ConfigDict(from_attributes=True)
 
     id: UUID

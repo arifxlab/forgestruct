@@ -11,6 +11,9 @@ import {
   getStoredFilePurgeOperations,
   rememberFilePurgeOperation,
 } from "@/features/files/file-purge-tracking";
+import { BatchUploadPanel } from "@/features/files/batch-upload-panel";
+import { describeFormat, describeScan } from "@/features/files/inspection";
+import { saveDownload } from "@/features/csv-export/download";
 import { useProjectAccess } from "@/features/projects/use-project-access";
 import { AIAnalysisPanel } from "@/features/ai/ai-analysis-panel";
 import { ProjectSearchPanel } from "@/features/search/project-search-panel";
@@ -137,6 +140,10 @@ export function ProjectFilesPage() {
       );
     },
   });
+  const download = useMutation({
+    mutationFn: (file: FileAsset) => filesApi.download(file.id),
+    onSuccess: ({ blob }, file) => saveDownload({ blob, filename: file.original_filename }),
+  });
   const projectInventory = useMutation({
     mutationFn: (fileAssetId: string) => filesApi.startProjectInventory(fileAssetId),
     onSuccess: (operation, fileAssetId) => {
@@ -252,6 +259,12 @@ export function ProjectFilesPage() {
       <div>
         <h1 className="text-2xl font-semibold tracking-tight">{project?.name ?? "Project files"}</h1>
         <p className="mt-1 text-sm text-muted-foreground">Registered files in this project.</p>
+        <Link
+          className="mt-2 inline-flex text-sm font-medium text-primary underline-offset-4 hover:underline"
+          to={`/workspaces/${workspaceId}/projects/${projectId}/registrations`}
+        >
+          Uploads and quarantine
+        </Link>
       </div>
       {isViewer && (
         <p className="rounded-md bg-muted p-3 text-sm text-muted-foreground" role="status">
@@ -368,6 +381,8 @@ export function ProjectFilesPage() {
           {upload.isError && <ErrorState error={upload.error} onRetry={retryUpload} />}
         </section>
       )}
+      {canWrite && <BatchUploadPanel key={projectId} projectId={projectId} workspaceId={workspaceId} />}
+      {download.isError && <ErrorState error={download.error} />}
       {extraction.isError && <ErrorState error={extraction.error} onRetry={retryExtraction} />}
       {projectInventory.isError && (
         <ErrorState
@@ -401,13 +416,21 @@ export function ProjectFilesPage() {
                 {files.data.items.map((file) => (
                   <tr key={file.id}>
                     <th className="max-w-xs break-words px-4 py-3 font-medium text-foreground" scope="row">
-                      {file.original_filename}
+                      {file.relative_path ?? file.original_filename}
                       <details className="mt-1 text-xs">
                         <summary className="cursor-pointer font-normal text-primary underline-offset-4 hover:underline">File details</summary>
                         <dl className="mt-2 space-y-1 rounded-md border border-border bg-background p-2 font-normal">
                           <div><dt className="text-muted-foreground">File ID</dt><dd className="break-all font-mono">{file.id}</dd></div>
                           <div><dt className="text-muted-foreground">SHA-256</dt><dd className="break-all font-mono">{file.sha256}</dd></div>
                           <div><dt className="text-muted-foreground">Declared media type</dt><dd className="break-all">{file.declared_media_type ?? "Not provided"}</dd></div>
+                          <div>
+                            <dt className="text-muted-foreground">Identified format</dt>
+                            <dd>
+                              {describeFormat(file)}
+                              {file.extension_mismatch && " · does not match the file extension"}
+                            </dd>
+                          </div>
+                          <div><dt className="text-muted-foreground">Malware scan</dt><dd>{describeScan(file)}</dd></div>
                           <div><dt className="text-muted-foreground">Project ID</dt><dd className="break-all font-mono">{projectId}</dd></div>
                         </dl>
                       </details>
@@ -424,6 +447,17 @@ export function ProjectFilesPage() {
                         >
                           Activity
                         </Link>
+                        {file.status === "available" && (
+                          <Button
+                            aria-label={`Download ${file.original_filename}`}
+                            disabled={download.isPending}
+                            onClick={() => download.mutate(file)}
+                            type="button"
+                            variant="outline"
+                          >
+                            Download
+                          </Button>
+                        )}
                         {canWrite && file.status === "available" && getExtractionKind(file.original_extension) ? (
                           <Button
                             disabled={extraction.isPending}

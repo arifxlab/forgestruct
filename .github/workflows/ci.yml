@@ -489,22 +489,40 @@ jobs:
             -e BROWSER_E2E_SECOND_PASSWORD="$BROWSER_E2E_SECOND_PASSWORD" \
             -e BROWSER_E2E_WORKSPACE_NAME="$BROWSER_E2E_WORKSPACE_NAME" \
             api python -m scripts.provision_browser_e2e_account
+      - name: Prove detection with the real malware scanner and its configuration
+        id: verify_malware_scanner
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" up --detach --no-recreate --wait --wait-timeout 420 clamav
+          docker compose --file "$compose_file" exec -T registration-worker \
+            python -m scripts.verify_malware_scanner \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
       - name: Type-check browser tests
         id: typecheck_browser
         run: npm run typecheck:e2e --prefix apps/web
       - name: Run authenticated browser workflow against live services
         id: run_browser_tests
         run: npm run test:e2e --prefix apps/web
-      - name: Smoke-test storage reconciliation without deleting objects
+      - name: Reconcile storage and delete only a planted orphan
         id: storage_reconciliation_smoke
         run: |
           set -euo pipefail
           compose_file=infrastructure/docker/docker-compose.yml
-          docker compose --file "$compose_file" --profile maintenance run --rm --no-deps \
-            storage-reconciliation python scripts/storage_write_intent_inventory.py \
+          report=apps/web/artifacts/test-reports/browser-e2e/environment.txt
+          orphan=/var/lib/forgestruct/storage/00000000-0000-4000-8000-00000000e2e0
+          in_reconciler() {
+            docker compose --file "$compose_file" run --rm --no-deps -T storage-reconciliation "$@"
+          }
+          in_reconciler python scripts/storage_write_intent_inventory.py \
             --record-orphans --reconcile-sizes --cleanup-orphans \
-            --minimum-age-seconds 86400 \
-            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
+            --minimum-age-seconds 86400 | tee -a "$report"
+          in_reconciler python -c "import pathlib; pathlib.Path('$orphan').write_bytes(b'orphan')"
+          in_reconciler python scripts/storage_write_intent_inventory.py \
+            --record-orphans --record-run --reconcile-sizes --cleanup-orphans --apply-cleanup \
+            --minimum-age-seconds 0 | tee "$RUNNER_TEMP/reconciliation.txt" | tee -a "$report"
+          grep -Fxq 'Run recorded with confirmed missing objects: 0' "$RUNNER_TEMP/reconciliation.txt"
+          in_reconciler python -c "import pathlib, sys; sys.exit(pathlib.Path('$orphan').exists())"
       - name: Require exactly one fully passed browser journey
         id: verify_browser_junit
         if: always()
@@ -538,7 +556,7 @@ jobs:
           set -euo pipefail
           cleanup_status=0
           if [[ "$DOCKER_PREFLIGHT_OUTCOME" == "success" ]]; then
-            docker compose --file infrastructure/docker/docker-compose.yml --profile maintenance down \
+            docker compose --file infrastructure/docker/docker-compose.yml down \
               --volumes --remove-orphans \
               || cleanup_status=$?
           fi
@@ -555,6 +573,7 @@ jobs:
           MIGRATION_OUTCOME: ${{ steps.migrate_database.outcome }}
           APPLICATION_OUTCOME: ${{ steps.start_application.outcome }}
           TYPECHECK_OUTCOME: ${{ steps.typecheck_browser.outcome }}
+          SCANNER_OUTCOME: ${{ steps.verify_malware_scanner.outcome }}
           TEST_OUTCOME: ${{ steps.run_browser_tests.outcome }}
           RECONCILIATION_OUTCOME: ${{ steps.storage_reconciliation_smoke.outcome }}
           REPORT_OUTCOME: ${{ steps.verify_browser_junit.outcome }}
@@ -568,12 +587,13 @@ jobs:
             echo "- Database migrations: ${MIGRATION_OUTCOME}"
             echo "- Real API, workers, broker, and web application: ${APPLICATION_OUTCOME}"
             echo "- Browser test type-check: ${TYPECHECK_OUTCOME}"
+            echo "- Real malware scanner detection: ${SCANNER_OUTCOME}"
             echo "- Authenticated journey: ${TEST_OUTCOME}"
-            echo "- Non-destructive storage-reconciliation smoke: ${RECONCILIATION_OUTCOME}"
+            echo "- Storage reconciliation with a planted orphan: ${RECONCILIATION_OUTCOME}"
             echo "- JUnit exactly-one-passed gate: ${REPORT_OUTCOME}"
             echo "- Scoped teardown: ${CLEANUP_OUTCOME}"
-            if [[ "$TEST_OUTCOME" == "success" && "$RECONCILIATION_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
-              echo '- Result: **PASS — browser journey and non-destructive reconciliation smoke passed; JUnit reports no skip or failure**'
+            if [[ "$SCANNER_OUTCOME" == "success" && "$TEST_OUTCOME" == "success" && "$RECONCILIATION_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
+              echo '- Result: **PASS — malware scanner, browser journey and storage reconciliation passed; JUnit reports no skip or failure**'
             else
               echo '- Result: **NOT ACCEPTED — setup, browser assertions, reconciliation smoke, JUnit gate, or cleanup failed; inspect the retained report and traces**'
             fi

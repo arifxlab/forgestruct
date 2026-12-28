@@ -67,6 +67,8 @@ def registration_client(
         storage_project_quota_bytes=10737418240,
         storage_total_quota_bytes=1099511627776,
         staging_total_quota_bytes=2147483648,
+        batch_max_files=1000,
+        batch_max_total_bytes=5368709120,
         storage_backend="local",
     )
     app.dependency_overrides[get_staging_backend] = lambda: staging
@@ -100,6 +102,7 @@ def make_operation(project_id: UUID, staging_key: str) -> SimpleNamespace:
         id=uuid4(),
         project_id=project_id,
         ingestion_batch_id=None,
+        relative_path=None,
         status=FileRegistrationStatus.PENDING,
         idempotency_key="request-key",
         original_filename="report.txt",

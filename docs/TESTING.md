@@ -63,9 +63,13 @@ tests/
 │   ├── test_file_registration_claim_integration.py
 │   ├── test_file_registration_completion_integration.py
 │   ├── test_file_registration_failure_integration.py
-│   ├── test_file_registration_integration.py
+│   ├── test_ingestion_batches_integration.py
 │   ├── test_file_registration_lease_integration.py
 │   ├── test_file_registration_worker_integration.py
+│   ├── test_registration_quarantine_integration.py
+│   ├── test_registration_quota_lifecycle_integration.py
+│   ├── test_registration_recovery_integration.py
+│   ├── test_storage_consistency_integration.py
 │   ├── test_pdf_lifecycle_api_integration.py
 │   └── test_pdf_processing_integration.py
 └── ...

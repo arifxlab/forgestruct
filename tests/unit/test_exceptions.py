@@ -1,6 +1,6 @@
 import logging
 
-from backend.app.core.exceptions import register_exception_handlers
+from backend.app.core.exceptions import PublicHTTPException, register_exception_handlers
 from backend.app.core.request_context import RequestContextMiddleware
 from backend.app.main import app as production_app
 from fastapi import FastAPI, HTTPException
@@ -23,6 +23,10 @@ def create_test_app(*, request_context: bool = False) -> FastAPI:
             status_code=404,
             detail="Sensitive internal information",
         )
+
+    @application.get("/public-error")
+    async def raise_public_error() -> None:
+        raise PublicHTTPException(409, code="batch_file_rejected", message="The batch is full.")
 
     @application.get("/failure")
     async def raise_unexpected_error() -> None:
@@ -51,6 +55,14 @@ def test_http_exception_returns_standard_error_response() -> None:
     }
 
     assert "Sensitive internal information" not in response.text
+
+
+def test_only_a_public_exception_shows_its_message() -> None:
+    with TestClient(create_test_app()) as client:
+        response = client.get("/public-error")
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "batch_file_rejected"
+    assert response.json()["error"]["message"] == "The batch is full."
 
 
 def test_validation_exception_returns_structured_details() -> None:

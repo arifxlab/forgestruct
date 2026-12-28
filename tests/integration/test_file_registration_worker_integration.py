@@ -137,7 +137,6 @@ async def stage_with_intents(
         session,
         staging_key,
         size_bytes=staged.size_bytes,
-        quota_bytes=staging_quota_bytes,
     )
     return staged
 

@@ -134,7 +134,8 @@ Accepts a multipart upload using the `upload` field.
 The endpoint also supports:
 
 - `Idempotency-Key` header.
-- Optional `ingestion_batch_id`.
+- Optional `ingestion_batch_id` and `relative_path` for multi-file and folder uploads.
+- Malware scanning with quarantine, and format identification from the content.
 - Configured maximum upload size.
 - Durable staging before registration admission.
 
@@ -383,7 +384,7 @@ PR #59 main run [51962366815](https://github.com/arifxlab/forgestruct/actions/ru
 - Authenticated project-scoped TXT search coverage for owners and viewers, including 404 denial after membership revocation and for an unrelated workspace owner.
 - Optional provider-independent Gemini AI analysis with structured evidence, authenticated APIs, and project-files UI.
 - Linux parser/transformation process isolation and logical project/aggregate persistent-storage plus staging-reservation quotas.
-- Opt-in Compose maintenance profile for scheduled local size reconciliation and age-gated orphan cleanup, guarded by filesystem gates and the coordinated-backup quiescence check.
+- Scheduled local storage reconciliation with recorded findings and age-gated orphan cleanup, guarded by filesystem gates and the coordinated-backup quiescence check.
 - Coordinated database/storage/staging backup sets with disposable restore verification in CI.
 - S3-compatible backup-set publication/download verified against an isolated emulator; production bucket/KMS policy remains operator-managed.
 - Dry-run-first retention pruning for verified backup sets with a configurable minimum keep count.

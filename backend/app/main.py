@@ -15,6 +15,7 @@ from backend.app.api.file_activity import router as file_activity_router
 from backend.app.api.file_content import router as file_content_router
 from backend.app.api.file_registration import router as file_registration_router
 from backend.app.api.health import router as health_router
+from backend.app.api.ingestion_batches import router as ingestion_batches_router
 from backend.app.api.modernization import router as modernization_router
 from backend.app.api.pdf_extraction import router as pdf_extraction_router
 from backend.app.api.processing_operations import router as processing_operations_router
@@ -23,6 +24,11 @@ from backend.app.api.project_files import router as project_files_router
 from backend.app.api.project_inventory import router as project_inventory_router
 from backend.app.api.project_search import router as project_search_router
 from backend.app.api.reconstruction import router as reconstruction_router
+from backend.app.api.registration_recovery import (
+    platform_router as registration_operations_router,
+)
+from backend.app.api.registration_recovery import router as registration_recovery_router
+from backend.app.api.storage_operations import router as storage_operations_router
 from backend.app.api.transformation_capabilities import router as transformation_capabilities_router
 from backend.app.api.transformations import router as transformations_router
 from backend.app.api.txt_extraction import router as txt_extraction_router
@@ -72,6 +78,13 @@ app.include_router(workspace_catalog_router, prefix="/workspaces")
 app.include_router(workspace_memberships_router, prefix="/workspaces")
 
 app.include_router(file_registration_router)
+app.include_router(registration_recovery_router)
+app.include_router(ingestion_batches_router)
+app.include_router(
+    registration_operations_router,
+    prefix="/platform/file-registrations",
+)
+app.include_router(storage_operations_router, prefix="/platform/storage")
 app.include_router(project_deletion_router)
 app.include_router(ai_analyses_router, prefix="/ai")
 app.include_router(project_files_router)

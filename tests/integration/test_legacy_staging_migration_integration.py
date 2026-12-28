@@ -88,10 +88,19 @@ from sqlalchemy.pool import NullPool
 
 BEFORE_STORAGE_INTENTS = "f3c1a8d7e942"
 BEFORE_LEGACY_STAGING_BACKFILL = "b7e91f36c4ad"
+LEGACY_STAGING_BACKFILL = "c4e8a7d15b92"
 CONTENT = b"content staged before the upgrade"
 SHA256 = hashlib.sha256(CONTENT).hexdigest()
+# Older releases knew neither quarantine nor discarding.
 INCOMPLETE_STATUSES = tuple(
-    status for status in FileRegistrationStatus if status != FileRegistrationStatus.COMPLETED
+    status
+    for status in FileRegistrationStatus
+    if status
+    not in (
+        FileRegistrationStatus.COMPLETED,
+        FileRegistrationStatus.QUARANTINED,
+        FileRegistrationStatus.DISCARDED,
+    )
 )
 
 
@@ -542,15 +551,17 @@ async def test_completion_that_is_not_committed_during_the_upgrade_keeps_its_con
     await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL)
 
     async with legacy.sessions() as completing, asyncio.timeout(60):
-        operation = await completing.get(FileRegistrationOperation, operation_id)
-        assert operation is not None
-        operation.status = FileRegistrationStatus.COMPLETED
-        await completing.flush()
+        await completing.execute(
+            text("UPDATE file_registration_operations SET status = 'completed' WHERE id = :id"),
+            {"id": operation_id},
+        )
 
-        await legacy.migrate("head")
+        # Later revisions alter this table, so they wait for the open transaction instead.
+        await legacy.migrate(LEGACY_STAGING_BACKFILL)
 
         assert (await legacy.recover()).claimed_count == 0
         await completing.rollback()
+    await legacy.migrate("head")
 
     assert (await legacy.recover()).claimed_count == 0
     assert (await legacy.operation(operation_id)).status == FileRegistrationStatus.PENDING
@@ -604,7 +615,7 @@ async def test_size_of_a_file_deleted_before_the_upgrade_is_not_invented(
 async def test_backfill_leaves_current_intents_alone_and_can_be_reapplied(
     legacy: LegacyDatabase,
 ) -> None:
-    await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL)
+    await legacy.migrate("head")
     pending = await legacy.admit_new_upload()
     cleaned, interrupted = [(await legacy.admit_new_upload()).id for _ in range(2)]
     assert pending.staging_key is not None
@@ -636,7 +647,6 @@ async def test_backfill_leaves_current_intents_alone_and_can_be_reapplied(
     async with legacy.engine.connect() as connection:
         before = (await connection.execute(snapshot)).all()
 
-    await legacy.migrate("head")
     await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL, downgrade=True)
     await legacy.migrate("head")
 
@@ -1517,3 +1527,92 @@ async def test_project_deletion_removes_the_leftover_of_an_unfinished_old_regist
     assert await legacy.staging_intents(operation_id) == {}
     assert legacy.staged_content(operation_id) is None
     assert not legacy.incoming_path(operation_id).exists()
+
+
+@pytest.mark.asyncio
+async def test_file_management_upgrade_keeps_old_rows_and_can_be_reverted(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file()
+    await legacy.migrate(LEGACY_STAGING_BACKFILL)
+    rows = text(
+        "SELECT o.status, o.sha256, a.status, a.sha256, a.storage_key "
+        "FROM file_registration_operations o JOIN file_assets a "
+        "ON a.registration_operation_id = o.id"
+    )
+    async with legacy.engine.connect() as connection:
+        before = (await connection.execute(rows)).all()
+    for _ in range(2):
+        await legacy.migrate("head")
+        async with legacy.engine.connect() as connection:
+            assert (await connection.execute(rows)).all() == before
+            # An old file is never presented as clean.
+            assert await connection.scalar(text("SELECT scan_status FROM file_assets")) == (
+                "not_scanned"
+            )
+        await legacy.migrate(LEGACY_STAGING_BACKFILL, downgrade=True)
+    async with legacy.engine.connect() as connection:
+        assert (await connection.execute(rows)).all() == before
+    assert (await legacy.asset_id(operation_id)) == asset_id
+
+
+@pytest.mark.asyncio
+async def test_downgrade_refuses_to_release_quarantined_content(legacy: LegacyDatabase) -> None:
+    operation_id = await legacy.add_registration(FileRegistrationStatus.PENDING)
+    await legacy.migrate("head")
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE file_registration_operations SET status = 'quarantined', "
+                "scan_status = 'infected', scan_engine = 'ClamAV', scan_signature = 'Eicar', "
+                "scanned_at = now() WHERE id = :id"
+            ),
+            {"id": operation_id},
+        )
+    with pytest.raises(RuntimeError, match="Quarantined"):
+        await legacy.migrate(LEGACY_STAGING_BACKFILL, downgrade=True)
+    assert (await legacy.operation(operation_id)).status == FileRegistrationStatus.QUARANTINED
+
+
+@pytest.mark.asyncio
+async def test_project_deletion_removes_batches_events_and_quarantined_content(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id = await legacy.add_registration(FileRegistrationStatus.PENDING)
+    await legacy.migrate("head")
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "INSERT INTO ingestion_batches (id, project_id, source_type, status) "
+                "VALUES (:id, :project_id, 'directory', 'processing')"
+            ),
+            {"id": operation_id, "project_id": legacy.project_id},
+        )
+        await connection.execute(
+            text(
+                "UPDATE file_registration_operations SET status = 'quarantined', "
+                "scan_status = 'infected', scan_engine = 'ClamAV', scan_signature = 'Eicar', "
+                "scanned_at = now(), ingestion_batch_id = :id, relative_path = 'a/old.txt' "
+                "WHERE id = :id"
+            ),
+            {"id": operation_id},
+        )
+        await connection.execute(
+            text(
+                "INSERT INTO registration_events "
+                "(id, operation_id, project_id, action, previous_status, new_status) "
+                "VALUES (gen_random_uuid(), :id, :project_id, 'quarantined', 'processing', "
+                "'quarantined')"
+            ),
+            {"id": operation_id, "project_id": legacy.project_id},
+        )
+    async with legacy.sessions() as session:
+        await request_project_deletion(session, legacy.project_id)
+    claim = await legacy.claim(ProcessingOperationType.PROJECT_PURGE)
+
+    await purge_project(claim, legacy.sessions, legacy.settings)
+
+    assert legacy.staged_content(operation_id) is None
+    async with legacy.engine.connect() as connection:
+        for table in ("ingestion_batches", "file_registration_operations", "registration_events"):
+            assert await connection.scalar(text(f"SELECT count(*) FROM {table}")) == 0, table

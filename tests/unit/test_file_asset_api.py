@@ -8,7 +8,7 @@ import pytest
 from backend.app.core.authorization import require_file_asset_reader
 from backend.app.db.session import get_db_session
 from backend.app.main import app
-from backend.app.models.enums import FileAssetStatus
+from backend.app.models.enums import FileAssetStatus, MalwareScanStatus
 from backend.app.models.file_asset import FileAsset
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -54,6 +54,15 @@ def test_get_file_asset_returns_public_metadata(
         status=FileAssetStatus.AVAILABLE,
         created_at=created_at,
         updated_at=updated_at,
+        relative_path="docs/report.txt",
+        detected_format="txt",
+        detected_media_type="text/plain",
+        file_category="text",
+        extension_mismatch=False,
+        scan_status=MalwareScanStatus.CLEAN,
+        scan_engine="ClamAV 1.5.5/1/date",
+        scan_signature=None,
+        scanned_at=created_at,
         storage_backend="local",
         storage_key="private/object/key",
     )
@@ -73,6 +82,15 @@ def test_get_file_asset_returns_public_metadata(
         "size_bytes": 7,
         "sha256": "a" * 64,
         "status": FileAssetStatus.AVAILABLE.value,
+        "relative_path": "docs/report.txt",
+        "detected_format": "txt",
+        "detected_media_type": "text/plain",
+        "file_category": "text",
+        "extension_mismatch": False,
+        "scan_status": "clean",
+        "scan_engine": "ClamAV 1.5.5/1/date",
+        "scan_signature": None,
+        "scanned_at": created_at.isoformat().replace("+00:00", "Z"),
         "created_at": created_at.isoformat().replace("+00:00", "Z"),
         "updated_at": updated_at.isoformat().replace("+00:00", "Z"),
     }

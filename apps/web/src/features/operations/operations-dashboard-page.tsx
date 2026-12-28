@@ -14,6 +14,10 @@ import { useAuth } from "@/auth/auth-context";
 import { EmptyState, ErrorState, LoadingState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import {
+  RegistrationOperationsCard,
+  StorageFindingsCard,
+} from "@/features/operations/storage-panels";
 import { getProcessingFailureGuidance } from "@/features/processing/failure-guidance";
 
 const statuses: WorkerOperationStatus[] = [
@@ -238,6 +242,9 @@ export function OperationsDashboardPage() {
           </Card>
         </>
       )}
+
+      <RegistrationOperationsCard />
+      <StorageFindingsCard />
 
       <Card>
         <CardHeader><CardTitle>Operations</CardTitle></CardHeader>

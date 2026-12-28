@@ -130,7 +130,7 @@ The coordinated backup set contains a PostgreSQL custom-format dump, `storage_da
 Run each command from the repository root with the deployment's exact Compose project and protected environment file configured. Keep application writers stopped until the backup verifies; only run the final `up` command after the verification succeeds. If any earlier command fails, do not treat the bundle as usable.
 
 ```powershell
-docker compose --profile ops --profile maintenance -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
+docker compose --profile ops -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
 uv run python scripts/database_backup.py backup-set --output-directory D:\forgestruct-backups\forgestruct-20261224
 uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\forgestruct-20261224
 docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
@@ -175,7 +175,7 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T postgres psql
 
 ## 8. File persistence and storage reconciliation
 
-Original uploads and generated artifacts are permanent objects under the `storage_data` named volume. Staging objects use `staging_data`; temporary parser material belongs in ephemeral scratch paths. The API, both workers, and optional storage-reconciliation service mount the same storage, staging, and filesystem-gate volumes so cross-process locks protect shared filesystem transitions. Recreating containers preserves named volumes; `docker compose down` preserves them, while `docker compose down -v` deletes them.
+Original uploads and generated artifacts are permanent objects under the `storage_data` named volume. Staging objects use `staging_data`; temporary parser material belongs in ephemeral scratch paths. The API, both workers, and storage-reconciliation service mount the same storage, staging, and filesystem-gate volumes so cross-process locks protect shared filesystem transitions. Recreating containers preserves named volumes; `docker compose down` preserves them, while `docker compose down -v` deletes them.
 
 Run a read-only inventory first:
 
@@ -185,12 +185,11 @@ docker compose -f infrastructure/docker/docker-compose.yml exec -T api python sc
 
 The command reports untracked objects, missing published objects/assets, unclassified paths, and cleanup candidates; default mode makes no database changes and deletes nothing. `--reconcile-sizes` and `--record-orphans` update database metadata, while `--cleanup-orphans` only previews eligible deletion unless paired with `--apply-cleanup`. Cleanup rechecks references while holding object gates and honors `--minimum-age-seconds` (one day by default). Preserve inventory output in the change record before applying one-shot cleanup.
 
-The optional `maintenance` Compose profile starts the `storage-reconciliation` service, which runs an inventory cycle at startup and once per day by default. It records local orphan intents, reconciles sizes, and applies reference-checked cleanup after a one-day minimum age. The profile is disabled by default, supports local storage only, and does not configure alerts. Review candidates manually before enabling it; details and dry-run commands are in `docs/OPERATIONS.md` under “Scheduled local storage reconciliation.”
+The `storage-reconciliation` service starts with the deployment, runs the inventory at startup and once per day by default, deletes only unowned objects after a one-day minimum age, and records missing files and failed deletions for the operations page and the metrics. It supports local storage only and does not deliver alerts. Before the first start on existing data, review its candidates as described in `docs/OPERATIONS.md` under “Scheduled local storage reconciliation.”
 
 ```powershell
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml up -d storage-reconciliation
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml logs -f storage-reconciliation
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
+docker compose -f infrastructure/docker/docker-compose.yml logs -f storage-reconciliation
+docker compose -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
 ```
 
 `database_backup.py backup-set` includes both permanent and staging file volumes in the same quiesced bundle as PostgreSQL and refuses to run while the reconciler is active. The shared filesystem-gate volume contains coordination lock files and does not need backup.
@@ -199,7 +198,7 @@ docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml
 
 `GET /api/health/workers` separates registration and processing availability from API readiness. It reports active/stale counts only, without worker identifiers or internal database detail. Each worker container has an independent DB-backed health check. `docker compose ps` shows service health; use `docker compose logs --tail=200 registration-worker processing-worker` for worker start/stop, heartbeat/retry, and sanitized failure events. Structured JSON application logs include request IDs and operation IDs where available; task identifiers and statuses remain in PostgreSQL.
 
-Processing operations are durable PostgreSQL rows with leases, fencing, and retry state. Transient worker/container restart should not erase operation state; lease expiry and recovery can make eligible work available again. For a failed/stuck processing operation, a platform operator can inspect `GET /api/platform/processing-operations` and `GET /api/platform/processing-operations/{operation_id}`; use `POST /api/platform/processing-operations/{operation_id}/recover` for an eligible expired operation, or `POST .../{operation_id}/retry` for an eligible failed operation. These endpoints require platform-operator authorization and may return `409` when the transition is unsafe. Do not modify task rows or clear Redis state manually. Registration work uses its lease/retry lifecycle; there is no separate manual registration-retry endpoint in this milestone.
+Processing operations are durable PostgreSQL rows with leases, fencing, and retry state. Transient worker/container restart should not erase operation state; lease expiry and recovery can make eligible work available again. For a failed/stuck processing operation, a platform operator can inspect `GET /api/platform/processing-operations` and `GET /api/platform/processing-operations/{operation_id}`; use `POST /api/platform/processing-operations/{operation_id}/recover` for an eligible expired operation, or `POST .../{operation_id}/retry` for an eligible failed operation. These endpoints require platform-operator authorization and may return `409` when the transition is unsafe. Do not modify task rows or clear Redis state manually. A registration that stopped is retried or discarded on the operations page or through `/api/platform/file-registrations`; see `docs/OPERATIONS.md` under “Stopped, failed, and quarantined registrations.”
 
 If a worker is unavailable, inspect its Compose health/logs, PostgreSQL and Redis readiness, and `/api/health/workers`. Restart only the affected worker after collecting logs. If a database operation remains stuck, inspect the operator dashboard and eligibility before using the recover action. Failed tasks may be terminal or unrecoverable; review the safe error code and source asset state before retrying. Avoid repeated retries for deterministic parser/validation failures.
 
@@ -222,7 +221,7 @@ Common triage: `web` unhealthy → validate Nginx config, TLS mount (HTTPS mode)
 docker compose restart api
 docker compose restart registration-worker processing-worker
 docker compose logs --tail=200 -f api registration-worker processing-worker
-docker compose --profile maintenance stop storage-reconciliation
+docker compose stop storage-reconciliation
 docker compose stop
 ```
 

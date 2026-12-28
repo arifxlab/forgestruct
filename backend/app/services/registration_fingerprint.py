@@ -13,6 +13,7 @@ def build_registration_fingerprint(
     size_bytes: int,
     sha256: str,
     storage_backend: str,
+    relative_path: str | None = None,
 ) -> str:
     """Build a deterministic fingerprint for a normalized registration request.
 
@@ -49,7 +50,7 @@ def build_registration_fingerprint(
     except ValueError as exc:
         raise ValueError("SHA-256 must be hexadecimal.") from exc
 
-    payload = {
+    payload: dict[str, str | int | None] = {
         "project_id": str(project_id),
         "ingestion_batch_id": (str(ingestion_batch_id) if ingestion_batch_id is not None else None),
         "original_filename": original_filename,
@@ -59,6 +60,10 @@ def build_registration_fingerprint(
         "sha256": sha256.lower(),
         "storage_backend": storage_backend,
     }
+
+    # Left out when absent, so that keys used before batches existed still match their requests.
+    if relative_path is not None:
+        payload["relative_path"] = relative_path
 
     canonical_payload = json.dumps(
         payload,

@@ -1,6 +1,6 @@
 import type { ApiDownload } from "@/api/client";
 
-export function saveCsvDownload(download: ApiDownload): void {
+export function saveDownload(download: ApiDownload): void {
   const objectUrl = URL.createObjectURL(download.blob);
   const anchor = document.createElement("a");
   anchor.href = objectUrl;
@@ -11,3 +11,5 @@ export function saveCsvDownload(download: ApiDownload): void {
   anchor.remove();
   window.setTimeout(() => URL.revokeObjectURL(objectUrl), 1_000);
 }
+
+export const saveCsvDownload = saveDownload;

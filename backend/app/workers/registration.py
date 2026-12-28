@@ -10,6 +10,7 @@ from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
 from backend.app.models.enums import WorkerState, WorkerType
+from backend.app.scanning.factory import create_malware_scanner
 from backend.app.services.file_registration_worker import (
     FileRegistrationWorker,
     RegistrationWorkerOutcome,
@@ -22,6 +23,10 @@ from backend.app.services.processing_worker_registry import (
 from backend.app.services.registration_staging_recovery import (
     RECOVERY_BATCH_SIZE,
     RegistrationStagingRecovery,
+)
+from backend.app.services.registration_storage_cleanup import (
+    CLEANUP_BATCH_SIZE,
+    RegistrationStorageCleanup,
 )
 from backend.app.staging.factory import create_staging_backend
 from backend.app.storage.factory import create_storage_backend
@@ -54,11 +59,14 @@ async def _worker_heartbeat_loop(
         await asyncio.sleep(heartbeat_interval_seconds)
 
 
-async def _recover_staging_cleanups(recovery: RegistrationStagingRecovery, worker_id: str) -> bool:
-    """Run one recovery batch; return whether more due cleanups may be waiting."""
+async def _recover_staging_cleanups(
+    recovery: RegistrationStagingRecovery, cleanup: RegistrationStorageCleanup, worker_id: str
+) -> bool:
+    """Run one batch of each cleanup; return whether more due cleanups may be waiting."""
 
     try:
         result = await recovery.run_once()
+        cleaned = await cleanup.run_once()
     except Exception:
         logger.exception(
             "Registration staging recovery iteration failed",
@@ -69,7 +77,9 @@ async def _recover_staging_cleanups(recovery: RegistrationStagingRecovery, worke
             },
         )
         return False
-    return result.claimed_count >= RECOVERY_BATCH_SIZE
+    return (
+        result.claimed_count >= RECOVERY_BATCH_SIZE or cleaned.claimed_count >= CLEANUP_BATCH_SIZE
+    )
 
 
 async def run_worker() -> None:
@@ -87,17 +97,22 @@ async def run_worker() -> None:
 
     try:
         staging = create_staging_backend(settings)
+        storage = create_storage_backend(settings)
         worker = FileRegistrationWorker(
             session_factory=AsyncSessionFactory,
             staging=staging,
-            storage=create_storage_backend(settings),
+            storage=storage,
             settings=settings,
             worker_id=worker_id,
+            scanner=create_malware_scanner(settings),
         )
         recovery = RegistrationStagingRecovery(
             AsyncSessionFactory,
             staging,
             retry_seconds=settings.registration_staging_cleanup_retry_seconds,
+        )
+        cleanup = RegistrationStorageCleanup.from_settings(
+            AsyncSessionFactory, staging, storage, settings
         )
         next_recovery_at = time.monotonic()
         for shutdown_signal in (signal.SIGINT, signal.SIGTERM):
@@ -129,7 +144,7 @@ async def run_worker() -> None:
         while not shutdown_event.is_set():
             # Checked between operations, so a busy queue cannot postpone recovery indefinitely.
             if time.monotonic() >= next_recovery_at and not await _recover_staging_cleanups(
-                recovery, worker_id
+                recovery, cleanup, worker_id
             ):
                 next_recovery_at = (
                     time.monotonic() + settings.registration_staging_cleanup_retry_seconds

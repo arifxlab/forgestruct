@@ -14,6 +14,18 @@ from backend.app.schemas.errors import ErrorDetail
 logger = logging.getLogger("forgestruct.exceptions")
 
 
+class PublicHTTPException(StarletteHTTPException):
+    """An error whose code and message are written for the client.
+
+    The detail of any other HTTPException is replaced by a standard phrase, so that no internal
+    text can leak by accident. Pass only fixed messages here, never text from another error.
+    """
+
+    def __init__(self, status_code: int, *, code: str, message: str) -> None:
+        super().__init__(status_code=status_code, detail=message)
+        self.code = code
+
+
 def _safe_http_error_message(status_code: int) -> str:
     """Return a safe standard message for an HTTP status code."""
 
@@ -31,6 +43,14 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: StarletteHTTPException,
     ) -> JSONResponse:
+        if isinstance(exc, PublicHTTPException):
+            return build_error_response(
+                status_code=exc.status_code,
+                code=exc.code,
+                message=exc.detail,
+                request_id=get_request_id(),
+            )
+
         code_by_status = {
             400: "bad_request",
             401: "unauthorized",

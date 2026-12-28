@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 import os
 import sys
 from collections.abc import AsyncGenerator
@@ -22,14 +21,13 @@ from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services import processing_operation_executor
-from backend.app.services.file_registration import register_staged_file
-from backend.app.services.file_staging import StagedFile
 from backend.app.services.processing_operation_admission import admit_pdf_extraction
 from backend.app.services.processing_operation_executor import ProcessingExecutionOutcome
 from backend.app.services.processing_operation_worker import ProcessingOperationWorker
 from backend.app.storage.local import LocalStorageBackend
 from pypdf import PdfWriter
 from sqlalchemy import delete, func, select, update
+from tests.integration.stored_files import store_file
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
@@ -135,12 +133,6 @@ async def create_stored_pdf_operation(
     staged_path = staging_root / f"{uuid4()}.pdf"
     staged_path.parent.mkdir(parents=True, exist_ok=True)
     staged_path.write_bytes(content)
-    staged_file = StagedFile(
-        path=staged_path,
-        size_bytes=len(content),
-        sha256=hashlib.sha256(content).hexdigest(),
-    )
-
     workspace = Workspace(name=f"Worker Failure Workspace {uuid4()}")
     project = Project(
         workspace=workspace,
@@ -154,13 +146,12 @@ async def create_stored_pdf_operation(
         project_id = project.id
         await session.commit()
 
-        asset = await register_staged_file(
+        asset = await store_file(
             session,
             storage,
-            staged_file,
+            staged_path,
             project_id=project_id,
             original_filename=filename,
-            storage_backend="local",
             declared_media_type="application/pdf",
         )
         asset_id = asset.id

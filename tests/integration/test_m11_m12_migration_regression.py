@@ -24,7 +24,7 @@ M12_REVISIONS = (
     "f0b64a179c32",
 )
 STORAGE_QUOTA_REVISION = "b7e91f36c4ad"
-EXPECTED_HEAD = "c4e8a7d15b92"
+EXPECTED_HEAD = "a7d3f05b91ce"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 USER_IDS = (
@@ -571,7 +571,7 @@ async def _assert_upgraded_data(database_url: str, expected_counts: dict[str, in
             "ON schema_row.oid = constraint_row.connamespace "
             "WHERE schema_row.nspname = 'public' AND constraint_row.contype = 'f'"
         )
-        assert len(foreign_keys) == 86
+        assert len(foreign_keys) == 87
         assert all(row["convalidated"] for row in foreign_keys)
 
         with pytest.raises(asyncpg.ForeignKeyViolationError):

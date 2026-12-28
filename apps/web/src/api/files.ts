@@ -1,5 +1,13 @@
 import type { components } from "@/api/generated/schema";
-import { apiGet, apiPost, apiRequest, apiUpload, type UploadProgress } from "@/api/client";
+import {
+  apiDownload,
+  apiGet,
+  apiPost,
+  apiRequest,
+  apiUpload,
+  type ApiDownload,
+  type UploadProgress,
+} from "@/api/client";
 
 export type FileAsset = components["schemas"]["FileAssetResponse"];
 export type FileRegistrationResponse = components["schemas"]["FileRegistrationResponse"];
@@ -64,8 +72,13 @@ export const filesApi = {
     file: File,
     idempotencyKey: string,
     onProgress?: (progress: UploadProgress) => void,
+    batch?: { id: string; relativePath: string | null },
   ): Promise<FileRegistrationResponse> {
     const formData = new FormData();
+    if (batch) {
+      formData.append("ingestion_batch_id", batch.id);
+      if (batch.relativePath !== null) formData.append("relative_path", batch.relativePath);
+    }
     formData.append("upload", file);
     return apiUpload(
       `/projects/${encodeURIComponent(projectId)}/files`,
@@ -73,6 +86,9 @@ export const filesApi = {
       { "Idempotency-Key": idempotencyKey },
       onProgress,
     );
+  },
+  download(fileAssetId: string): Promise<ApiDownload> {
+    return apiDownload(`/files/${encodeURIComponent(fileAssetId)}/content`, "*/*");
   },
   registrationStatus(projectId: string, operationId: string): Promise<FileRegistrationStatusResponse> {
     return apiGet(

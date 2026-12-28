@@ -199,7 +199,12 @@ backend/app/
 │   ├── file_registration_failure.py
 │   ├── file_registration_lease.py
 │   ├── file_registration_worker.py
-│   ├── file_staging.py
+│   ├── file_classification.py
+│   ├── ingestion_batches.py
+│   ├── registration_inspection.py
+│   ├── registration_recovery.py
+│   ├── registration_storage_cleanup.py
+│   ├── storage_findings.py
 │   ├── pdf_asset_extraction.py
 │   ├── pdf_extraction.py
 │   ├── pdf_extraction_persistence.py
@@ -316,6 +321,10 @@ Admission includes:
 - Registration operation persistence
 
 An idempotency replay returns the existing operation. The original staged object belonging to that operation must remain untouched.
+
+Admission is the only place that enforces the storage quotas. An accepted registration holds its reservation until it is completed, discarded, or purged, so it can finish after a quota was lowered or while another object's size is unknown. Publication still verifies the object's identity, size, and hash.
+
+Before publication the worker scans the verified content for malware and identifies its real format. Infected content becomes `quarantined` and never gets a file asset. See [`SECURITY.md`](SECURITY.md#66-upload-security--current-implementation).
 
 ### 6.3 Durable Registration Operations
 
@@ -562,7 +571,7 @@ The API exposes file registration, registration status, file asset retrieval, he
 
 `POST /projects/{project_id}/files`
 
-Accepts a multipart upload and an `Idempotency-Key` header. An optional ingestion batch identifier can also be supplied.
+Accepts a multipart upload and an `Idempotency-Key` header. Optional form fields are `ingestion_batch_id` and, for files of a batch, `relative_path`.
 
 The endpoint stages the upload and admits a durable registration operation.
 
@@ -574,7 +583,11 @@ It returns **202 Accepted**, indicating that registration has been accepted for 
 
 Retrieves the registration operation associated with the specified project.
 
-The response includes operation status, file metadata, attempt count, error information where available, and timestamps.
+The response includes operation status, file metadata, the identified format, the scan result, attempt count, error information where available, and timestamps.
+
+`GET /projects/{project_id}/file-registrations` lists registrations by status and batch. `POST .../{operation_id}/retry` and `/discard` recover or give up a stopped one, and `GET .../{operation_id}/events` returns the recorded decisions. Platform operators use the same actions under `/platform/file-registrations`.
+
+`/projects/{project_id}/ingestion-batches` creates, lists, completes, and cancels batches. A batch is not a transaction: each file has its own registration and outcome, and the batch's counts are calculated from them.
 
 ### 11.3 File Asset Retrieval
 
@@ -720,7 +733,8 @@ The current architecture includes several reliability and security-oriented boun
 - Database foreign-key and uniqueness constraints
 - Row locking during extraction persistence
 - Cleanup of temporary processing resources
-- Best-effort cleanup of unused staged uploads
+- Malware scanning before publication, with quarantine
+- Durable, retried cleanup of interrupted uploads and discarded registrations
 - API responses that avoid exposing internal file storage keys
 
 Workspace authentication/authorization and basic health, metrics, and structured logging are implemented. M8 includes configurable per-project daily AI admission limits. The API also bounds request bodies before parsing, allowing the configured upload-file limit plus bounded multipart overhead on the upload route. M11 adds an operator-driven storage reconciliation command, a Compose deployment foundation, explicit production configuration checks, and runbooks. Parsers run in child processes, and on Linux the kernel enforces their CPU, memory, and file-access limits. Automated staging retention and malware scanning remain future work.

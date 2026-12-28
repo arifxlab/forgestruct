@@ -176,7 +176,6 @@ async def make_staged_object(
             session,
             staging_key,
             size_bytes=staged_object.size_bytes,
-            quota_bytes=quota_bytes,
         )
     return staged_object
 
