@@ -55,7 +55,11 @@ from backend.app.services.registration_staging_recovery import (
     StagingRecoveryResult,
     measure_staging_cleanup_backlog,
 )
-from backend.app.services.staging_quota import StagingStorageUsageUnknownError
+from backend.app.services.staging_quota import (
+    StagingStorageQuotaExceededError,
+    StagingStorageUsageUnknownError,
+    ensure_staging_storage_capacity,
+)
 from backend.app.services.storage_write_intents import (
     mark_registration_staging_published,
     mark_registration_staging_writing,
@@ -63,6 +67,11 @@ from backend.app.services.storage_write_intents import (
 )
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
+from scripts.storage_write_intent_inventory import (
+    CleanupIntentIdentity,
+    _reconcile_unknown_intent_sizes,
+    inventory_local_objects,
+)
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import Connection, make_url
 from sqlalchemy.exc import IntegrityError
@@ -275,6 +284,24 @@ class LegacyDatabase:
         return await RegistrationStagingRecovery(
             self.sessions, self.staging, retry_seconds=0
         ).run_once()
+
+    async def assert_staging_usage(self, expected_bytes: int) -> None:
+        """Prove the exact usage: one byte fits below a quota and is refused at it."""
+
+        async with self.sessions() as session, session.begin():
+            await ensure_staging_storage_capacity(
+                session, additional_bytes=1, quota_bytes=expected_bytes + 1
+            )
+            with pytest.raises(StagingStorageQuotaExceededError):
+                await ensure_staging_storage_capacity(
+                    session, additional_bytes=1, quota_bytes=max(expected_bytes, 1)
+                )
+
+    async def reserve_upload(self, *, quota_bytes: int) -> None:
+        async with self.sessions() as session:
+            await reserve_registration_staging_intents(
+                session, str(uuid4()), reserved_bytes=len(CONTENT), quota_bytes=quota_bytes
+            )
 
     async def admit_new_upload(self) -> FileRegistrationOperation:
         """Reserve, stage, and admit a new file through the same services as the upload API."""
@@ -567,7 +594,6 @@ async def test_file_registered_before_the_upgrade_can_be_deleted(
     # Nothing was physically deleted yet, so the leftover link must still be owed.
     assert intents["staging_incoming"].state == StorageWriteIntentState.RESERVED
     assert legacy.incoming_path(operation_id).exists()
-    # An unknown size here would make the staging quota reject every upload until the purge.
     await legacy.admit_new_upload()
 
     await legacy.purge()
@@ -846,3 +872,154 @@ async def test_project_with_an_old_file_can_be_deleted(legacy: LegacyDatabase) -
         purge = await session.get(ProcessingOperation, project_claim.operation_id)
         assert purge is not None
         assert purge.status == ProcessingOperationStatus.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_leftover_incoming_file_of_a_recovered_registration_counts_against_the_quota(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    await legacy.assert_staging_usage(len(CONTENT))
+    assert (await legacy.recover()).recovered == (operation_id,)
+    ready = (await legacy.staging_intents(operation_id))["staging_ready"]
+    assert ready.state == StorageWriteIntentState.PURGED
+    assert legacy.staged_content(operation_id) is None
+
+    assert (await legacy.delete_file(asset_id)).status_code == 202
+
+    # The link is now the only staged copy, so the quota must count the bytes it keeps on disk.
+    surviving_bytes = legacy.incoming_path(operation_id).stat().st_size
+    assert surviving_bytes == len(CONTENT)
+    with pytest.raises(StagingStorageQuotaExceededError):
+        await legacy.reserve_upload(quota_bytes=surviving_bytes + len(CONTENT) - 1)
+    await legacy.assert_staging_usage(surviving_bytes)
+    incoming = (await legacy.staging_intents(operation_id))["staging_incoming"]
+    assert incoming.size_bytes == surviving_bytes
+
+    await legacy.purge()
+
+    await legacy.assert_purged(operation_id, asset_id)
+    await legacy.reserve_upload(quota_bytes=len(CONTENT))
+    await legacy.assert_staging_usage(len(CONTENT))
+
+
+@pytest.mark.asyncio
+async def test_active_incoming_and_ready_pair_of_an_old_file_is_counted_once(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    assert (await legacy.delete_file(asset_id)).status_code == 202
+
+    intents = await legacy.staging_intents(operation_id)
+    assert {kind: (item.state, item.size_bytes) for kind, item in intents.items()} == {
+        "staging_incoming": (StorageWriteIntentState.RESERVED, len(CONTENT)),
+        "staging_ready": (StorageWriteIntentState.PUBLISHED, len(CONTENT)),
+    }
+    await legacy.assert_staging_usage(len(CONTENT))
+    # A current upload also reserves both paths and must add its size once.
+    await legacy.reserve_upload(quota_bytes=2 * len(CONTENT))
+    await legacy.assert_staging_usage(2 * len(CONTENT))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("recorded_size", [None, 0, len(CONTENT) + 1])
+async def test_untrustworthy_old_staging_size_stays_unknown_until_the_purge(
+    legacy: LegacyDatabase, recorded_size: int | None
+) -> None:
+    """A ready intent purged before sizes existed has none; one that disagrees proves nothing."""
+
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL)
+    await legacy.staging.delete_ready(str(operation_id))
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE storage_write_intents SET state = 'purged', purged_at = now(), "
+                "size_bytes = CAST(:size AS bigint) "
+                "WHERE registration_operation_id = :id AND object_kind = 'staging_ready'"
+            ),
+            {"id": operation_id, "size": recorded_size},
+        )
+    await legacy.migrate("head")
+
+    assert (await legacy.delete_file(asset_id)).status_code == 202
+
+    incoming = (await legacy.staging_intents(operation_id))["staging_incoming"]
+    assert incoming.size_bytes is None
+    with pytest.raises(StagingStorageUsageUnknownError):
+        await legacy.reserve_upload(quota_bytes=1024 * len(CONTENT))
+
+    await legacy.purge()
+
+    await legacy.assert_purged(operation_id, asset_id)
+    await legacy.reserve_upload(quota_bytes=len(CONTENT))
+
+
+@pytest.mark.asyncio
+async def test_unknown_size_can_be_reconciled_from_the_leftover_file(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    assert (await legacy.recover()).recovered == (operation_id,)
+    async with legacy.engine.begin() as connection:
+        await connection.execute(
+            text(
+                "UPDATE storage_write_intents SET size_bytes = NULL "
+                "WHERE registration_operation_id = :id AND object_kind = 'staging_ready'"
+            ),
+            {"id": operation_id},
+        )
+    assert (await legacy.delete_file(asset_id)).status_code == 202
+    identity = CleanupIntentIdentity(
+        "local", StorageWriteIntentObjectKind.STAGING_INCOMING, str(operation_id)
+    )
+    storage_root = Path(legacy.settings.storage_local_path).resolve()
+    staging_root = Path(legacy.settings.staging_local_path).resolve()
+
+    result = await _reconcile_unknown_intent_sizes(
+        legacy.sessions,
+        (identity,),
+        inventory_local_objects(storage_root, staging_root),
+        storage_root,
+        staging_root,
+    )
+
+    assert result == (1, 0)
+    await legacy.assert_staging_usage(len(CONTENT))
+
+
+@pytest.mark.asyncio
+async def test_concurrent_deletion_and_staging_recovery_stay_consistent(
+    legacy: LegacyDatabase,
+) -> None:
+    files = [await legacy.add_stored_file(leftover_incoming=True) for _ in range(6)]
+    await legacy.migrate("head")
+
+    async def delete(asset_id: UUID) -> UUID:
+        async with legacy.sessions() as session:
+            return (await request_file_deletion(session, asset_id)).id
+
+    async with asyncio.timeout(60):
+        deletions = asyncio.gather(*(delete(asset_id) for _, asset_id in files for _ in range(2)))
+        recoveries = asyncio.gather(*(legacy.recover() for _ in range(4)))
+        purge_ids = await deletions
+        results = await recoveries
+
+    assert not any(result.failed for result in results)
+    assert len(set(purge_ids)) == len(files)
+    for operation_id, _ in files:
+        intents = await legacy.staging_intents(operation_id)
+        assert set(intents) == {"staging_incoming", "staging_ready"}
+        assert intents["staging_incoming"].state == StorageWriteIntentState.RESERVED
+        assert intents["staging_incoming"].size_bytes == len(CONTENT)
+        assert legacy.incoming_path(operation_id).exists()
+    # Whichever side won for each file, its surviving bytes count exactly once.
+    await legacy.assert_staging_usage(len(files) * len(CONTENT))
+
+    for _ in files:
+        await legacy.purge()
+    for operation_id, asset_id in files:
+        await legacy.assert_purged(operation_id, asset_id)

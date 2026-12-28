@@ -80,17 +80,33 @@ def _is_backfilled_ready_intent(
     )
 
 
+def _known_staged_size(
+    ready: StorageWriteIntent,
+    registration: FileRegistrationOperation,
+) -> int | None:
+    """Return the staged size only if both durable records agree on it.
+
+    The registration size was measured from the staged file at admission, and every later size of
+    the ready intent describes that same file. A ready intent purged before sizes were recorded
+    has none, and one that disagrees proves nothing, so both stay unknown.
+    """
+
+    return ready.size_bytes if ready.size_bytes == registration.size_bytes else None
+
+
 async def _own_legacy_incoming_intent(
     session: AsyncSession,
     registration_id: UUID,
     staging_key: str,
     asset_id: UUID,
+    size_bytes: int | None,
 ) -> None:
     """Record the missing incoming intent so that the purge also deletes that path.
 
     It starts as reserved, not purged: releases without intents only logged a failure to remove
-    the incoming link after publication, so the file may still exist. The link shares its bytes
-    with the ready file, so it adds none; an unknown size would block every new upload.
+    the incoming link after publication, so the file may still exist. It is a hard link to the
+    ready file and therefore has the same size. The staging quota counts it only once the ready
+    intent is purged, and refuses new uploads while such a size is unknown.
     """
 
     await session.execute(
@@ -99,7 +115,7 @@ async def _own_legacy_incoming_intent(
             backend="local",
             object_kind=StorageWriteIntentObjectKind.STAGING_INCOMING,
             object_key=staging_key,
-            size_bytes=0,
+            size_bytes=size_bytes,
             registration_operation_id=registration_id,
             file_asset_id=asset_id,
         )
@@ -210,7 +226,11 @@ async def _verify_intent_coverage(
         ).all()
         if len(staging_rows) == 1 and _is_backfilled_ready_intent(staging_rows[0], registration):
             await _own_legacy_incoming_intent(
-                session, registration_id, registration.staging_key, asset.id
+                session,
+                registration_id,
+                registration.staging_key,
+                asset.id,
+                _known_staged_size(staging_rows[0], registration),
             )
         elif len(staging_rows) != 2:
             raise FileDeletionIntentCoverageError(
