@@ -44,4 +44,14 @@ Integration tests are in `tests/integration/`, unit tests in `tests/unit/`, and 
 
 ## Evidence
 
-Pending: the CI run of the pull request that contains this document.
+[CI run 52372489357](https://github.com/arifxlab/forgestruct/actions/runs/52372489357) on commit `77f2888`, 28 December 2026:
+
+| Check | Result |
+|---|---|
+| Backend: Ruff, formatting, mypy, Alembic, and all unit and integration tests | PASS: 1,735 passed, 7 skipped |
+| Frontend on Node 22 and 24 | PASS |
+| Browser journey, real ClamAV detection, and storage reconciliation | PASS |
+| Validation broker, restore drill, dependency security, and Linux setup | PASS |
+| Windows setup | FAIL: one unit test reached for a database that this job does not have |
+
+Commit `d578945` fixes the failing test and makes the worker's two storage cleanups independent of each other. Without a reachable database, the unit suite then passed on Windows with 1,172 passed and 25 skipped. The final verdict uses the checks of the last commit of [pull request 69](https://github.com/arifxlab/forgestruct/pull/69).
