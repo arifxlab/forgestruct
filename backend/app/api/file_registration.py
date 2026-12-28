@@ -41,6 +41,7 @@ from backend.app.services.file_registration_admission import (
 from backend.app.services.ingestion_batches import InvalidRelativePathError
 from backend.app.services.project_storage_quota import ProjectStorageQuotaError
 from backend.app.services.storage_write_intents import (
+    keep_staging_upload_active,
     mark_registration_staging_published,
     mark_registration_staging_writing,
     reserve_registration_staging_intents,
@@ -55,6 +56,8 @@ logger = get_logger(__name__)
 
 _OUTCOME_CHECK_TIMEOUT_SECONDS = 10
 _UNKNOWN_OUTCOME_RETRY_AFTER_SECONDS = 30
+# Several renewals fit into the shortest configurable age of an interrupted upload (300 seconds).
+_UPLOAD_ACTIVITY_INTERVAL_SECONDS = 60.0
 
 router = APIRouter(tags=["File Registration"])
 
@@ -189,52 +192,54 @@ async def register_project_file_endpoint(
         )
         staging_intent_reserved = True
         await mark_registration_staging_writing(session, staging_key)
-        staged_object = await staging.stage(
-            _upload_chunks(upload),
+        async with keep_staging_upload_active(
+            AsyncSessionFactory,
             staging_key,
-            settings.max_upload_size_bytes,
-        )
-        await staging.inspect_with_intent(
-            staging_key,
-            after_inspect=lambda metadata: mark_registration_staging_published(
-                session,
+            interval_seconds=_UPLOAD_ACTIVITY_INTERVAL_SECONDS,
+        ):
+            staged_object = await staging.stage(
+                _upload_chunks(upload),
                 staging_key,
-                size_bytes=metadata.size_bytes,
-            ),
-        )
-        # From here a committed operation may own the staged object. Only proof that none
-        # does allows its deletion; an error or cancellation is not proof.
-        staging_is_unowned = False
-        try:
-            operation = await admit_file_registration(
-                session,
-                staging,
-                project_id=project_id,
-                staged_object=staged_object,
-                idempotency_key=idempotency_key,
-                original_filename=upload.filename or "",
-                storage_backend=settings.storage_backend,
-                ingestion_batch_id=ingestion_batch_id,
-                declared_media_type=upload.content_type,
-                storage_project_quota_bytes=settings.storage_project_quota_bytes,
-                storage_total_quota_bytes=settings.storage_total_quota_bytes,
-                relative_path=relative_path,
-                batch_max_files=settings.batch_max_files,
-                batch_max_total_bytes=settings.batch_max_total_bytes,
+                settings.max_upload_size_bytes,
+                after_publish=lambda published: mark_registration_staging_published(
+                    session,
+                    staging_key,
+                    size_bytes=published.size_bytes,
+                ),
             )
-        except (FileRegistrationError, ProjectStorageQuotaError):
-            # Admission rejects a request before it reaches COMMIT.
-            staging_is_unowned = True
-            raise
-        except Exception as admission_error:
-            committed_operation = await _find_registration_after_failed_admission(
-                admission_error,
-                staging_key,
-            )
-            if committed_operation is None:
+            # From here a committed operation may own the staged object. Only proof that none
+            # does allows its deletion; an error or cancellation is not proof.
+            staging_is_unowned = False
+            try:
+                operation = await admit_file_registration(
+                    session,
+                    staging,
+                    project_id=project_id,
+                    staged_object=staged_object,
+                    idempotency_key=idempotency_key,
+                    original_filename=upload.filename or "",
+                    storage_backend=settings.storage_backend,
+                    ingestion_batch_id=ingestion_batch_id,
+                    declared_media_type=upload.content_type,
+                    storage_project_quota_bytes=settings.storage_project_quota_bytes,
+                    storage_total_quota_bytes=settings.storage_total_quota_bytes,
+                    relative_path=relative_path,
+                    batch_max_files=settings.batch_max_files,
+                    batch_max_total_bytes=settings.batch_max_total_bytes,
+                )
+            except (FileRegistrationError, ProjectStorageQuotaError):
+                # Admission rejects a request before it reaches COMMIT.
                 staging_is_unowned = True
                 raise
-            operation = committed_operation
+            except Exception as admission_error:
+                committed_operation = await _find_registration_after_failed_admission(
+                    admission_error,
+                    staging_key,
+                )
+                if committed_operation is None:
+                    staging_is_unowned = True
+                    raise
+                operation = committed_operation
         # A matching idempotency replay returns the original operation.
         # Its original staged object must remain untouched.
         staging_is_unowned = operation.staging_key != staged_object.staging_key

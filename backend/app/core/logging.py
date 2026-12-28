@@ -63,6 +63,7 @@ _SAFE_EVENTS = frozenset(
         "registration_worker_stopped",
         "redis_connection_close",
         "safe_failure",
+        "staging_activity_renewal_failed",
         "staging_cleanup_failed",
         "staging_file_inspection_failed",
         "staging_file_removal_failed",

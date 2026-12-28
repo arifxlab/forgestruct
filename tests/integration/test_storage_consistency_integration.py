@@ -2,6 +2,8 @@
 
 import asyncio
 from collections.abc import AsyncIterator
+from dataclasses import dataclass
+from typing import Any
 from uuid import uuid4
 
 import pytest
@@ -13,6 +15,8 @@ from backend.app.services.storage_write_intents import (
     mark_registration_staging_writing,
     reserve_registration_staging_intents,
 )
+from backend.app.staging.types import StagedObject
+from httpx import Response
 from scripts import storage_write_intent_inventory as inventory
 from tests.integration.registration_support import cleanup, signed_in, sql, upload, work
 from tests.integration.test_file_registration_commit_outcome_integration import (  # noqa: F401
@@ -40,14 +44,19 @@ async def begin_upload(target: Registration) -> str:
     return key
 
 
+@pytest.mark.parametrize("stopped", ["while writing", "between linking and accounting"])
 async def test_upload_interrupted_by_a_crash_is_removed_after_its_age(
     registration: Registration,  # noqa: F811
+    stopped: str,
 ) -> None:
     key = await begin_upload(registration)
     for directory in ("incoming", "ready"):
         (registration.staging.root / directory).mkdir(parents=True, exist_ok=True)
     partial = registration.staging.root / "incoming" / f"{key}.part"
     partial.write_bytes(b"half of the fi")
+    ready = registration.staging.root / "ready" / key
+    if stopped != "while writing":
+        ready.hardlink_to(partial)
 
     await cleanup(registration).run_once()
     assert partial.exists()
@@ -55,37 +64,136 @@ async def test_upload_interrupted_by_a_crash_is_removed_after_its_age(
 
     await sql(OLD + "WHERE object_key = :key", key=key)
     await cleanup(registration).run_once()
-    assert not partial.exists()
+    assert not partial.exists() and not ready.exists()
     assert await intent_states(key) == {"purged"}
 
 
-async def test_slow_upload_is_not_mistaken_for_an_interrupted_one(
-    registration: Registration,  # noqa: F811
-) -> None:
-    key = await begin_upload(registration)
-    started, finish = asyncio.Event(), asyncio.Event()
+@dataclass
+class PausedUpload:
+    """A real upload request that stops after its first chunk while it holds the staging gate."""
 
-    async def chunks() -> AsyncIterator[bytes]:
+    request: asyncio.Task[Response]
+    key: str
+    finish: asyncio.Event
+    staged: asyncio.Event
+    """The write is finished and its gate released, but the route has not continued yet."""
+    resume_route: asyncio.Event
+    cleanup_reached_gate: asyncio.Event
+
+    async def complete(self) -> Response:
+        self.finish.set()
+        self.resume_route.set()
+        return await self.request
+
+
+async def begin_paused_upload(
+    registration: Registration,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> PausedUpload:
+    started, finish = asyncio.Event(), asyncio.Event()
+    staged, resume_route, reached_gate = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    staging = registration.staging
+    stage, delete_incoming = staging.stage, staging.delete_incoming_with_intent
+
+    async def chunks(_upload: object) -> AsyncIterator[bytes]:
         yield b"first "
         started.set()
         await finish.wait()
         yield b"second"
 
-    uploading = asyncio.create_task(registration.staging.stage(chunks(), key, 1000))
+    async def stage_then_hold_the_route(*args: Any, **kwargs: Any) -> StagedObject:
+        result = await stage(*args, **kwargs)
+        staged.set()
+        await resume_route.wait()
+        return result
+
+    async def report_then_delete(*args: Any, **kwargs: Any) -> bool:
+        reached_gate.set()
+        return await delete_incoming(*args, **kwargs)
+
+    monkeypatch.setattr("backend.app.api.file_registration._upload_chunks", chunks)
+    monkeypatch.setattr(staging, "stage", stage_then_hold_the_route)
+    monkeypatch.setattr(staging, "delete_incoming_with_intent", report_then_delete)
+    request = asyncio.create_task(upload(registration, b"first second"))
     async with asyncio.timeout(30):
         await started.wait()
-        await sql(OLD + "WHERE object_key = :key", key=key)
+    return PausedUpload(request, staging.keys[-1], finish, staged, resume_route, reached_gate)
+
+
+async def test_cleanup_waiting_for_a_slow_upload_cannot_delete_it_afterwards(
+    registration: Registration,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The cleanup gets the gate between the end of the write and the route's next step."""
+
+    paused_upload = await begin_paused_upload(registration, monkeypatch)
+    key = paused_upload.key
+    assert await intent_states(key) == {"writing"}
+    await sql(OLD + "WHERE object_key = :key", key=key)
+    async with asyncio.timeout(30):
         cleaning = asyncio.create_task(cleanup(registration).run_once())
+        await paused_upload.cleanup_reached_gate.wait()
         await asyncio.sleep(0.5)
-        # The cleanup waits for the upload's gate and decides only afterwards.
         assert not cleaning.done()
-        await sql(
-            "UPDATE storage_write_intents SET updated_at = now() WHERE object_key = :key", key=key
-        )
-        finish.set()
-        await uploading
+
+        # Nothing refreshes the intents here: that is the application's own task.
+        paused_upload.finish.set()
+        await paused_upload.staged.wait()
         await cleaning
-    assert registration.staging.content(key) == b"first second"
+        assert registration.staging.content(key) == b"first second"
+        # The reservation of the maximum size was already replaced under the gate.
+        intents = await sql(
+            "SELECT object_kind, state, size_bytes FROM storage_write_intents "
+            "WHERE object_key = :key ORDER BY object_kind",
+            key=key,
+        )
+        assert [tuple(intent.values()) for intent in intents] == [
+            ("staging_incoming", "purged", 12),
+            ("staging_ready", "published", 12),
+        ]
+
+        response = await paused_upload.complete()
+    assert response.status_code == 202, response.text
+    assert await work(registration) == RegistrationWorkerOutcome.COMPLETED
+
+
+@pytest.mark.parametrize("waiting", ["for its content", "for admission"])
+async def test_live_upload_keeps_renewing_its_activity(
+    registration: Registration,  # noqa: F811
+    monkeypatch: pytest.MonkeyPatch,
+    waiting: str,
+) -> None:
+    """However long a live request takes, the cleanup neither waits for it nor deletes its file."""
+
+    monkeypatch.setattr("backend.app.api.file_registration._UPLOAD_ACTIVITY_INTERVAL_SECONDS", 0.05)
+    paused = await begin_paused_upload(registration, monkeypatch)
+    try:
+        async with asyncio.timeout(30):
+            if waiting == "for admission":
+                paused.finish.set()
+                await paused.staged.wait()
+            await sql(OLD + "WHERE object_key = :key", key=paused.key)
+            while await sql(
+                "SELECT 1 FROM storage_write_intents WHERE object_key = :key "
+                "AND state <> 'purged' AND updated_at < now() - interval '1 hour'",
+                key=paused.key,
+            ):
+                await asyncio.sleep(0.05)
+            await cleanup(registration).run_once()
+            assert not paused.cleanup_reached_gate.is_set()
+    finally:
+        response = await paused.complete()
+    assert response.status_code == 202, response.text
+    assert await work(registration) == RegistrationWorkerOutcome.COMPLETED
+
+    # A finished request must not go on renewing.
+    await sql(OLD + "WHERE object_key = :key", key=paused.key)
+    await asyncio.sleep(0.3)
+    assert await sql(
+        "SELECT 1 FROM storage_write_intents WHERE object_key = :key "
+        "AND updated_at < now() - interval '1 hour'",
+        key=paused.key,
+    )
 
 
 async def test_registered_content_is_never_an_interrupted_upload(

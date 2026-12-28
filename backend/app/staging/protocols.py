@@ -14,6 +14,7 @@ class DurableStagingBackend(Protocol):
         chunks: AsyncIterable[bytes],
         staging_key: str,
         max_size_bytes: int,
+        after_publish: Callable[[StagedObject], Awaitable[None]] | None = None,
     ) -> StagedObject:
         """Stream and atomically publish a complete staging object.
 
@@ -26,6 +27,8 @@ class DurableStagingBackend(Protocol):
         - Expose only complete objects after successful publication.
         - Treat published ready objects as immutable.
         - Preserve ready objects if publication cleanup fails.
+        - Await after_publish before releasing the staging gate, so that a cleanup waiting for
+          the gate cannot act on the finished object before its publication is recorded.
         """
 
         ...

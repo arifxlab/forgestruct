@@ -177,10 +177,14 @@ class RecordingStaging(LocalDurableStaging):
         self.keys: list[str] = []
 
     async def stage(
-        self, chunks: AsyncIterable[bytes], staging_key: str, max_size_bytes: int
+        self,
+        chunks: AsyncIterable[bytes],
+        staging_key: str,
+        max_size_bytes: int,
+        after_publish: Callable[[StagedObject], Awaitable[None]] | None = None,
     ) -> StagedObject:
         self.keys.append(staging_key)
-        return await super().stage(chunks, staging_key, max_size_bytes)
+        return await super().stage(chunks, staging_key, max_size_bytes, after_publish)
 
     def content(self, staging_key: str) -> bytes | None:
         path = self.root / "ready" / staging_key

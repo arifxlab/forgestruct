@@ -169,7 +169,7 @@ Project members retry and discard on the **Uploads and quarantine** page of a pr
 - A discard deletes the content permanently. If the deletion fails, the registration worker repeats it every `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS`, and the content keeps counting against the quota until it is gone. Watch `discarded_registration_objects` in `/health/metrics` (`forgestruct_discarded_registration_objects_pending`).
 - Each action writes a row with the user, time, previous status, error code, and reason in the same transaction. `GET .../file-registrations/{operation_id}/events` returns them. They are removed when the file or project is purged.
 
-Uploads that broke off before registration are deleted by the registration worker after `REGISTRATION_ABANDONED_UPLOAD_SECONDS` (one hour by default). Set it well above the time your slowest upload takes to be registered after its content has arrived.
+Uploads that broke off before registration are deleted by the registration worker after `REGISTRATION_ABANDONED_UPLOAD_SECONDS` (one hour by default). A running upload renews its activity record every minute until it is registered, and a finished write is recorded before cleanup can reach the file, so slow uploads are not deleted. When the API process stops, the renewals stop and the age counts from the last one. The event `staging_activity_renewal_failed` means that a renewal could not reach PostgreSQL; it is tried again a minute later.
 
 ## Malware scanning and quarantine
 
@@ -186,7 +186,7 @@ It must print four `PASS` lines. In `infrastructure/clamav/clamd.conf`, keep `Ma
 - **Scanner down.** Files wait in `retry_wait` and are scanned when it is back. Nothing is published unscanned.
 - **`malware_scan_incomplete`.** The file exceeds a scan limit, typically an archive that expands beyond 400 MB. It stops in `needs_attention` and is never treated as clean.
 - **Malware found.** The file is `quarantined`. It has no file record, so it cannot be downloaded, processed, or searched. Workspace owners and admins, and platform operators, can scan it again or discard it. There is no way to release a file without a clean scan. For a false positive, update the signatures, then use **Scan again**.
-- **Retention.** Quarantined uploads are deleted after `QUARANTINE_RETENTION_DAYS` (30 by default). Until then they are in the staging volume and in backups of it. Handle backup sets accordingly.
+- **Retention.** The registration worker deletes quarantined uploads automatically once `QUARANTINE_RETENTION_DAYS` (30 by default) have passed since the scan. No manager has to approve this, and it is recorded as `quarantine_expired` without a user. Before that, only a manual scan or discard ends a quarantine. Until they are deleted, they are in the staging volume and in backups of it. Handle backup sets accordingly.
 
 Files registered before this release show **Not scanned** until you inspect them. The command identifies their format and scans them, `--limit` files at a time, and prints where to continue with `--after-id`:
 

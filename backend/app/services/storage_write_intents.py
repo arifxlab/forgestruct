@@ -1,9 +1,14 @@
+import asyncio
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from uuid import UUID
 
-from sqlalchemy import and_, func, or_, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import DEFAULT_STAGING_TOTAL_QUOTA_BYTES
+from backend.app.core.exception_reporting import describe_exception
+from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     FileRegistrationStatus,
     ProcessingOperationStatus,
@@ -24,6 +29,8 @@ from backend.app.services.staging_quota import (
     ensure_staging_storage_capacity,
     lock_staging_accounting,
 )
+
+logger = get_logger(__name__)
 
 
 class StorageWriteIntentError(RuntimeError):
@@ -233,6 +240,74 @@ async def mark_registration_staging_writing(
             intent.write_started_at = func.clock_timestamp()
 
 
+@asynccontextmanager
+async def keep_staging_upload_active(
+    session_factory: async_sessionmaker[AsyncSession],
+    staging_key: str,
+    *,
+    interval_seconds: float,
+) -> AsyncIterator[None]:
+    """Keep renewing updated_at while a live request still owns this unregistered upload.
+
+    Cleanup treats an upload as interrupted once that timestamp is old. A slow stream or a long
+    wait for admission must not look like that, while a dead process stops renewing by itself.
+    """
+
+    async def renew_until_cancelled() -> None:
+        while True:
+            await asyncio.sleep(interval_seconds)
+            try:
+                async with session_factory() as session:
+                    await _renew_staging_activity(session, staging_key)
+            except Exception as error:
+                logger.warning(
+                    "Upload activity could not be renewed and will be tried again",
+                    extra={
+                        "event": "staging_activity_renewal_failed",
+                        "error_code": "staging_activity_renewal_failed",
+                        "staging_key": staging_key,
+                        **describe_exception(error),
+                    },
+                )
+
+    renewal = asyncio.create_task(renew_until_cancelled())
+    try:
+        yield
+    finally:
+        renewal.cancel()
+        # Unlike awaiting the task, this does not hide a cancellation of the request itself.
+        await asyncio.wait({renewal})
+
+
+async def _renew_staging_activity(session: AsyncSession, staging_key: str) -> None:
+    # A locked intent is being registered or closed right now, so it needs no renewal. Skipping
+    # it also means that a renewal never waits for, or deadlocks with, that transaction.
+    active = (
+        select(StorageWriteIntent.id)
+        .where(
+            StorageWriteIntent.object_key == staging_key,
+            StorageWriteIntent.object_kind.in_(
+                (
+                    StorageWriteIntentObjectKind.STAGING_INCOMING,
+                    StorageWriteIntentObjectKind.STAGING_READY,
+                )
+            ),
+            StorageWriteIntent.state.in_(
+                (StorageWriteIntentState.WRITING, StorageWriteIntentState.PUBLISHED)
+            ),
+            StorageWriteIntent.registration_operation_id.is_(None),
+        )
+        .with_for_update(skip_locked=True)
+    )
+    async with session.begin():
+        intent_ids = (await session.scalars(active)).all()
+        await session.execute(
+            update(StorageWriteIntent)
+            .where(StorageWriteIntent.id.in_(intent_ids))
+            .values(updated_at=func.clock_timestamp())
+        )
+
+
 async def mark_registration_staging_published(
     session: AsyncSession,
     staging_key: str,
@@ -241,6 +316,9 @@ async def mark_registration_staging_published(
     backend: str = "local",
 ) -> None:
     """Record that a complete staged object exists under its earlier reservation.
+
+    Call this while still holding the staging gate of the write. It also restarts the age by which
+    cleanup recognizes interrupted uploads, and cleanup rechecks that age under the same gate.
 
     The aggregate quota is enforced only when bytes are reserved. Publication cannot add usage,
     because an upload may not exceed its reservation, so a quota that was lowered or became

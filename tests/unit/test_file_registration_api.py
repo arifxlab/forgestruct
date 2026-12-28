@@ -15,7 +15,7 @@ from backend.app.models.enums import FileRegistrationStatus
 from backend.app.services.file_registration import ProjectNotFoundError
 from backend.app.services.project_storage_quota import ProjectStorageQuotaExceededError
 from backend.app.staging.exceptions import StagingUploadTooLargeError
-from backend.app.staging.types import StagedObject, StagingObjectMetadata
+from backend.app.staging.types import StagedObject
 from fastapi.testclient import TestClient
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -26,14 +26,15 @@ def registration_client(
 ) -> AsyncGenerator[tuple[TestClient, AsyncMock, list[StagedObject], AsyncMock], None]:
     staging = SimpleNamespace(
         stage=AsyncMock(),
-        inspect_with_intent=AsyncMock(),
         delete_ready=AsyncMock(),
         delete_incoming=AsyncMock(),
     )
     staged_objects: list[StagedObject] = []
     admit_mock = AsyncMock()
 
-    async def stage_upload(chunks, staging_key: str, max_size_bytes: int) -> StagedObject:
+    async def stage_upload(
+        chunks, staging_key: str, max_size_bytes: int, *, after_publish
+    ) -> StagedObject:
         content = b"".join([chunk async for chunk in chunks])
         staged_object = StagedObject(
             staging_key=staging_key,
@@ -41,21 +42,10 @@ def registration_client(
             sha256=hashlib.sha256(content).hexdigest(),
         )
         staged_objects.append(staged_object)
+        await after_publish(staged_object)
         return staged_object
 
     staging.stage.side_effect = stage_upload
-
-    async def inspect_staged_object(staging_key: str, *, after_inspect) -> None:
-        staged_object = next(item for item in staged_objects if item.staging_key == staging_key)
-        await after_inspect(
-            StagingObjectMetadata(
-                staging_key=staging_key,
-                size_bytes=staged_object.size_bytes,
-                sha256=staged_object.sha256,
-            )
-        )
-
-    staging.inspect_with_intent.side_effect = inspect_staged_object
 
     async def override_get_db_session() -> AsyncGenerator[AsyncSession, None]:
         yield AsyncMock(spec=AsyncSession)
