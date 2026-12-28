@@ -1213,6 +1213,28 @@ async def test_registration_with_only_a_leftover_and_a_permanent_copy_still_comp
     await legacy.assert_purged(operation_id, asset_id)
 
 
+@pytest.mark.asyncio
+async def test_registration_that_lost_its_ready_copy_still_counts_the_leftover(
+    legacy: LegacyDatabase,
+) -> None:
+    operation_id = await legacy.add_registration(FileRegistrationStatus.PENDING)
+    legacy.leave_incoming_link(operation_id)
+    await legacy.staging.delete_ready(str(operation_id))
+    await legacy.migrate("head")
+
+    result = await FileRegistrationWorker(
+        session_factory=legacy.sessions,
+        staging=legacy.staging,
+        storage=legacy.storage,
+        settings=legacy.settings,
+        worker_id="after-upgrade",
+    ).run_once()
+
+    assert result.outcome != RegistrationWorkerOutcome.COMPLETED
+    assert (await legacy.operation(operation_id)).status != FileRegistrationStatus.COMPLETED
+    await legacy.assert_only_leftover_is_counted(operation_id)
+
+
 async def _wait_for_blocked_quota_locks(legacy: LegacyDatabase, count: int) -> None:
     """Wait until PostgreSQL shows this many transactions queued for the staging quota lock."""
 
@@ -1286,6 +1308,46 @@ async def test_deletion_that_adds_the_missing_record_takes_the_quota_lock(
     await legacy.assert_staging_usage(len(CONTENT))
     await legacy.purge()
     await legacy.assert_purged(operation_id, asset_id)
+
+
+@pytest.mark.asyncio
+async def test_recovery_waits_for_a_deletion_before_locking_anything_it_needs(
+    legacy: LegacyDatabase,
+) -> None:
+    """A deletion locks the file first, then needs its registration and staging intents."""
+
+    operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
+    await legacy.migrate("head")
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity "
+        "WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+
+    async with legacy.engine.connect() as deletion:
+        transaction = await deletion.begin()
+        await deletion.execute(
+            text("SELECT id FROM file_assets WHERE id = :id FOR UPDATE"), {"id": asset_id}
+        )
+        recovery = asyncio.create_task(legacy.recover())
+        try:
+            async with asyncio.timeout(30):
+                while True:
+                    async with legacy.engine.connect() as connection:
+                        if await connection.scalar(waiting):
+                            break
+                    await asyncio.sleep(0.02)
+            for statement in (
+                "SELECT id FROM file_registration_operations WHERE id = :id FOR UPDATE NOWAIT",
+                "SELECT id FROM storage_write_intents WHERE registration_operation_id = :id "
+                "FOR UPDATE NOWAIT",
+            ):
+                await deletion.execute(text(statement), {"id": operation_id})
+        finally:
+            await transaction.rollback()
+        async with asyncio.timeout(30):
+            assert (await recovery).recovered == (operation_id,)
+
+    await legacy.assert_only_leftover_is_counted(operation_id)
 
 
 @pytest.mark.asyncio
