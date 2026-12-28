@@ -142,6 +142,7 @@ An interrupted cleanup is normally finished within twice the configured delay. A
 | `registration_staging_cleanup_recovered` | Recovery finished an interrupted cleanup. |
 | `registration_staging_cleanup_recovery_failed` | A recovery attempt failed; `operation_id` and the exception type identify it. It will be retried. |
 | `registration_staging_recovery_iteration_failed` | Recovery could not read or claim work, usually because PostgreSQL was unavailable. |
+| `registration_storage_cleanup_iteration_failed` | Deletion of discarded or expired content could not read or claim work, usually because PostgreSQL was unavailable. |
 
 Unlike the operation aggregates, these two metrics are not limited to the 30-day window. Alert when the oldest age stays above three times the configured delay (900 seconds by default). The application does not deliver alerts. Then:
 

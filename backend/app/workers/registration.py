@@ -64,9 +64,9 @@ async def _recover_staging_cleanups(
 ) -> bool:
     """Run one batch of each cleanup; return whether more due cleanups may be waiting."""
 
+    more_due = False
     try:
-        result = await recovery.run_once()
-        cleaned = await cleanup.run_once()
+        more_due = (await recovery.run_once()).claimed_count >= RECOVERY_BATCH_SIZE
     except Exception:
         logger.exception(
             "Registration staging recovery iteration failed",
@@ -76,10 +76,19 @@ async def _recover_staging_cleanups(
                 "error_code": "registration_staging_recovery_iteration_failed",
             },
         )
-        return False
-    return (
-        result.claimed_count >= RECOVERY_BATCH_SIZE or cleaned.claimed_count >= CLEANUP_BATCH_SIZE
-    )
+    # Separate, so that a failure in one cleanup neither skips the other nor hides its result.
+    try:
+        more_due |= (await cleanup.run_once()).claimed_count >= CLEANUP_BATCH_SIZE
+    except Exception:
+        logger.exception(
+            "Registration storage cleanup iteration failed",
+            extra={
+                "event": "registration_storage_cleanup_iteration_failed",
+                "worker_id": worker_id,
+                "error_code": "registration_storage_cleanup_iteration_failed",
+            },
+        )
+    return more_due
 
 
 async def run_worker() -> None:

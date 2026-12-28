@@ -55,6 +55,7 @@ _SAFE_EVENTS = frozenset(
         "registration_staging_cleanup_recovered",
         "registration_staging_cleanup_recovery_failed",
         "registration_staging_recovery_iteration_failed",
+        "registration_storage_cleanup_iteration_failed",
         "registration_storage_cleanup_failed",
         "registration_worker_heartbeat_failed",
         "registration_worker_iteration_failed",
