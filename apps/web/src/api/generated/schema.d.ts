@@ -68,7 +68,7 @@ export interface paths {
         };
         /**
          * Metrics Snapshot
-         * @description Return rolling-window aggregate diagnostics to platform operators.
+         * @description Return the complete backlog and rolling-window aggregates to platform operators.
          */
         get: operations["metrics_snapshot_health_metrics_get"];
         put?: never;
@@ -88,7 +88,7 @@ export interface paths {
         };
         /**
          * Prometheus Metrics Snapshot
-         * @description Expose bounded rolling metrics in Prometheus text exposition format.
+         * @description Expose the same diagnostics in Prometheus text exposition format.
          */
         get: operations["prometheus_metrics_snapshot_health_metrics_prometheus_get"];
         put?: never;
@@ -1336,6 +1336,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/platform/processing-operations/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Operation Events
+         * @description Return the retry and recovery history, also of operations that were purged.
+         */
+        get: operations["list_operation_events_platform_processing_operations_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/platform/processing-operations/{operation_id}": {
         parameters: {
             query?: never;
@@ -2466,6 +2486,11 @@ export interface components {
          * @enum {string}
          */
         ModernizationRunStatus: "queued" | "running" | "succeeded" | "failed" | "canceled";
+        /** OperationActionRequest */
+        OperationActionRequest: {
+            /** Reason */
+            reason?: string | null;
+        };
         /** OperationActionResponse */
         OperationActionResponse: {
             /**
@@ -2480,6 +2505,58 @@ export interface components {
             next_attempt_at: string | null;
             /** Lease Generation */
             lease_generation: number | null;
+        };
+        /** OperationEventItem */
+        OperationEventItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Operation Id
+             * Format: uuid
+             */
+            operation_id: string;
+            operation_type: components["schemas"]["ProcessingOperationType"];
+            /** Project Id */
+            project_id: string | null;
+            /** File Asset Id */
+            file_asset_id: string | null;
+            actor_type: components["schemas"]["ProcessingOperationActor"];
+            /** Actor User Id */
+            actor_user_id: string | null;
+            action: components["schemas"]["ProcessingOperationEventAction"];
+            previous_status: components["schemas"]["ProcessingOperationStatus"];
+            new_status: components["schemas"]["ProcessingOperationStatus"];
+            /** Previous Lease Generation */
+            previous_lease_generation: number;
+            /** New Lease Generation */
+            new_lease_generation: number;
+            /** Previous Lease Owner */
+            previous_lease_owner: string | null;
+            /** Attempt Count */
+            attempt_count: number;
+            /** Error Code */
+            error_code: string | null;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** OperationEventPage */
+        OperationEventPage: {
+            /** Items */
+            items: components["schemas"]["OperationEventItem"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /** OperationItem */
         OperationItem: {
@@ -2683,6 +2760,16 @@ export interface components {
             /** Pages */
             pages: components["schemas"]["PdfExtractionPageResponse"][];
         };
+        /**
+         * ProcessingOperationActor
+         * @enum {string}
+         */
+        ProcessingOperationActor: "operator" | "system";
+        /**
+         * ProcessingOperationEventAction
+         * @enum {string}
+         */
+        ProcessingOperationEventAction: "retry_requested" | "recovery_requested" | "lease_reclaimed" | "attempts_exhausted";
         /**
          * ProcessingOperationResponse
          * @description Public representation of a durable processing operation.
@@ -6530,6 +6617,40 @@ export interface operations {
             };
         };
     };
+    list_operation_events_platform_processing_operations_events_get: {
+        parameters: {
+            query?: {
+                operation_id?: string | null;
+                project_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["OperationEventPage"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
     operation_details_platform_processing_operations__operation_id__get: {
         parameters: {
             query?: never;
@@ -6570,7 +6691,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperationActionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {
@@ -6601,7 +6726,11 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: never;
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["OperationActionRequest"] | null;
+            };
+        };
         responses: {
             /** @description Successful Response */
             200: {

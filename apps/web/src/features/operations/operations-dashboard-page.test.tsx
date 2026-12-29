@@ -390,4 +390,72 @@ describe("worker operations dashboard", () => {
     expect(vi.mocked(window.confirm)).toHaveBeenCalledOnce();
     expect(requests.some((request) => request.includes("POST /api/platform/processing-operations/operation-1/recover"))).toBe(true);
   });
+
+  it("sends the operator's reason and shows the recorded history", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const bodies: unknown[] = [];
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response(dashboard);
+      if (url.endsWith("/retry")) {
+        bodies.push(JSON.parse(String(init?.body)));
+        return response({
+          operation_id: operation.id,
+          outcome: "retry_scheduled",
+          status: "retry_wait",
+          next_attempt_at: "2026-01-01T00:01:00Z",
+          lease_generation: 3,
+        });
+      }
+      if (url.includes(`/events?operation_id=${operation.id}`)) {
+        const event = {
+          operation_id: operation.id,
+          operation_type: operation.operation_type,
+          project_id: operation.project_id,
+          file_asset_id: operation.file_asset_id,
+          previous_status: "processing",
+          previous_lease_generation: 1,
+          new_lease_generation: 2,
+          previous_lease_owner: "worker-1",
+          attempt_count: 1,
+          error_code: null,
+          created_at: "2026-01-01T00:00:05Z",
+        };
+        return response({
+          items: [
+            { ...event, id: "event-2", actor_type: "operator", actor_user_id: "operator-7", action: "recovery_requested", new_status: "retry_wait", reason: "Worker host was replaced" },
+            { ...event, id: "event-1", actor_type: "system", actor_user_id: null, action: "lease_reclaimed", new_status: "processing", reason: "The lease expired before its worker finished." },
+          ],
+          total: 2,
+          limit: 25,
+          offset: 0,
+        });
+      }
+      if (url.endsWith(`/${operation.id}`)) return response(operation);
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [operation], total: 1, limit: 50, offset: 0 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    renderDashboard();
+    fireEvent.click(await screen.findByRole("button", { name: "View" }));
+    expect(await screen.findByText("Worker host was replaced")).toBeVisible();
+    expect(screen.getByText(/User operator-7/)).toBeVisible();
+    expect(screen.getByText(/ForgeStruct \(automatic\)/)).toBeVisible();
+
+    const reason = screen.getByLabelText("Reason (optional, kept in the history)");
+    expect(reason).toHaveAttribute("maxlength", "500");
+    fireEvent.change(reason, { target: { value: "Parser fixed" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed operation" }));
+    expect(await screen.findByText("The backend accepted the retry schedule.")).toBeVisible();
+    expect(bodies).toEqual([{ reason: "Parser fixed" }]);
+    expect(reason).toHaveValue("");
+  });
 });
