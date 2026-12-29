@@ -361,10 +361,50 @@ Apply Alembic migrations before starting API or worker processes; workers do not
 
 - `GET /health/live` is liveness only and does not query external dependencies.
 - `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
-- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
-- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, the complete backlog of each queue (`operation_backlog`), average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
+- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for the complete backlog, operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. Restrict this endpoint at the network ingress as well. Do not give a scraper an operator token: it could also retry and recover operations. [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md#metrics-collection-and-alert-delivery) describes the credential a deployment needs.
 
-Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. Prometheus values are gauges over this rolling window, not monotonically increasing counters; worker gauges report the current bounded registry snapshot. The application does not configure scrape targets, retain external time series, or provide alert rules; production monitoring and alerting remain operator responsibilities. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
+Metrics are calculated on request, and every value is a gauge. There are two kinds:
+
+- **Throughput** covers operations created in the last 30 days: status counts, retry totals, and attempt durations. The names end in `_30d`. Duration averages include only rows with both attempt timestamps, so crashed and recovered attempts are excluded.
+- **Unfinished work** covers every operation, however old. An age is absent when no operation is in that state.
+
+| Prometheus metric | Meaning |
+|---|---|
+| `forgestruct_operations_active{operation_type,status}` | Pending, processing, and retry-wait operations |
+| `forgestruct_oldest_pending_operation_age_seconds` | Time since the oldest pending or retry-wait operation was created |
+| `forgestruct_oldest_claimable_operation_age_seconds` | Longest time an operation has been ready to claim: pending, or with a retry that is due |
+| `forgestruct_operation_retries_due`, `forgestruct_oldest_due_retry_age_seconds` | Retries whose time has come, and how long the oldest has waited since |
+| `forgestruct_oldest_active_attempt_age_seconds` | Time since the oldest unfinished attempt started |
+| `forgestruct_operation_expired_leases` | Processing operations whose lease expired and was not reclaimed yet. It replaces `forgestruct_processing_expired_leases_30d`. |
+| `forgestruct_active_attempts_without_live_worker` | Attempts with a valid lease whose worker has no fresh heartbeat |
+| `forgestruct_operations_needs_attention`, `forgestruct_operations_exhausted` | Operations that wait for a person, and those of them without attempts left |
+| `forgestruct_newest_exhausted_operation_age_seconds` | Time since an operation last ran out of attempts |
+| `forgestruct_worker_processes_active{worker_type}` | Workers with a fresh `ready` heartbeat |
+
+`operation_type` is `registration` or `processing`. The JSON fields `oldest_pending_age_seconds` and `expired_processing_leases` also cover every operation now.
+
+### Alert rules
+
+[`forgestruct-operations.rules.yml`](../infrastructure/prometheus/rules/forgestruct-operations.rules.yml) contains the alerts. The application does not run Prometheus or deliver alerts; a deployment loads this file (M11).
+
+| Alert | Fires when | Why this threshold | What to do |
+|---|---|---|---|
+| `ForgeStructOperationMetricsMissing` (critical) | No metrics for 5 minutes | Several failed scrapes in a row. Without metrics, no other alert can fire. | Check the API, the scrape credential, and PostgreSQL. |
+| `ForgeStructWorkerTypeUnavailable` (critical) | No ready worker of a type for 2 minutes | A heartbeat is stale after 45 seconds, and a restart takes less than 2 minutes. | Check the worker process and its logs, then restart it. |
+| `ForgeStructBacklogOverdue` | An operation has been ready for more than 15 minutes, for 10 minutes | Workers poll every 2 seconds. The 10 minutes ignore an old operation that was requeued and is claimed normally. | Check whether workers are busy, stuck, or too few. |
+| `ForgeStructActiveAttemptStale` | An attempt has run for more than 30 minutes, for 5 minutes | The longest default time limit is 5 minutes. Raise the threshold if you raise a limit, such as the malware scan's, above 30 minutes. | Find the operation on the operations page, then look at its worker's logs. |
+| `ForgeStructActiveAttemptWithoutLiveWorker` | An attempt with a valid lease has no live worker for 5 minutes | A lease lasts 2 minutes, so the worker still renews it although its heartbeat stopped. | Check the worker. Do not requeue the operation: its worker may still finish it. |
+| `ForgeStructLeasesExpired` | A lease has been expired for 15 minutes | Workers normally reclaim expired leases within seconds. | Check that workers are running and claiming. An operator can recover the operation. |
+| `ForgeStructOperationsExhausted` | An operation ran out of attempts in the last 24 hours | Such an operation stays that way, so an alert on the total would never clear. | Read its error code on the operations page and fix the cause. |
+
+Test the rules after changing them. The `backend` CI job runs the same tests:
+
+```powershell
+docker run --rm --entrypoint promtool -v "${PWD}/infrastructure/prometheus:/prometheus-rules:ro" prom/prometheus:v3.13.7 test rules /prometheus-rules/tests/forgestruct-operations.test.yml
+```
+
+Worker gauges report the current bounded registry snapshot. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
 
 ## Logs and request diagnostics
 
@@ -376,7 +416,11 @@ The formatter does not emit raw log messages, interpolation arguments, exception
 
 Use the platform-operator dashboard and `/health/metrics` (JSON) or `/health/metrics/prometheus` (scrape format) to see queue counts, due retry backlog, oldest due retry age, expired processing leases, worker readiness, stale heartbeats, and recent safe failures. The operator endpoints `GET /platform/processing-operations`, `GET /platform/processing-operations/{operation_id}`, and `GET /platform/processing-operations/dashboard` provide bounded inspection; the detail response includes lease generation, recovery count, last recovery time, and sanitized failure information. Ordinary workspace users cannot access these platform-wide routes.
 
-`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
+`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. Both actions accept an optional `reason` of up to 500 characters.
+
+`GET /platform/processing-operations/events` lists the recorded retries and recoveries, newest first, and accepts `operation_id` and `project_id` filters. Each event stores the actor, the reason, the error code, and the status and lease before and after. `retry_requested` and `recovery_requested` come from an operator. `lease_reclaimed` and `attempts_exhausted` come from a worker and have no user. The history is written in the transaction that changes the operation, cannot be changed or deleted, and remains after the operation, file, project, or user is gone. Reasons are kept permanently, so do not put personal data in them.
+
+For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
 
 Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. Do not manually clear leases, edit generations, or remove possibly valid objects to recover work. `needs_attention` requires an operator decision; there is no action that bypasses the normal fenced worker publication path.
 

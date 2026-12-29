@@ -55,7 +55,7 @@ ForgeStruct's original acceptance scope is milestones M0–M12. Do not begin M13
 | M0 | Engineering Foundation | PASS |
 | M1 | Backend Foundation | PASS |
 | M2 | File Management Foundation | PASS |
-| M3 | File Intelligence and Format Detection | PARTIAL |
+| M3 | File Intelligence and Format Detection | PASS |
 | M4 | PDF Intelligence | PASS |
 | M5 | Document Processing and Extraction | PASS |
 | M6 | Transformation Engine | PASS |
@@ -164,7 +164,9 @@ These items are outside M2: additional storage backends, automatic repair of mis
 
 ## 8. M3 — File Intelligence and Format Detection
 
-**Status: PARTIAL — implementation complete; the status changes to PASS after independent review, merge, green CI on the merge commit, and acceptance**
+**Status: PASS — accepted on 2026-12-29**
+
+[PR #71](https://github.com/arifxlab/forgestruct/pull/71) delivered it with final head `2983ea98fb9ced1c05bbcb7d53b618fdb635746c` and was merged as `939621985a30e7494ec94da2ae405f2bb8a0a437`. All nine CI jobs passed on the merge commit in main run [52568827809](https://github.com/arifxlab/forgestruct/actions/runs/52568827809). Junie reviewed the change independently, and the project owner accepted the milestone on 2026-12-29.
 
 This is the only current definition of M3. The first roadmap used the number for an "Intelligence Engine Foundation", which was replaced on 2026-12-03. [`M3_EXIT_CRITERIA.md`](M3_EXIT_CRITERIA.md#earlier-definitions) keeps that history.
 
@@ -340,7 +342,9 @@ Transformations should be composable without creating unnecessary dependencies b
 
 ## 12. M7 — Asynchronous Processing Infrastructure
 
-**Status: PARTIAL — durable processing and test-level process-kill recovery are covered; production supervision remains open**
+**Status: PARTIAL — implementation complete; the status changes to PASS after independent review, merge, green CI on the merge commit, and acceptance**
+
+[`M7_EXIT_CRITERIA.md`](M7_EXIT_CRITERIA.md) defines the measurable exit criteria, their tests, and the boundary with M11.
 
 ### Objectives
 
@@ -367,10 +371,17 @@ Expand the existing durable worker foundation into a reusable processing executi
 - PR #30 main CI run `51794649239` passed a PostgreSQL worker-process kill/lease-expiry/restart integration test; production watchdog supervision, alert delivery, and external time-series retention remain deferred.
 - Operator-protected `GET /health/metrics/prometheus` emits bounded Prometheus 0.0.4 gauges from the existing rolling snapshot; PR #51 main run `51946301932` passed the renderer, label escaping, worker-ID omission, and unauthenticated-access tests as part of the full suite.
 
+### M7 completion
+
+- A reconstruction worker that resumes after a newer attempt took over can no longer delete the objects of that attempt.
+- Manual retries and recoveries, and automatic lease reclaims, are recorded in an append-only history with actor, reason, and state before and after.
+- The metrics cover every unfinished operation instead of those created in the last 30 days, and add claimable work, due retries, active attempts, and exhausted operations.
+- Prometheus alert rules are version-controlled and tested with `promtool`.
+
 ### Deferred beyond M7
 
 - Generalized reusable scheduling beyond the current operation-specific worker dispatch.
-- Production scrape configuration, external time-series retention, alert delivery, and deployment-level process supervision.
+- Production scrape configuration with a scrape-only credential, external time-series retention, alert delivery, and deployment-level process supervision (M11).
 - Broader scheduling/orchestration for additional worker types.
 
 The processing worker executes PDF, DOCX, XLSX, CSV, TXT, project inventory, transformation, file-purge, and AI analysis operations. Worker liveness is diagnostic; durable operation and lease state remains PostgreSQL-authoritative. M7/M8 do not introduce another queue or microservice.
@@ -480,7 +491,7 @@ Prepare ForgeStruct for dependable deployment and ongoing maintenance.
 
 ## 17. Current Development Position
 
-**M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **8 PASS, 5 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
+**M0–M12 are in final acceptance; M13 has not started.** The current matrix at `docs/M0_M12_ACCEPTANCE_MATRIX.md` records **9 PASS, 4 PARTIAL, 0 NOT VERIFIED** milestones. Do not start M13 until all original M0–M12 criteria pass with appropriate CI, operational, and independent evidence.
 
 The latest code-bearing main CI run recorded here, `51962366815` on PR #59's merge commit, passed all seven jobs, including reconstruction-session reader/outsider authorization, the inherited search journeys, Linux/runtime enforcement, and the M12 browser workflow. PR #57 main run `51958640626` passed the non-deleting local storage-reconciliation smoke without starting the long-running maintenance daemon. PR #55 main run `51955104322` verifies second-owner search denial; PR #53's main run `51950545612` verifies the periodic runner/backup-quiescence tests; PR #51 main run `51946301932` verifies the Prometheus exporter; PR #44 main run `51933848348` records all eight transformations; PR #47 main run `51938766777` verifies owner TXT search; PR #49 main run `51942287921` verifies viewer search access and denial after membership revocation. Neither exporter nor maintenance profile establishes production scrape/alert delivery; hosted checks also do not establish production DNS/HTTPS, off-host backup, worker/broker TLS, physical-volume capacity, container-escape certification, corpus-scale search performance, or held-out reconstruction quality. See [`docs/M0_M12_ACCEPTANCE_MATRIX.md`](M0_M12_ACCEPTANCE_MATRIX.md), [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md), and [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md) for scope and remaining criteria.
 
@@ -492,7 +503,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29, #45–#46, #48, #50, #52, #54, and #58 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. PR #44 added all-eight-transformation browser coverage; PR #47 added authenticated owner TXT-search coverage, PR #49 added viewer search access plus post-revocation denial, and PR #55 added the separate-workspace owner 404 check. PR #51 added operator-protected Prometheus export, PR #53 added opt-in local reconciliation, PR #57 added a non-deleting reconciliation smoke, and PR #59 added reconstruction-session reader/outsider checks. PR #59 main run `51962366815` passed all seven jobs. M0–M12 remains **8 PASS / 5 PARTIAL / 0 NOT VERIFIED**; production and independent evidence remain open.
+PRs #26–#29, #45–#46, #48, #50, #52, #54, and #58 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. PR #44 added all-eight-transformation browser coverage; PR #47 added authenticated owner TXT-search coverage, PR #49 added viewer search access plus post-revocation denial, and PR #55 added the separate-workspace owner 404 check. PR #51 added operator-protected Prometheus export, PR #53 added opt-in local reconciliation, PR #57 added a non-deleting reconciliation smoke, and PR #59 added reconstruction-session reader/outsider checks. PR #59 main run `51962366815` passed all seven jobs. M0–M12 is now **9 PASS / 4 PARTIAL / 0 NOT VERIFIED**; production and independent evidence remain open.
 
 ## 18. Delivery Strategy
 
