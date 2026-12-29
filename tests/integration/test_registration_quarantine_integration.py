@@ -15,6 +15,7 @@ from backend.app.scanning.protocols import (
 )
 from backend.app.services.file_inspection_backfill import inspect_registered_files
 from backend.app.services.file_registration_worker import RegistrationWorkerOutcome
+from pypdf import PdfWriter
 from tests.integration.registration_support import (
     ScriptedScanner,
     cleanup,
@@ -42,6 +43,14 @@ def damaged_package() -> bytes:
     start = 30 + len("[Content_Types].xml")
     content[start : start + 5] = b"\xff" * 5
     return bytes(content)
+
+
+def blank_pdf() -> bytes:
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
 
 
 def url(target: Registration, operation_id: str, action: str = "") -> str:
@@ -72,6 +81,12 @@ async def test_clean_file_is_published_with_its_verdict_and_format(
             b"\x7fELF" + bytes(60) + b"%PDF-1.7\n%%EOF\n",
             ("elf", "application/x-executable", "executable", True),
         ),
+        (
+            "notes.txt",
+            b"Quoted prose: %PDF-1.7 means header; %%EOF means end.\n",
+            ("txt", "text/plain", "text", False),
+        ),
+        ("late.pdf", b"x" * 1017 + blank_pdf(), ("pdf", "application/pdf", "document", False)),
         ("mystery.bin", bytes(range(256)), ("unknown", None, "unknown", False)),
     ],
 )

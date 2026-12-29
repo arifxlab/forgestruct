@@ -1,7 +1,7 @@
 import random
 import struct
 import tarfile
-from io import BytesIO
+from io import BytesIO, FileIO
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile
 
@@ -14,6 +14,7 @@ from backend.app.services.file_format_detection import (
 )
 from docx import Document
 from openpyxl import Workbook
+from pypdf import PdfWriter
 
 PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -198,6 +199,80 @@ def test_pdf_marker_inside_another_format_does_not_make_it_a_pdf(
 @pytest.mark.parametrize("prefix", [b"\r\n\r\n", b"\xef\xbb\xbf", b"\x00junk\xff\n", b"x" * 1000])
 def test_complete_pdf_after_leading_junk_is_still_a_pdf(tmp_path: Path, prefix: bytes) -> None:
     assert detect(tmp_path, prefix + PDF)[0] == "pdf"
+
+
+def build_pdf() -> bytes:
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
+
+
+@pytest.mark.parametrize("offset", [0, 1, 1016, 1017, 1019, 1020, 1023])
+def test_real_pdf_may_start_anywhere_in_the_first_kilobyte(tmp_path: Path, offset: int) -> None:
+    pdf = build_pdf()
+    assert pdf.startswith(b"%PDF-1.3")
+    assert detect(tmp_path, b"x" * offset + pdf) == ("pdf", "application/pdf")
+
+
+@pytest.mark.parametrize("offset", [1024, 1025, 2000])
+def test_real_pdf_that_starts_after_the_first_kilobyte_is_not_a_pdf(
+    tmp_path: Path, offset: int
+) -> None:
+    assert detect(tmp_path, b"x" * offset + build_pdf())[0] == "txt"
+
+
+@pytest.mark.parametrize(
+    "header",
+    [
+        b"%PDF-1.4 %\xe2\xe3\xcf\xd3\r\n",
+        b"%PDF-1.4\r%\xe2\xe3\xcf\xd3\r",
+        b"%PDF-2.0\n%\xe2\xe3\xcf\xd3\n% made by a tool\n\n",
+    ],
+)
+def test_comments_before_the_first_object_are_allowed(tmp_path: Path, header: bytes) -> None:
+    pdf = b"\nmentions %PDF-1.7 first\n" + header + PDF.split(b"\n", 1)[1]
+    assert detect(tmp_path, pdf)[0] == "pdf"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        b"Quoted prose: %PDF-1.7 means header; %%EOF means end.\n",
+        b"The first line is\n%PDF-1.7\nand the last line is\n%%EOF\n",
+        b"Header:\n%PDF-1.7\n1 0 obj starts an object.\nstartxref\n0\n%%EOF ends it.\n",
+        b"Header: %PDF-1.7 or later\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n",
+        b"Body:\n%PDF-1.7\n1 0 obj\n<<>>\nendobj\nwithout an end\n",
+        b"End:\n%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref is followed by %%EOF\n",
+        b"Repeated: " + b"%PDF-1.7\n%" * 200 + b"\nstartxref\n0\n%%EOF\n",
+        b"Digits:\n%PDF-1.7\n" + b"1 " * 3000 + b"\nstartxref\n0\n%%EOF\n",
+    ],
+)
+def test_text_about_pdf_files_is_text(tmp_path: Path, content: bytes) -> None:
+    assert detect(tmp_path, content) == ("txt", "text/plain")
+
+
+def test_searching_for_a_displaced_pdf_reads_a_bounded_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "content"
+    path.write_bytes(b"junk\n%PDF-1.7\n%" + b"x" * (8 * 1024 * 1024) + PDF)
+    requested: list[int] = []
+    original_open = Path.open
+
+    class RecordingFile(FileIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            requested.append(-1 if size is None else size)
+            return super().read(size)
+
+    def recording_open(target: Path, mode: str = "r", *args: object, **kwargs: object) -> object:
+        return RecordingFile(target, "r") if target == path else original_open(target, mode)
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    assert detect_file_format(path).file_format == "txt"
+    assert min(requested) > 0
+    assert sum(requested) <= 8 * 1024
 
 
 def test_pdf_marker_is_searched_only_in_the_first_kilobyte(tmp_path: Path) -> None:

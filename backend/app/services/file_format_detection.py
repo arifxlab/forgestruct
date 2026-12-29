@@ -45,8 +45,15 @@ class FileDetectionError(Exception):
 
 _HEADER_BYTES = 1024
 _PDF_SIGNATURE = b"%PDF-"
-_DISPLACED_PDF_HEADER = re.compile(rb"%PDF-\d\.\d")
-_PDF_END_MARKER = b"%%EOF"
+# A displaced PDF may start in the first kilobyte. This leaves room for its first object.
+_DISPLACED_PDF_BYTES = 4 * _HEADER_BYTES
+# The version, alone on its line except for a comment, then only comments and white space before
+# the first object, which must hold a value.
+_PDF_START = re.compile(
+    rb"%PDF-\d\.\d[ \t\f\0]*(?:%[^\r\n]*)?[\r\n](?:[\s\0]|%[^\r\n]*[\r\n])*"
+    rb"\d{1,10}[\s\0]+\d{1,5}[\s\0]+obj[\s\0]*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)"
+)
+_PDF_END = re.compile(rb"startxref[\s\0]+\d+[\s\0]+%%EOF")
 _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", DetectedFileFormat.PNG, "image/png"),
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
@@ -103,17 +110,19 @@ def _looks_like_text(header: bytes) -> bool:
 def _is_displaced_pdf(path: Path, header: bytes) -> bool:
     """Accept a PDF behind leading junk, as PDF readers do, but not a PDF inside another file.
 
-    Archives, images, programs, and prose can all contain the marker near their start.
+    The markers alone prove nothing, because text about PDF files contains them too. The start and
+    the end must therefore have the structure of a PDF.
     """
 
-    if _DISPLACED_PDF_HEADER.search(header) is None:
-        return False
-    if identify_binary_signature(header) is not None:
+    if b"%" not in header or identify_binary_signature(header) is not None:
         return False
     with path.open("rb") as source:
+        start = _PDF_START.search(source.read(_DISPLACED_PDF_BYTES))
+        if start is None or start.start() >= _HEADER_BYTES:
+            return False
         size = source.seek(0, 2)
         source.seek(max(0, size - _HEADER_BYTES))
-        return _PDF_END_MARKER in source.read(_HEADER_BYTES)
+        return _PDF_END.search(source.read(_HEADER_BYTES)) is not None
 
 
 def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:

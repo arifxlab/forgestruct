@@ -464,7 +464,7 @@ The detector checks in this order and stops at the first match:
 1. A PDF signature at the start of the file.
 2. A ZIP signature. DOCX and XLSX must also prove their package structure. A damaged, encrypted, or oversized package stays `zip`.
 3. A PNG, JPEG, or GIF signature.
-4. A complete PDF behind up to one kilobyte of leading junk, unless the file starts with the signature of another known format. An archive or program that contains a PDF is therefore not a PDF.
+4. A complete PDF that starts in the first kilobyte behind leading junk. Its header must be followed by an object, and the last kilobyte must contain `startxref`, a number, and `%%EOF` in this order; text that only mentions these markers does not match. This does not apply if the file starts with the signature of another known format. An archive or program that contains a PDF is therefore not a PDF.
 5. Text.
 6. Otherwise `unknown`.
 
