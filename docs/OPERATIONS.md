@@ -194,6 +194,8 @@ Files registered before this release show **Not scanned** until you inspect them
 docker compose -f infrastructure/docker/docker-compose.yml exec -T registration-worker python -m scripts.inspect_registered_files --limit 100
 ```
 
+Before the M3 release, a damaged Office file could stop a registration with `content_inspection_failed`. After the upgrade, retry such a registration on the operations page or the project's file page. It then completes as a `zip` file with an extension warning. Files that already have a format keep it; the command does not identify them again.
+
 An infected older file becomes `quarantined`: its download and processing stop at once, but it is not deleted. Delete it on the project's file page. Results of transformations are derived from scanned files and are shown as not scanned. Files are not scanned again when signatures change. ClamAV cannot see into encrypted archives and documents; such a file can be reported as clean.
 
 ## Scheduled local storage reconciliation

@@ -1,6 +1,8 @@
 """Nothing becomes available before it is scanned, and infected content never does."""
 
 import asyncio
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from backend.app.core.config import get_settings
@@ -32,6 +34,16 @@ from tests.integration.test_file_registration_commit_outcome_integration import 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
+def damaged_package() -> bytes:
+    package = BytesIO()
+    with ZipFile(package, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>" * 20)
+    content = bytearray(package.getvalue())
+    start = 30 + len("[Content_Types].xml")
+    content[start : start + 5] = b"\xff" * 5
+    return bytes(content)
+
+
 def url(target: Registration, operation_id: str, action: str = "") -> str:
     return f"/projects/{target.project_id}/file-registrations/{operation_id}{action}"
 
@@ -48,6 +60,40 @@ async def test_clean_file_is_published_with_its_verdict_and_format(
     assert asset.scanned_at is not None
     assert (asset.detected_format, asset.file_category) == ("pdf", "document")
     assert asset.extension_mismatch is True
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        # The archive is intact, but its content types cannot be decompressed.
+        ("damaged.docx", damaged_package(), ("zip", "application/zip", "archive", True)),
+        (
+            "invoice.pdf",
+            b"\x7fELF" + bytes(60) + b"%PDF-1.7\n%%EOF\n",
+            ("elf", "application/x-executable", "executable", True),
+        ),
+        ("mystery.bin", bytes(range(256)), ("unknown", None, "unknown", False)),
+    ],
+)
+async def test_hostile_or_unknown_content_is_registered_as_what_it_is(
+    registration: Registration,  # noqa: F811
+    filename: str,
+    content: bytes,
+    expected: tuple[str, str | None, str, bool],
+) -> None:
+    # Every upload declares text/plain, so neither the name nor the declared type can explain this.
+    operation_id = (await upload(registration, content, filename=filename)).json()["id"]
+    assert await work(registration) == RegistrationWorkerOutcome.COMPLETED
+    async with signed_in(registration, WorkspaceRole.OWNER):
+        body = (await registration.client.get(url(registration, operation_id))).json()
+    assert (
+        body["detected_format"],
+        body["detected_media_type"],
+        body["file_category"],
+        body["extension_mismatch"],
+    ) == expected
+    (asset,) = await registration.assets()
+    assert (asset.detected_format, asset.declared_media_type) == (expected[0], "text/plain")
 
 
 async def test_infected_file_is_quarantined_and_never_downloadable(

@@ -1,13 +1,16 @@
 import codecs
+import re
+import zlib
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from posixpath import dirname, normpath
 from urllib.parse import unquote
 from xml.etree import ElementTree
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.services.file_signatures import identify_binary_signature
 from backend.app.services.text_content import contains_unsupported_text_controls
 from backend.app.services.zip_archive_safety import (
     ZipArchivePreflight,
@@ -40,6 +43,10 @@ class FileDetectionError(Exception):
     """Raised when a file cannot be inspected for format detection."""
 
 
+_HEADER_BYTES = 1024
+_PDF_SIGNATURE = b"%PDF-"
+_DISPLACED_PDF_HEADER = re.compile(rb"%PDF-\d\.\d")
+_PDF_END_MARKER = b"%%EOF"
 _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", DetectedFileFormat.PNG, "image/png"),
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
@@ -86,20 +93,38 @@ def _looks_like_text(header: bytes) -> bool:
     )
     decoder = codecs.getincrementaldecoder(encoding)(errors="strict")
     try:
-        sample = decoder.decode(header, final=False)
+        # A shorter header is the whole file, so it must not end inside a character.
+        sample = decoder.decode(header, final=len(header) < _HEADER_BYTES)
     except UnicodeDecodeError:
         return False
     return not contains_unsupported_text_controls(sample)
 
 
+def _is_displaced_pdf(path: Path, header: bytes) -> bool:
+    """Accept a PDF behind leading junk, as PDF readers do, but not a PDF inside another file.
+
+    Archives, images, programs, and prose can all contain the marker near their start.
+    """
+
+    if _DISPLACED_PDF_HEADER.search(header) is None:
+        return False
+    if identify_binary_signature(header) is not None:
+        return False
+    with path.open("rb") as source:
+        size = source.seek(0, 2)
+        source.seek(max(0, size - _HEADER_BYTES))
+        return _PDF_END_MARKER in source.read(_HEADER_BYTES)
+
+
 def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:
     try:
         member = archive.getinfo(name)
-        if member.file_size > max_bytes:
+        # Office packages allow only these two methods. The others can claim much more memory.
+        if member.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or member.file_size > max_bytes:
             return None
         with archive.open(member) as source:
             contents = source.read(max_bytes + 1)
-    except (BadZipFile, KeyError, OSError, RuntimeError):
+    except (BadZipFile, EOFError, KeyError, OSError, RuntimeError, ValueError, zlib.error):
         return None
     return contents if len(contents) <= max_bytes else None
 
@@ -122,7 +147,8 @@ def _safe_parse_xml(data: bytes) -> ElementTree.Element | None:
         return None
     try:
         return ElementTree.fromstring(data)
-    except (ElementTree.ParseError, RecursionError):
+    except (ElementTree.ParseError, LookupError, RecursionError, ValueError):
+        # The content chooses its own encoding name, which can be unknown or unusable.
         return None
 
 
@@ -202,11 +228,8 @@ def _is_xlsx_package(
     workbook_data = _read_bounded_member(archive, workbook_part, max_bytes=5 * 1024 * 1024)
     if root_rels_data is None or workbook_data is None:
         return False
-    try:
-        root_rels = _safe_parse_xml(root_rels_data)
-        workbook = _safe_parse_xml(workbook_data)
-    except (ElementTree.ParseError, RecursionError):
-        return False
+    root_rels = _safe_parse_xml(root_rels_data)
+    workbook = _safe_parse_xml(workbook_data)
     if root_rels is None or workbook is None:
         return False
 
@@ -231,10 +254,7 @@ def _is_xlsx_package(
     )
     if workbook_rels_data is None:
         return False
-    try:
-        workbook_rels = _safe_parse_xml(workbook_rels_data)
-    except (ElementTree.ParseError, RecursionError):
-        return False
+    workbook_rels = _safe_parse_xml(workbook_rels_data)
     if workbook_rels is None:
         return False
 
@@ -296,11 +316,11 @@ def detect_file_format(
 
     try:
         with path.open("rb") as source:
-            header = source.read(1024)
+            header = source.read(_HEADER_BYTES)
     except OSError as exc:
         raise FileDetectionError("Unable to read the file for format detection.") from exc
 
-    if b"%PDF-" in header:
+    if header.startswith(_PDF_SIGNATURE):
         return FileFormatDetection(
             file_format=DetectedFileFormat.PDF,
             media_type="application/pdf",
@@ -379,7 +399,8 @@ def detect_file_format(
                         file_format=DetectedFileFormat.XLSX,
                         media_type=_XLSX_MEDIA_TYPE,
                     )
-        except (BadZipFile, OSError, KeyError, ValueError, RuntimeError, ElementTree.ParseError):
+        except (BadZipFile, OSError, KeyError, ValueError, RuntimeError):
+            # Damaged, encrypted, or over a limit: still an archive, but no supported document.
             pass
         return FileFormatDetection(
             file_format=DetectedFileFormat.ZIP,
@@ -392,6 +413,16 @@ def detect_file_format(
                 file_format=file_format,
                 media_type=media_type,
             )
+
+    try:
+        displaced_pdf = _is_displaced_pdf(path, header)
+    except OSError as exc:
+        raise FileDetectionError("Unable to read the file for format detection.") from exc
+    if displaced_pdf:
+        return FileFormatDetection(
+            file_format=DetectedFileFormat.PDF,
+            media_type="application/pdf",
+        )
 
     if _looks_like_text(header):
         return FileFormatDetection(

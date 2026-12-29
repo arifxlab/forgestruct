@@ -65,7 +65,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 |---|---|---|---|
 | FR-021 | The platform shall identify supported formats from file content. | P0 | Implemented for the processed formats, and for further document, image, archive, media, data, and executable formats as classification only |
 | FR-022 | Format detection shall not rely exclusively on filenames or declared MIME types. | P0 | Implemented |
-| FR-023 | Unsupported or unknown formats shall be represented explicitly. | P1 | Implemented |
+| FR-023 | Unsupported or unknown formats shall be represented explicitly. | P1 | Implemented, including damaged and disguised files |
 | FR-024 | The platform shall support format-specific classification beyond initial signature detection. | P2 | Implemented for DOCX and XLSX package content types and relationships; other OOXML spreadsheet types remain unsupported |
 
 ### 3.4 Content Extraction

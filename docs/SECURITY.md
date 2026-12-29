@@ -351,6 +351,8 @@ Classification must use multiple signals.
 
 File extensions and MIME declarations are not sufficient proof of file type.
 
+Detection reads a bounded part of the file. It opens only the metadata of an Office package, only when it is stored or deflated, and only up to a fixed size. XML with a document type or entity declaration is refused. A file that carries the marker of one format inside another, such as a program with a PDF header, is reported as the outer format. [`DATA_FLOW.md`](DATA_FLOW.md#6-file-format-detection) lists the rules.
+
 ### 6.2 Safe Parsing
 
 Uploaded source code, scripts, macros, documents, and archives must not be executed merely to understand them.

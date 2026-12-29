@@ -28,8 +28,8 @@ Milestone verdicts (13 total): **PASS 8 · PARTIAL 5 · NOT VERIFIED 0**. Criter
 |---|---|---|---|
 | M0 | Engineering foundation and reproducible development | PASS | macOS is not tested; Compose on Windows was rehearsed only on the development computer. |
 | M1 | Backend foundation, persistence, health, and migrations | PASS | Does not certify public production deployment. |
-| M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PARTIAL | PR #53 adds CI-tested opt-in local reconciliation; PR #57 adds a non-deleting Compose volume smoke. Production scheduling, physical storage limits, broader lifecycle/resource coverage, and production acceptance remain open. |
-| M3 | Content-based file-format detection | PASS | Detection is not the same as extraction support. |
+| M2 | Project/workspace file lifecycle, registration, storage, authorization, deletion | PASS | Accepted at `772579e` under [`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md). Production supervision and alert delivery belong to M11. |
+| M3 | Content-based file-format detection | PARTIAL | Implementation complete under [`M3_EXIT_CRITERIA.md`](M3_EXIT_CRITERIA.md); independent review, merge, and acceptance are open. Detection is not the same as extraction support. |
 | M4 | PDF extraction and persisted lifecycle | PASS | OCR, scanned-page recognition, image extraction, and embeddings are deferred. |
 | M5 | Structured extraction for supported document formats | PASS | CSV child-process and Linux sandbox enforcement passed PR #33 CI; advanced formats and OCR remain unsupported. |
 | M6 | Eight registered file transformations | PASS | PR #44's authenticated browser journey exercises all eight pairs in CI; transformation chaining and HTML as a source remain out of scope. |
@@ -239,23 +239,25 @@ These are separately reported point-in-time results and attempts. They are not r
 - **Test types/evidence:** unit and PostgreSQL integration tests; latest merged-baseline CI passed fresh PostgreSQL migration, `alembic check`, and full backend pytest step.
 - **Not covered:** public deployment and production operational readiness are outside this milestone's PASS claim.
 
-### M2 — File Management Foundation — PARTIAL
+### M2 — File Management Foundation — PASS
 
-[`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md) maps every M2 requirement to its implementation and tests, and supersedes the older gaps listed below. The verdict stays PARTIAL until that change is merged and accepted.
+[`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md) maps every M2 requirement to its implementation and tests, and supersedes the older gaps listed below. PRs #69 and #70 are merged, main run [52515839783](https://github.com/arifxlab/forgestruct/actions/runs/52515839783) passed all nine jobs on `772579e`, and M2 was accepted on 2026-12-29.
 
 - **Acceptance intent:** project/workspace-scoped upload, staging, registration, integrity validation, storage, metadata, authorization, deletion/purge, and recovery.
 - **Implementation areas:** file registration/content APIs and services in `backend/app/api/` and `backend/app/services/`; storage and staging abstractions; `FileAsset`, registration/processing operations, storage-write intents, and purge lifecycle; frontend file, project, registration, and purge views under `apps/web/src/features/`.
 - **Relevant migrations:** `b8128cf55e81`, `d04e2bc597a1`, `e512ad80c7f4`, project-purge lifecycle migration `f4a2d8e617bc`, and legacy ready-staging correction `c4e8a7d15b92`.
 - **Automated tests:** unit `tests/unit/test_file_registration*.py`, `tests/unit/test_file_content.py`, `tests/unit/test_file_deletion_api.py`, `tests/unit/storage/`, and storage inventory/backup lifecycle tests; database/storage integration `tests/integration/test_file_registration_*_integration.py`, `tests/integration/test_file_deletion_integration.py`, `tests/integration/test_storage_orphan_cleanup_integration.py`, `tests/integration/test_legacy_staging_migration_integration.py`, and `tests/integration/test_auth_authorization_integration.py`.
 - **Test types/evidence:** unit, API, PostgreSQL/storage integration; PR #53 main run `51950545612` passed periodic-runner and backup-quiescence tests. PR #57 main run `51958640626` ran the maintenance container once against run-scoped volumes after the browser workflow, with `--apply-cleanup` omitted. The 33 focused inventory/backup tests and Compose profile configuration also passed locally; the long-running schedule was not enabled.
-- **Not covered / remaining:** `test_authentication_roles_and_cross_tenant_resource_isolation` verifies backend API denial and same-404 behavior across separate workspaces/projects, file content, extraction, operations, AI resources, and viewer/member roles. PR #27 added a workspace-list denial; PR #35 added second-owner resource 404s; PR #41 adds viewer read/write checks, membership removal, TXT purge, and post-revocation 404s. The registration worker retries interrupted staging cleanup of completed registrations and reports the backlog in the operator metrics. The scheduled reconciliation profile for other orphans is opt-in and local-backend only; production scheduling and alerting remain open. Broader role-specific browser workflows, other resource families, repair of missing referenced objects, alternate storage, physical-volume caps, controlled interruption beyond the processing-worker case, and other deletion/purge failure cases remain open. PRs #13, #15, and #22 add logical quota limits but do not close the full lifecycle. `docs/REQUIREMENTS.md` retains the corresponding partial requirements. **Verdict rationale:** PARTIAL.
+- **Not covered / remaining:** `test_authentication_roles_and_cross_tenant_resource_isolation` verifies backend API denial and same-404 behavior across separate workspaces/projects, file content, extraction, operations, AI resources, and viewer/member roles. PR #27 added a workspace-list denial; PR #35 added second-owner resource 404s; PR #41 adds viewer read/write checks, membership removal, TXT purge, and post-revocation 404s. The registration worker retries interrupted staging cleanup of completed registrations and reports the backlog in the operator metrics. The scheduled reconciliation profile for other orphans is opt-in and local-backend only; production scheduling and alerting remain open. Broader role-specific browser workflows, other resource families, repair of missing referenced objects, alternate storage, physical-volume caps, controlled interruption beyond the processing-worker case, and other deletion/purge failure cases remain open. PRs #13, #15, and #22 add logical quota limits but do not close the full lifecycle. `docs/REQUIREMENTS.md` retains the corresponding partial requirements. **Verdict rationale:** PASS under the exit criteria; the items above that they exclude belong to M11 or are deferred.
 
-### M3 — File Intelligence and Format Detection — PASS
+### M3 — File Intelligence and Format Detection — PARTIAL
+
+[`M3_EXIT_CRITERIA.md`](M3_EXIT_CRITERIA.md) defines M3, maps every requirement to its implementation and tests, and records the earlier definitions. An earlier PASS was withdrawn: PNG, JPEG, and GIF had no direct tests, a damaged Office package stopped detection with an error, and archives, images, and programs that contain a PDF were reported as PDF. The verdict returns to PASS after review, merge, green CI on the merge commit, and acceptance.
 
 - **Acceptance intent:** identify formats from file bytes rather than relying solely on filename or MIME type; represent unknown/unsupported formats safely.
-- **Implementation:** `backend/app/services/file_format_detection.py`.
-- **Automated tests:** `tests/unit/test_file_format_detection.py`, including `test_detects_docx_from_package_contents_not_filename_or_extension`, `test_arbitrary_zip_remains_zip`, `test_detects_utf8_and_bom_marked_utf16_text_by_content`, and `test_empty_and_binary_files_are_not_misidentified_as_text`.
-- **Test types/evidence:** unit tests; latest merged-baseline backend suite passed in CI.
+- **Implementation:** `file_format_detection.py`, `file_signatures.py`, and `file_classification.py` in `backend/app/services/`.
+- **Automated tests:** `tests/unit/test_file_format_detection.py`, `tests/unit/test_file_classification.py`, and the registration and XLSX admission cases named in the exit criteria.
+- **Test types/evidence:** unit, random-damage, and PostgreSQL/API integration tests in the `backend` CI job.
 - **Not covered / remaining:** format detection does not mean every detected format has an extractor. Unsupported formats remain unsupported as stated in `docs/REQUIREMENTS.md` and `docs/ROADMAP.md`.
 
 ### M4 — PDF Intelligence — PASS

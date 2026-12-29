@@ -1,9 +1,22 @@
+import random
+import struct
+import tarfile
 from io import BytesIO
 from pathlib import Path
-from zipfile import ZipFile
+from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile
 
-from backend.app.services.file_format_detection import DetectedFileFormat, detect_file_format
+import pytest
+from backend.app.core.config import get_settings
+from backend.app.services.file_format_detection import (
+    DetectedFileFormat,
+    FileDetectionError,
+    detect_file_format,
+)
 from docx import Document
+from openpyxl import Workbook
+
+PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
+PNG = b"\x89PNG\r\n\x1a\n"
 
 
 def build_docx() -> bytes:
@@ -78,3 +91,198 @@ def test_empty_and_binary_files_are_not_misidentified_as_text(tmp_path: Path) ->
     assert detect_file_format(empty_path).file_format == DetectedFileFormat.UNKNOWN
     assert detect_file_format(binary_path).file_format == DetectedFileFormat.UNKNOWN
     assert detect_file_format(invisible_control_path).file_format == DetectedFileFormat.UNKNOWN
+
+
+def build_xlsx() -> bytes:
+    output = BytesIO()
+    workbook = Workbook()
+    workbook.create_sheet("Data")
+    workbook.save(output)
+    return output.getvalue()
+
+
+def build_zip(name: str, content: bytes, compression: int = ZIP_STORED) -> bytes:
+    output = BytesIO()
+    with ZipFile(output, "w", compression) as archive:
+        archive.writestr(name, content)
+    return output.getvalue()
+
+
+def build_tar(name: str, content: bytes) -> bytes:
+    output = BytesIO()
+    with tarfile.open(fileobj=output, mode="w") as archive:
+        member = tarfile.TarInfo(name)
+        member.size = len(content)
+        archive.addfile(member, BytesIO(content))
+    return output.getvalue()
+
+
+def damage_member(package: bytes, name: str) -> bytes:
+    """Overwrite the compressed bytes of one member and leave the archive structure intact."""
+
+    with ZipFile(BytesIO(package)) as archive:
+        member = archive.getinfo(name)
+    name_size, extra_size = struct.unpack_from("<HH", package, member.header_offset + 26)
+    start = member.header_offset + 30 + name_size + extra_size
+    length = min(20, member.compress_size)
+    return package[:start] + b"\xff" * length + package[start + length :]
+
+
+def detect(tmp_path: Path, content: bytes) -> tuple[str, str | None]:
+    path = tmp_path / "content"
+    path.write_bytes(content)
+    detection = detect_file_format(path)
+    return detection.file_format.value, detection.media_type
+
+
+@pytest.mark.parametrize(
+    ("content", "file_format", "media_type"),
+    [
+        (PDF, "pdf", "application/pdf"),
+        (build_zip("a.txt", b"text"), "zip", "application/zip"),
+        (b"PK\x05\x06" + bytes(18), "zip", "application/zip"),
+        (PNG + bytes(20), "png", "image/png"),
+        (b"\xff\xd8\xff\xe0\x00\x10JFIF", "jpeg", "image/jpeg"),
+        (b"\xff\xd8\xff\xe1\x00\x10Exif", "jpeg", "image/jpeg"),
+        (b"GIF87a" + bytes(20), "gif", "image/gif"),
+        (b"GIF89a" + bytes(20), "gif", "image/gif"),
+        (bytes(range(256)), "unknown", None),
+        (b"", "unknown", None),
+    ],
+)
+def test_each_format_is_identified_by_its_signature(
+    tmp_path: Path, content: bytes, file_format: str, media_type: str | None
+) -> None:
+    assert detect(tmp_path, content) == (file_format, media_type)
+
+
+@pytest.mark.parametrize(
+    ("content", "file_format"),
+    [
+        (PNG[:-1], "unknown"),
+        (PNG[1:] + bytes(20), "unknown"),
+        (b"\xff\xd8", "unknown"),
+        (b"GIF88a" + bytes(20), "unknown"),
+        (b"%PDF", "txt"),
+        (b"PK", "txt"),
+        (b"\x00" + PNG, "unknown"),
+        (b"\x00GIF89a", "unknown"),
+    ],
+)
+def test_partial_wrong_or_displaced_signatures_are_not_matched(
+    tmp_path: Path, content: bytes, file_format: str
+) -> None:
+    assert detect(tmp_path, content)[0] == file_format
+
+
+@pytest.mark.parametrize(
+    ("content", "file_format"),
+    [
+        (build_zip("report.pdf", PDF), "zip"),
+        (build_tar("report.pdf", PDF), "unknown"),
+        (PNG + b"\x00\x00\x00\x10tEXt" + PDF, "png"),
+        (b"\xff\xd8\xff\xfe\x00\x40" + PDF, "jpeg"),
+        (b"GIF89a" + bytes(8) + PDF, "gif"),
+        (b"\x7fELF" + bytes(60) + PDF, "unknown"),
+        (b"MZ" + bytes(58) + struct.pack("<I", 200) + PDF.ljust(136) + b"PE\0\0" + PDF, "unknown"),
+        (b"A PDF file starts with %PDF-1.7 and a line break.\n", "txt"),
+        (b"<!doctype html><p>The %PDF- marker</p>", "txt"),
+    ],
+)
+def test_pdf_marker_inside_another_format_does_not_make_it_a_pdf(
+    tmp_path: Path, content: bytes, file_format: str
+) -> None:
+    assert detect(tmp_path, content)[0] == file_format
+
+
+@pytest.mark.parametrize("prefix", [b"\r\n\r\n", b"\xef\xbb\xbf", b"\x00junk\xff\n", b"x" * 1000])
+def test_complete_pdf_after_leading_junk_is_still_a_pdf(tmp_path: Path, prefix: bytes) -> None:
+    assert detect(tmp_path, prefix + PDF)[0] == "pdf"
+
+
+def test_pdf_marker_is_searched_only_in_the_first_kilobyte(tmp_path: Path) -> None:
+    assert detect(tmp_path, b"x" * 1024 + PDF)[0] == "txt"
+
+
+@pytest.mark.parametrize("content", [b"\xc3", b"abc\xe2\x82", b"\xff\xfea"])
+def test_text_that_ends_inside_a_character_is_not_text(tmp_path: Path, content: bytes) -> None:
+    assert detect(tmp_path, content)[0] == "unknown"
+
+
+@pytest.mark.parametrize("offset", [1022, 1023])
+def test_character_split_by_the_sample_boundary_is_still_text(tmp_path: Path, offset: int) -> None:
+    assert detect(tmp_path, b"a" * offset + "€ and more".encode())[0] == "txt"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        damage_member(build_docx(), "[Content_Types].xml"),
+        damage_member(build_xlsx(), "[Content_Types].xml"),
+        damage_member(build_xlsx(), "_rels/.rels"),
+        damage_member(build_xlsx(), "xl/workbook.xml"),
+        damage_member(build_xlsx(), "xl/_rels/workbook.xml.rels"),
+        *(
+            build_zip(
+                "[Content_Types].xml", f"<?xml version='1.0' encoding='{name}'?><a/>".encode()
+            )
+            for name in ("no-such-encoding", "rot13", "utf-7")
+        ),
+        build_zip("[Content_Types].xml", b"<!DOCTYPE a [<!ENTITY b 'c'>]><a>&b;</a>"),
+        build_zip("[Content_Types].xml", b"<a>" * 50_000, ZIP_DEFLATED),
+        damage_member(
+            build_zip("[Content_Types].xml", b"<a/>" * 9, ZIP_LZMA), "[Content_Types].xml"
+        ),
+        damage_member(
+            build_zip("[Content_Types].xml", b"<a/>" * 9, ZIP_BZIP2), "[Content_Types].xml"
+        ),
+        build_docx()[:-30],
+        b"PK\x03\x04",
+    ],
+)
+def test_damaged_or_hostile_package_is_reported_as_a_plain_zip(
+    tmp_path: Path, content: bytes
+) -> None:
+    assert detect(tmp_path, content) == ("zip", "application/zip")
+
+
+@pytest.mark.parametrize("compression", [ZIP_BZIP2, ZIP_LZMA])
+def test_package_metadata_with_a_nonstandard_compression_is_not_opened(
+    tmp_path: Path, compression: int
+) -> None:
+    output = BytesIO()
+    with (
+        ZipFile(BytesIO(build_docx())) as source,
+        ZipFile(output, "w", compression) as target,
+    ):
+        for name in source.namelist():
+            target.writestr(name, source.read(name))
+    assert detect(tmp_path, output.getvalue())[0] == "zip"
+
+
+@pytest.mark.parametrize(
+    "original",
+    [build_docx(), build_xlsx(), build_tar("a.pdf", PDF), b"\r\n" + PDF],
+    ids=["docx", "xlsx", "tar", "pdf"],
+)
+def test_random_damage_never_raises_and_the_answer_is_repeatable(
+    tmp_path: Path, original: bytes
+) -> None:
+    generator = random.Random(20261229)
+    path = tmp_path / "content"
+    settings = get_settings()
+    for _ in range(150):
+        content = bytearray(original)
+        for _ in range(generator.choice((1, 3, 30))):
+            content[generator.randrange(len(content))] = generator.randrange(256)
+        path.write_bytes(content[: generator.randrange(1, len(content) + 1)])
+        assert detect_file_format(path, settings=settings) == detect_file_format(
+            path, settings=settings
+        )
+
+
+def test_unreadable_file_is_a_structured_error(tmp_path: Path) -> None:
+    with pytest.raises(FileDetectionError):
+        detect_file_format(tmp_path / "missing")
+    with pytest.raises(FileDetectionError):
+        detect_file_format(tmp_path)

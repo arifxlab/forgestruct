@@ -1,6 +1,8 @@
+import bz2
 import io
 import json
 import struct
+import tarfile
 from pathlib import Path
 from zipfile import ZIP_STORED, ZipFile
 
@@ -18,6 +20,23 @@ def package(*names: str, mimetype: str | None = None) -> bytes:
     return content.getvalue()
 
 
+def package_with(content: bytes) -> bytes:
+    output = io.BytesIO()
+    with ZipFile(output, "w", ZIP_STORED) as archive:
+        archive.writestr("report.pdf", content)
+    return output.getvalue()
+
+
+def tar_with(content: bytes) -> bytes:
+    output = io.BytesIO()
+    with tarfile.open(fileobj=output, mode="w") as archive:
+        member = tarfile.TarInfo("report.pdf")
+        member.size = len(content)
+        archive.addfile(member, io.BytesIO(content))
+    return output.getvalue()
+
+
+PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
 PE = b"MZ" + bytes(58) + struct.pack("<I", 64) + b"PE\0\0" + bytes(100)
 ODS = package("content.xml", mimetype="application/vnd.oasis.opendocument.spreadsheet")
 PPTX = package("[Content_Types].xml", "ppt/presentation.xml")
@@ -53,6 +72,25 @@ PPTX = package("[Content_Types].xml", "ppt/presentation.xml")
         ("a.pdf", b"", "empty", "unknown", True),
         ("a.txt", b"MZ is how this sentence starts.", "txt", "text", False),
         ("a.txt", b"BMW builds cars, and this is text.", "txt", "text", False),
+        ("a.txt", b"MZ is how this long text starts. " * 9, "txt", "text", False),
+        ("a.txt", b"BZhang wrote this letter.", "txt", "text", False),
+        ("a.txt", b"The ftyp box starts an MP4 file.", "txt", "text", False),
+        ("a.txt", b"a" * 257 + b"ustar", "txt", "text", False),
+        ("a.rtf", b"{\\rtf1 text}", "rtf", "document", False),
+        ("a.jpg", b"\xff\xd8\xff\xe0" + bytes(40), "jpeg", "image", False),
+        ("a.gif", b"GIF89a" + bytes(40), "gif", "image", False),
+        ("a.gif", b"\xff\xd8\xff\xe0" + bytes(40), "jpeg", "image", True),
+        ("a.mp4", b"\0\0\0\x18ftypisom" + bytes(40), "mp4", "audio_video", False),
+        ("a.heic", b"\0\0\0\x18ftypheic" + bytes(40), "unknown", "unknown", False),
+        ("a.mp4", b"\0\0\0\x18ftypavif" + bytes(40), "unknown", "unknown", True),
+        ("a.bz2", bz2.compress(b"text"), "bzip2", "archive", False),
+        ("a.bz2", bz2.compress(b""), "bzip2", "archive", False),
+        ("a.tar", tar_with(PDF), "tar", "archive", False),
+        ("a.pdf", tar_with(PDF), "tar", "archive", True),
+        ("a.zip", package_with(PDF), "zip", "archive", False),
+        ("a.pdf", PE + PDF, "exe", "executable", True),
+        ("a.pdf", b"\x7fELF" + bytes(60) + PDF, "elf", "executable", True),
+        ("a.pdf", b"\r\n" + PDF, "pdf", "document", False),
     ],
 )
 def test_format_comes_from_the_content(
