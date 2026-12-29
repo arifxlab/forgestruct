@@ -8,21 +8,37 @@ from pathlib import Path
 from typing import Any
 from uuid import UUID, uuid4
 
+import backend.app.services.processing_operation_executor as processing_operation_executor
 import backend.app.services.reconstruction_generation_service as generation_service
 import backend.app.services.reconstruction_packaging_service as packaging_service
 import pytest
 from backend.app.core.config import Settings, get_settings
 from backend.app.models.enums import (
+    FileAssetStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
     ReconstructionStage,
     StorageWriteIntentState,
+    WorkerState,
+    WorkerType,
 )
+from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.processing_worker import WorkerProcess
+from backend.app.models.project import Project
 from backend.app.models.reconstruction import GeneratedProjectRevision, OutputPackage
 from backend.app.models.storage_write_intent import StorageWriteIntent
+from backend.app.models.workspace import Workspace
+from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.services.operation_backlog_metrics import measure_operation_backlog
 from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.processing_operation_executor import ProcessingExecutionOutcome
+from backend.app.services.processing_operation_worker import ProcessingOperationWorker
+from backend.app.services.processing_operations_admin import (
+    OperationNotEligibleError,
+    recover_processing_operation,
+)
 from backend.app.services.reconstruction_generation_service import (
     generate_reconstruction_project,
     load_generated_project_archive,
@@ -37,6 +53,10 @@ from backend.app.services.reconstruction_workflow import (
     finalize_generated_project_validation,
     persist_generated_project_validation_result,
 )
+from backend.app.services.xlsx_csv_transformation_admission import (
+    admit_registered_transformation,
+)
+from backend.app.storage.local import LocalStorageBackend
 from backend.app.validation.contracts import (
     ValidationExecutionResult,
     ValidationExecutionStatus,
@@ -330,3 +350,146 @@ async def test_new_generation_attempt_still_removes_an_abandoned_attempts_object
         assert operation is not None
         assert operation.status == ProcessingOperationStatus.PROCESSING
         assert operation.lease_owner == "new-worker"
+
+
+async def admit_csv_transformation(
+    factory: SessionFactory, storage: LocalStorageBackend, tmp_path: Path
+) -> tuple[UUID, UUID]:
+    content = b"name,value\nalpha,1\n"
+    source = tmp_path / "source.csv"
+    source.write_bytes(content)
+    key = str(uuid4())
+    await storage.store(source, key)
+    async with factory() as session:
+        asset = FileAsset(
+            project=Project(workspace=Workspace(name="Fencing"), name="Fencing"),
+            original_filename="source.csv",
+            original_extension=".csv",
+            declared_media_type="text/csv",
+            size_bytes=len(content),
+            sha256=hashlib.sha256(content).hexdigest(),
+            storage_backend="local",
+            storage_key=key,
+            status=FileAssetStatus.AVAILABLE,
+        )
+        session.add(asset)
+        await session.commit()
+        transformation = await admit_registered_transformation(
+            session,
+            source_file_asset_id=asset.id,
+            transformation_identifier="csv-to-xlsx",
+            idempotency_key="paused-worker",
+            options={"encoding": "utf-8-sig", "delimiter": ","},
+        )
+        ids = transformation.id, transformation.processing_operation_id
+        await session.commit()
+        return ids
+
+
+@pytest.mark.asyncio
+async def test_paused_transformation_worker_cannot_publish_after_the_newer_one_succeeded(
+    reconstruction_session: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    factory = async_sessionmaker(reconstruction_session.bind, expire_on_commit=False)
+    settings = get_settings().model_copy(
+        update={
+            "storage_local_path": str(tmp_path / "storage"),
+            "processing_worker_lease_seconds": 3600,
+            "processing_worker_lease_renewal_seconds": 1800,
+        }
+    )
+    storage = LocalStorageBackend(Path(settings.storage_local_path))
+    transformation_id, operation_id = await admit_csv_transformation(factory, storage, tmp_path)
+    old_paused = Checkpoint()
+    pause_first_call(
+        monkeypatch, processing_operation_executor, "complete_xlsx_csv_transformation", old_paused
+    )
+
+    old_worker = asyncio.ensure_future(
+        ProcessingOperationWorker(factory, settings, worker_id="old-worker").run_once()
+    )
+    try:
+        await asyncio.wait_for(old_paused.reached.wait(), timeout=60)
+        await expire_lease(factory, operation_id)
+        new_result = await ProcessingOperationWorker(
+            factory, settings, worker_id="new-worker"
+        ).run_once()
+        assert new_result is not None
+        assert new_result.outcome == ProcessingExecutionOutcome.COMPLETED
+
+        async def published() -> tuple[Any, ...]:
+            async with factory() as session:
+                transformation = await session.get(XlsxCsvTransformation, transformation_id)
+                assert transformation is not None
+                output = await session.get(FileAsset, transformation.output_file_asset_id)
+                assert output is not None and output.storage_key is not None
+                operation = await session.get(ProcessingOperation, operation_id)
+                assert operation is not None
+                return (
+                    output.id,
+                    output.sha256,
+                    hashlib.sha256(
+                        (Path(settings.storage_local_path) / output.storage_key).read_bytes()
+                    ).hexdigest(),
+                    operation.status,
+                    operation.lease_generation,
+                    await session.scalar(select(func.count()).select_from(FileAsset)),
+                    await session.scalar(select(func.count()).select_from(StorageWriteIntent)),
+                )
+
+        before = await published()
+        assert before[1] == before[2]
+        assert before[3] == ProcessingOperationStatus.COMPLETED
+
+        old_paused.release.set()
+        old_result = await old_worker
+        assert old_result is not None
+        assert old_result.outcome == ProcessingExecutionOutcome.LEASE_LOST
+        assert await published() == before
+    finally:
+        old_worker.cancel()
+
+
+@pytest.mark.asyncio
+async def test_stale_heartbeat_alone_never_releases_an_operation(
+    reconstruction_session: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    factory = async_sessionmaker(reconstruction_session.bind, expire_on_commit=False)
+    storage = LocalStorageBackend(tmp_path / "storage")
+    _transformation_id, operation_id = await admit_csv_transformation(factory, storage, tmp_path)
+    held = await claim(factory, "silent-worker", operation_id)
+    async with factory() as session, session.begin():
+        long_ago = func.clock_timestamp() - timedelta(days=1)
+        session.add(
+            WorkerProcess(
+                worker_id="silent-worker",
+                worker_type=WorkerType.PROCESSING.value,
+                state=WorkerState.READY.value,
+                started_at=long_ago,
+                heartbeat_at=long_ago,
+            )
+        )
+
+    async with factory() as session:
+        assert (
+            await claim_next_processing_operation(
+                session, worker_id="other-worker", lease_seconds=300, settings=get_settings()
+            )
+            is None
+        )
+    async with factory() as session:
+        with pytest.raises(OperationNotEligibleError):
+            await recover_processing_operation(session, operation_id, actor_user_id=uuid4())
+    async with factory() as session:
+        backlog = await measure_operation_backlog(
+            session, WorkerType.PROCESSING, max_attempts=8, stale_after_seconds=45
+        )
+    assert backlog.attempts_without_live_worker_count == 1
+
+    # Once the lease itself expires, the next worker takes over with a new generation.
+    await expire_lease(factory, operation_id)
+    taken_over = await claim(factory, "other-worker", operation_id)
+    assert taken_over.lease_generation > held.lease_generation
