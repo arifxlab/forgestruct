@@ -464,7 +464,7 @@ The detector checks in this order and stops at the first match:
 1. A PDF signature at the start of the file.
 2. A ZIP signature. DOCX and XLSX must also prove their package structure. A damaged, encrypted, or oversized package stays `zip`.
 3. A PNG, JPEG, or GIF signature.
-4. A complete PDF that starts in the first kilobyte behind leading junk. Its header must be followed by an object, and the last kilobyte must contain `startxref`, a number, and `%%EOF` in this order; text that only mentions these markers does not match. This does not apply if the file starts with the signature of another known format. An archive or program that contains a PDF is therefore not a PDF.
+4. A complete PDF that starts in the first kilobyte behind leading junk. The last kilobyte must contain `startxref`, a number, and `%%EOF` in this order. In addition, one of two things must be true: the number leads to the cross-references of the file, counted from the header or from the start of the file, or an object follows the header within the first 4 KiB of the file. The first proof has no limit on the comments or white space before the first object; the second keeps PDFs whose number is wrong. Text that only mentions these markers does not match. The search makes at most three reads of fixed size (4 KiB at the start, 1 KiB at the end, 2 KiB at the position), whatever the size of the file. This does not apply if the file starts with the signature of another known format. An archive or program that contains a PDF is therefore not a PDF.
 5. Text.
 6. Otherwise `unknown`.
 

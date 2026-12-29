@@ -45,15 +45,18 @@ class FileDetectionError(Exception):
 
 _HEADER_BYTES = 1024
 _PDF_SIGNATURE = b"%PDF-"
-# A displaced PDF may start in the first kilobyte. This leaves room for its first object.
-_DISPLACED_PDF_BYTES = 4 * _HEADER_BYTES
-# The version, alone on its line except for a comment, then only comments and white space before
-# the first object, which must hold a value.
-_PDF_START = re.compile(
-    rb"%PDF-\d\.\d[ \t\f\0]*(?:%[^\r\n]*)?[\r\n](?:[\s\0]|%[^\r\n]*[\r\n])*"
-    rb"\d{1,10}[\s\0]+\d{1,5}[\s\0]+obj[\s\0]*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)"
+# A displaced PDF is searched with a fixed number of fixed reads, whatever the size of the file:
+# the start, the end, and the place to which the end points. See _is_displaced_pdf.
+_PDF_START_BYTES = 4 * _HEADER_BYTES
+_PDF_VERSION = re.compile(rb"%PDF-\d\.\d")
+_GAP = rb"(?:[\s\0]|%(?!%EOF)[^\r\n]*[\r\n])"  # White space or a comment
+_OBJECT = rb"\d{1,10}" + _GAP + rb"+\d{1,5}" + _GAP + rb"+obj"
+_PDF_FIRST_OBJECT = re.compile(
+    rb"%PDF-\d\.\d[ \t\f\0]*(?:%[^\r\n]*)?[\r\n]"
+    + (_GAP + rb"*" + _OBJECT + _GAP + rb"*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)")
 )
-_PDF_END = re.compile(rb"startxref[\s\0]+\d+[\s\0]+%%EOF")
+_PDF_END = re.compile(rb"startxref" + _GAP + rb"+(\d+)" + _GAP + rb"+%%EOF")
+_PDF_CROSS_REFERENCES = re.compile(rb"[\s\0]*(?:xref[\s\0]+\d|" + _OBJECT + rb"\b)")
 _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", DetectedFileFormat.PNG, "image/png"),
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
@@ -110,19 +113,35 @@ def _looks_like_text(header: bytes) -> bool:
 def _is_displaced_pdf(path: Path, header: bytes) -> bool:
     """Accept a PDF behind leading junk, as PDF readers do, but not a PDF inside another file.
 
-    The markers alone prove nothing, because text about PDF files contains them too. The start and
-    the end must therefore have the structure of a PDF.
+    The markers alone prove nothing, because text about PDF files contains them too. The file must
+    also end like a PDF, and either an object follows the header closely, or the end gives the
+    position of the cross-references. The second proof finds a valid PDF however much space or
+    comment precedes its first object. The first one keeps PDFs whose positions are wrong.
     """
 
     if b"%" not in header or identify_binary_signature(header) is not None:
         return False
     with path.open("rb") as source:
-        start = _PDF_START.search(source.read(_DISPLACED_PDF_BYTES))
-        if start is None or start.start() >= _HEADER_BYTES:
+        sample = source.read(_PDF_START_BYTES)
+        starts = [match.start() for match in _PDF_VERSION.finditer(sample)]
+        starts = [start for start in starts if start < _HEADER_BYTES]
+        if not starts:
             return False
         size = source.seek(0, 2)
         source.seek(max(0, size - _HEADER_BYTES))
-        return _PDF_END.search(source.read(_HEADER_BYTES)) is not None
+        ends = _PDF_END.findall(source.read(_HEADER_BYTES))
+        if not ends:
+            return False
+        first_object = _PDF_FIRST_OBJECT.search(sample)
+        if first_object is not None and first_object.start() < _HEADER_BYTES:
+            return True
+        position = int(ends[-1])
+        if position >= size:
+            return False
+        source.seek(position)
+        # Positions normally count from the header, so one read covers every possible header.
+        target = source.read(2 * _HEADER_BYTES)
+    return any(_PDF_CROSS_REFERENCES.match(target, start) for start in (0, *starts))
 
 
 def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:

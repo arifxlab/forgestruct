@@ -1,4 +1,5 @@
 import random
+import re
 import struct
 import tarfile
 from io import BytesIO, FileIO
@@ -14,7 +15,7 @@ from backend.app.services.file_format_detection import (
 )
 from docx import Document
 from openpyxl import Workbook
-from pypdf import PdfWriter
+from pypdf import PdfReader, PdfWriter
 
 PDF = b"%PDF-1.7\n1 0 obj\n<<>>\nendobj\nstartxref\n0\n%%EOF\n"
 PNG = b"\x89PNG\r\n\x1a\n"
@@ -253,6 +254,96 @@ def test_text_about_pdf_files_is_text(tmp_path: Path, content: bytes) -> None:
     assert detect(tmp_path, content) == ("txt", "text/plain")
 
 
+def insert_before_first_object(pdf: bytes, inserted: bytes) -> bytes:
+    """Insert bytes and correct every stored position, so that the PDF stays valid."""
+
+    first = pdf.index(b"1 0 obj")
+    body, table = pdf[:first] + inserted + pdf[first:], pdf.rindex(b"\nxref") + len(inserted)
+    entries = re.sub(
+        rb"(\d{10})( \d{5} n)",
+        lambda match: b"%010d" % (int(match[1]) + len(inserted)) + match[2],
+        body[table:],
+    )
+    return body[:table] + re.sub(
+        rb"(?<=startxref\n)\d+", lambda match: b"%d" % (int(match[0]) + len(inserted)), entries
+    )
+
+
+def test_pdf_with_a_long_comment_before_its_first_object_is_a_pdf(tmp_path: Path) -> None:
+    pdf = insert_before_first_object(build_pdf(), b"%" + b"c" * 5000 + b"\n")
+    content = b"leading junk\n" + pdf
+    assert (content.index(b"%PDF-"), content.index(b"1 0 obj")) == (13, 5030)
+    assert len(PdfReader(BytesIO(content), strict=False).pages) == 1
+    assert detect(tmp_path, content) == ("pdf", "application/pdf")
+
+
+@pytest.mark.parametrize("offset", [1, 13, 1023])
+@pytest.mark.parametrize(
+    "inserted",
+    [
+        b"%" + b"c" * 3000 + b"\n",
+        b"%" + b"c" * 4096 + b"\r\n",
+        b"%" + b"\xe2\x00" * 500_000 + b"\n",
+        b"% a short comment\n" * 10_000,
+        b"\n" * 10_000,
+    ],
+    ids=["short", "sample", "megabyte", "lines", "blank"],
+)
+def test_nothing_before_the_first_object_is_too_long(
+    tmp_path: Path, offset: int, inserted: bytes
+) -> None:
+    pdf = insert_before_first_object(build_pdf(), inserted)
+    assert len(PdfReader(BytesIO(pdf)).pages) == 1
+    assert detect(tmp_path, b"x" * offset + pdf)[0] == "pdf"
+
+
+def test_long_comment_does_not_extend_the_search_for_the_header(tmp_path: Path) -> None:
+    pdf = insert_before_first_object(build_pdf(), b"%" + b"c" * 5000 + b"\n")
+    assert detect(tmp_path, b"x" * 1024 + pdf)[0] == "txt"
+
+
+def test_positions_may_already_count_the_leading_junk(tmp_path: Path) -> None:
+    junk = b"x" * 99 + b"\n"
+    pdf = insert_before_first_object(build_pdf(), b"%" + b"c" * 5000 + b"\n")
+    position = int(pdf[pdf.rindex(b"startxref\n") + 10 :].split()[0])
+    counted = pdf.replace(b"startxref\n%d" % position, b"startxref\n%d" % (position + 100))
+    assert detect(tmp_path, junk + counted)[0] == "pdf"
+
+
+def test_objects_and_end_may_contain_comments(tmp_path: Path) -> None:
+    pdf = (
+        b"%PDF-1.7\n1 % number\n0 obj % object\n<<>>\nendobj\n"
+        b"startxref\n0 % position\n% made by a tool\n%%EOF\n"
+    )
+    assert detect(tmp_path, b"junk\n" + pdf)[0] == "pdf"
+
+
+@pytest.mark.parametrize(
+    "position", [b"0", b"5", b"6000", b"999999", b"9" * 30, b"9" * 900, b"-1", b"x", b""]
+)
+def test_marker_with_a_wrong_position_and_no_object_is_not_a_pdf(
+    tmp_path: Path, position: bytes
+) -> None:
+    content = b"About:\n%PDF-1.7\n%" + b"c" * 5000 + b"\nstartxref\n" + position + b"\n%%EOF\n"
+    assert detect(tmp_path, content)[0] == "txt"
+
+
+def record_reads(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
+    requested: list[int] = []
+    original_open = Path.open
+
+    class RecordingFile(FileIO):
+        def read(self, size: int | None = -1, /) -> bytes:
+            requested.append(-1 if size is None else size)
+            return super().read(size)
+
+    def recording_open(target: Path, mode: str = "r", *args: object, **kwargs: object) -> object:
+        return RecordingFile(target, "r") if target == path else original_open(target, mode)
+
+    monkeypatch.setattr(Path, "open", recording_open)
+    return requested
+
+
 def test_searching_for_a_displaced_pdf_reads_a_bounded_part(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -271,6 +362,18 @@ def test_searching_for_a_displaced_pdf_reads_a_bounded_part(
 
     monkeypatch.setattr(Path, "open", recording_open)
     assert detect_file_format(path).file_format == "txt"
+    assert min(requested) > 0
+    assert sum(requested) <= 8 * 1024
+
+
+def test_following_the_stored_position_reads_a_bounded_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = tmp_path / "content"
+    comment = b"%" + b"c" * (8 * 1024 * 1024) + b"\n"
+    path.write_bytes(b"junk\n" + insert_before_first_object(build_pdf(), comment))
+    requested = record_reads(path, monkeypatch)
+    assert detect_file_format(path).file_format == "pdf"
     assert min(requested) > 0
     assert sum(requested) <= 8 * 1024
 

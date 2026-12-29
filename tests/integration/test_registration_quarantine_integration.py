@@ -53,6 +53,11 @@ def blank_pdf() -> bytes:
     return output.getvalue()
 
 
+def pdf_with_a_long_comment() -> bytes:
+    body = b"%PDF-1.7\n%" + b"c" * 5000 + b"\n1 0 obj\n<<>>\nendobj\n"
+    return body + b"xref\n0 1\n0000000000 65535 f \nstartxref\n%d\n%%%%EOF\n" % len(body)
+
+
 def url(target: Registration, operation_id: str, action: str = "") -> str:
     return f"/projects/{target.project_id}/file-registrations/{operation_id}{action}"
 
@@ -87,6 +92,11 @@ async def test_clean_file_is_published_with_its_verdict_and_format(
             ("txt", "text/plain", "text", False),
         ),
         ("late.pdf", b"x" * 1017 + blank_pdf(), ("pdf", "application/pdf", "document", False)),
+        (
+            "commented.pdf",
+            b"leading junk\n" + pdf_with_a_long_comment(),
+            ("pdf", "application/pdf", "document", False),
+        ),
         ("mystery.bin", bytes(range(256)), ("unknown", None, "unknown", False)),
     ],
 )
