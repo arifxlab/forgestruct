@@ -1,6 +1,7 @@
 import asyncio
 import os
 import stat
+from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
@@ -17,11 +18,15 @@ from backend.app.core.config import get_settings
 from backend.app.core.logging import get_logger
 from backend.app.core.redis import redis_client
 from backend.app.db.session import AsyncSessionFactory, engine
-from backend.app.models.enums import FileRegistrationStatus, ProcessingOperationStatus, WorkerType
+from backend.app.models.enums import WorkerType
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.user import User
 from backend.app.schemas.errors import ErrorResponse
+from backend.app.services.operation_backlog_metrics import (
+    OperationBacklog,
+    measure_operation_backlog,
+)
 from backend.app.services.processing_worker_registry import (
     WorkerRegistryError,
     worker_processes_health,
@@ -200,7 +205,7 @@ def _duration_metrics(rows: tuple[float | None, int]) -> dict[str, float | int |
 async def _operation_metrics(
     session: AsyncSession,
     model: Any,
-    statuses: type[FileRegistrationStatus] | type[ProcessingOperationStatus],
+    backlog: OperationBacklog,
 ) -> dict[str, Any]:
     window_start = func.clock_timestamp() - timedelta(days=METRICS_WINDOW_DAYS)
     within_window = model.created_at >= window_start
@@ -218,14 +223,6 @@ async def _operation_metrics(
                 func.sum(case((model.attempt_count > 1, model.attempt_count - 1), else_=0)), 0
             )
         ).where(within_window)
-    )
-    pending_age = await session.scalar(
-        select(
-            func.extract(
-                "epoch",
-                func.clock_timestamp() - func.min(model.created_at),
-            )
-        ).where(within_window, model.status.in_([statuses.PENDING, statuses.RETRY_WAIT]))
     )
     duration = await session.execute(
         select(
@@ -248,9 +245,7 @@ async def _operation_metrics(
     return {
         "by_status": by_status,
         "retry_count": int(retry_count or 0),
-        "oldest_pending_age_seconds": round(float(pending_age), 3)
-        if pending_age is not None
-        else None,
+        "oldest_pending_age_seconds": backlog.oldest_pending_age_seconds,
         "last_attempt_duration": _duration_metrics((average_seconds, sample_count)),
     }
 
@@ -277,6 +272,85 @@ def _append_prometheus_metric(
         lines.append(f"{name}{label_text} {value}")
 
 
+# One gauge per queue. Ages are absent when no operation is in that state.
+_BACKLOG_GAUGES = (
+    (
+        "forgestruct_oldest_pending_operation_age_seconds",
+        "Seconds since the oldest pending or retry-wait operation was created.",
+        "oldest_pending_age_seconds",
+    ),
+    (
+        "forgestruct_oldest_claimable_operation_age_seconds",
+        "Longest time an operation has been ready to claim: pending, or a retry that is due.",
+        "oldest_claimable_age_seconds",
+    ),
+    (
+        "forgestruct_operation_retries_due",
+        "Operations whose scheduled retry time has passed.",
+        "due_retry_count",
+    ),
+    (
+        "forgestruct_oldest_due_retry_age_seconds",
+        "Seconds since the oldest due retry became due.",
+        "oldest_due_retry_age_seconds",
+    ),
+    (
+        "forgestruct_oldest_active_attempt_age_seconds",
+        "Seconds since the oldest unfinished attempt started.",
+        "oldest_active_attempt_age_seconds",
+    ),
+    (
+        "forgestruct_operation_expired_leases",
+        "Processing operations whose lease expired and was not yet reclaimed.",
+        "expired_lease_count",
+    ),
+    (
+        "forgestruct_active_attempts_without_live_worker",
+        "Attempts with a valid lease whose worker has no fresh heartbeat. Diagnostic only.",
+        "attempts_without_live_worker_count",
+    ),
+    (
+        "forgestruct_operations_needs_attention",
+        "Operations that stopped and wait for a person.",
+        "needs_attention_count",
+    ),
+    (
+        "forgestruct_operations_exhausted",
+        "Operations that wait for a person because no attempts were left.",
+        "exhausted_count",
+    ),
+    (
+        "forgestruct_newest_exhausted_operation_age_seconds",
+        "Seconds since an operation last ran out of attempts.",
+        "newest_exhausted_age_seconds",
+    ),
+)
+
+
+def _append_backlog_metrics(lines: list[str], backlog: dict[str, dict[str, Any]]) -> None:
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_operations_active",
+        "Unfinished operations of any age by type and status.",
+        [
+            ({"operation_type": operation_type, "status": operation_status}, int(count))
+            for operation_type, measured in backlog.items()
+            for operation_status, count in measured["active_by_status"].items()
+        ],
+    )
+    for name, help_text, field in _BACKLOG_GAUGES:
+        _append_prometheus_metric(
+            lines,
+            name,
+            help_text,
+            [
+                ({"operation_type": operation_type}, measured[field])
+                for operation_type, measured in backlog.items()
+                if measured[field] is not None
+            ],
+        )
+
+
 def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
     lines: list[str] = []
     _append_prometheus_metric(
@@ -288,7 +362,6 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
 
     operation_status_samples: list[tuple[dict[str, str], int | float]] = []
     retry_samples: list[tuple[dict[str, str], int | float]] = []
-    pending_age_samples: list[tuple[dict[str, str], int | float]] = []
     average_duration_samples: list[tuple[dict[str, str], int | float]] = []
     duration_count_samples: list[tuple[dict[str, str], int | float]] = []
     for operation_type in ("registration", "processing"):
@@ -301,9 +374,6 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
             for operation_status, count in sorted(metrics["by_status"].items())
         )
         retry_samples.append(({"operation_type": operation_type}, int(metrics["retry_count"])))
-        pending_age = metrics["oldest_pending_age_seconds"]
-        if pending_age is not None:
-            pending_age_samples.append(({"operation_type": operation_type}, float(pending_age)))
         duration = metrics["last_attempt_duration"]
         average_duration = duration["average_seconds"]
         if average_duration is not None:
@@ -328,12 +398,6 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
     )
     _append_prometheus_metric(
         lines,
-        "forgestruct_oldest_pending_operation_age_seconds",
-        "Age of the oldest pending or retry-wait operation within the rolling window.",
-        pending_age_samples,
-    )
-    _append_prometheus_metric(
-        lines,
         "forgestruct_last_attempt_duration_seconds_avg_30d",
         "Average completed last-attempt duration in the rolling window.",
         average_duration_samples,
@@ -345,12 +409,7 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
         duration_count_samples,
     )
 
-    _append_prometheus_metric(
-        lines,
-        "forgestruct_processing_expired_leases_30d",
-        "Expired processing leases created in the trailing 30-day window.",
-        [({}, int(snapshot["expired_processing_leases"]))],
-    )
+    _append_backlog_metrics(lines, snapshot["operation_backlog"])
 
     staging_cleanup = snapshot["registration_staging_cleanup"]
     cleanup_age = staging_cleanup["oldest_pending_age_seconds"]
@@ -431,27 +490,29 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
 async def metrics_snapshot(
     _operator: Annotated[User, Depends(require_platform_operator)],
 ) -> dict[str, Any]:
-    """Return rolling-window aggregate diagnostics to platform operators."""
+    """Return the complete backlog and rolling-window aggregates to platform operators."""
 
     settings = get_settings()
 
     async def collect() -> dict[str, Any]:
         async with AsyncSessionFactory() as session:
+            backlog = {
+                worker_type: await measure_operation_backlog(
+                    session,
+                    worker_type,
+                    max_attempts=max_attempts,
+                    stale_after_seconds=settings.worker_stale_after_seconds,
+                )
+                for worker_type, max_attempts in (
+                    (WorkerType.REGISTRATION, settings.registration_worker_max_attempts),
+                    (WorkerType.PROCESSING, settings.processing_worker_max_attempts),
+                )
+            }
             registrations = await _operation_metrics(
-                session, FileRegistrationOperation, FileRegistrationStatus
+                session, FileRegistrationOperation, backlog[WorkerType.REGISTRATION]
             )
             processing = await _operation_metrics(
-                session, ProcessingOperation, ProcessingOperationStatus
-            )
-            expired_leases = await session.scalar(
-                select(func.count())
-                .select_from(ProcessingOperation)
-                .where(
-                    ProcessingOperation.created_at
-                    >= func.clock_timestamp() - timedelta(days=METRICS_WINDOW_DAYS),
-                    ProcessingOperation.status == ProcessingOperationStatus.PROCESSING,
-                    ProcessingOperation.lease_expires_at <= func.clock_timestamp(),
-                )
+                session, ProcessingOperation, backlog[WorkerType.PROCESSING]
             )
             workers = await worker_processes_health(
                 session,
@@ -464,7 +525,10 @@ async def metrics_snapshot(
             "window_days": METRICS_WINDOW_DAYS,
             "registration_operations": registrations,
             "processing_operations": processing,
-            "expired_processing_leases": int(expired_leases or 0),
+            "operation_backlog": {
+                worker_type.value: asdict(measured) for worker_type, measured in backlog.items()
+            },
+            "expired_processing_leases": backlog[WorkerType.PROCESSING].expired_lease_count,
             "registration_staging_cleanup": {
                 "pending_count": staging_cleanup.pending_count,
                 "oldest_pending_age_seconds": staging_cleanup.oldest_age_seconds,
@@ -501,7 +565,7 @@ async def metrics_snapshot(
 async def prometheus_metrics_snapshot(
     _operator: Annotated[User, Depends(require_platform_operator)],
 ) -> PlainTextResponse:
-    """Expose bounded rolling metrics in Prometheus text exposition format."""
+    """Expose the same diagnostics in Prometheus text exposition format."""
 
     metrics = await metrics_snapshot(_operator)
     return PlainTextResponse(
