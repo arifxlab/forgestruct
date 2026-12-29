@@ -64,6 +64,18 @@ class RegistrationEventAction(StrEnum):
     QUARANTINE_EXPIRED = "quarantine_expired"
 
 
+class ProcessingOperationEventAction(StrEnum):
+    RETRY_REQUESTED = "retry_requested"
+    RECOVERY_REQUESTED = "recovery_requested"
+    LEASE_RECLAIMED = "lease_reclaimed"
+    ATTEMPTS_EXHAUSTED = "attempts_exhausted"
+
+
+class ProcessingOperationActor(StrEnum):
+    OPERATOR = "operator"
+    SYSTEM = "system"
+
+
 class StorageFindingKind(StrEnum):
     MISSING_OBJECT = "missing_object"
     CLEANUP_FAILED = "cleanup_failed"

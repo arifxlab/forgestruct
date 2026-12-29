@@ -4,14 +4,23 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.authorization import require_platform_operator
 from backend.app.core.config import get_settings
 from backend.app.db.session import get_db_session
-from backend.app.models.enums import ProcessingOperationStatus, ProcessingOperationType
+from backend.app.models.enums import (
+    ProcessingOperationActor,
+    ProcessingOperationEventAction,
+    ProcessingOperationStatus,
+    ProcessingOperationType,
+)
 from backend.app.models.user import User
+from backend.app.services.processing_operation_events import (
+    MAX_REASON_LENGTH,
+    list_processing_operation_events,
+)
 from backend.app.services.processing_operations_admin import (
     OperationActionResult,
     OperationNotEligibleError,
@@ -52,6 +61,39 @@ class OperationPage(BaseModel):
     total: int
     limit: int
     offset: int
+
+
+class OperationEventItem(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    operation_id: UUID
+    operation_type: ProcessingOperationType
+    project_id: UUID | None
+    file_asset_id: UUID | None
+    actor_type: ProcessingOperationActor
+    actor_user_id: UUID | None
+    action: ProcessingOperationEventAction
+    previous_status: ProcessingOperationStatus
+    new_status: ProcessingOperationStatus
+    previous_lease_generation: int
+    new_lease_generation: int
+    previous_lease_owner: str | None
+    attempt_count: int
+    error_code: str | None
+    reason: str | None
+    created_at: datetime
+
+
+class OperationEventPage(BaseModel):
+    items: list[OperationEventItem]
+    total: int
+    limit: int
+    offset: int
+
+
+class OperationActionRequest(BaseModel):
+    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
 
 
 class OperationActionResponse(BaseModel):
@@ -103,6 +145,28 @@ async def list_operations(
     return OperationPage(items=items, total=total, limit=limit, offset=offset)
 
 
+@router.get("/events", response_model=OperationEventPage)
+async def list_operation_events(
+    _operator: Annotated[User, Depends(require_platform_operator)],
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    operation_id: UUID | None = None,
+    project_id: UUID | None = None,
+    limit: Annotated[int, Query(ge=1, le=100)] = 25,
+    offset: Annotated[int, Query(ge=0, le=100_000)] = 0,
+) -> OperationEventPage:
+    """Return the retry and recovery history, also of operations that were purged."""
+
+    events, total = await list_processing_operation_events(
+        session, operation_id=operation_id, project_id=project_id, limit=limit, offset=offset
+    )
+    return OperationEventPage(
+        items=[OperationEventItem.model_validate(event) for event in events],
+        total=total,
+        limit=limit,
+        offset=offset,
+    )
+
+
 @router.get("/{operation_id}", response_model=OperationItem)
 async def operation_details(
     operation_id: UUID,
@@ -119,9 +183,17 @@ async def _perform_action(
     action: Callable[..., Awaitable[OperationActionResult]],
     operation_id: UUID,
     session: AsyncSession,
+    operator: User,
+    request: OperationActionRequest | None,
 ) -> OperationActionResponse:
     try:
-        result = await action(session, operation_id, settings=get_settings())
+        result = await action(
+            session,
+            operation_id,
+            actor_user_id=operator.id,
+            reason=request.reason if request is not None else None,
+            settings=get_settings(),
+        )
         return _action_response(operation_id, result)
     except OperationNotFoundError:
         raise HTTPException(status_code=404, detail="Processing operation not found.") from None
@@ -132,16 +204,22 @@ async def _perform_action(
 @router.post("/{operation_id}/retry", response_model=OperationActionResponse)
 async def retry_operation(
     operation_id: UUID,
-    _operator: Annotated[User, Depends(require_platform_operator)],
+    operator: Annotated[User, Depends(require_platform_operator)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    request: OperationActionRequest | None = None,
 ) -> OperationActionResponse:
-    return await _perform_action(retry_failed_processing_operation, operation_id, session)
+    return await _perform_action(
+        retry_failed_processing_operation, operation_id, session, operator, request
+    )
 
 
 @router.post("/{operation_id}/recover", response_model=OperationActionResponse)
 async def recover_operation(
     operation_id: UUID,
-    _operator: Annotated[User, Depends(require_platform_operator)],
+    operator: Annotated[User, Depends(require_platform_operator)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    request: OperationActionRequest | None = None,
 ) -> OperationActionResponse:
-    return await _perform_action(recover_processing_operation, operation_id, session)
+    return await _perform_action(
+        recover_processing_operation, operation_id, session, operator, request
+    )

@@ -31,6 +31,7 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ModernizationOutcome,
     ModernizationRunStatus,
+    ProcessingOperationEventAction,
     ProcessingOperationStatus,
     ProcessingOperationType,
     ReconstructionCheckpointStatus,
@@ -45,6 +46,7 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.processing_operation_event import ProcessingOperationEvent
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import (
     AnalysisReport,
@@ -137,7 +139,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-CURRENT_SCHEMA_HEAD = "a7d3f05b91ce"
+CURRENT_SCHEMA_HEAD = "b6e2c94d1f70"
 
 
 def load_reconstruction_migration() -> ModuleType:
@@ -4247,6 +4249,17 @@ async def test_modernization_stale_worker_rejected_after_newer_attempt_claimed(
     assert current_claim.attempt_count == stale_claim.attempt_count + 1
     assert current_claim.lease_generation > stale_claim.lease_generation
     assert current_claim.lease_owner != stale_claim.lease_owner
+    event = await modernization_session.scalar(
+        select(ProcessingOperationEvent).where(
+            ProcessingOperationEvent.operation_id == stale_claim.operation_id
+        )
+    )
+    assert event is not None
+    assert event.action == ProcessingOperationEventAction.LEASE_RECLAIMED
+    assert event.actor_user_id is None
+    assert event.project_id == parent_project_id
+    assert event.previous_lease_owner == stale_claim.lease_owner
+    assert event.new_lease_generation == current_claim.lease_generation
 
     current_run = await modernization_session.get(ModernizationRun, run_id)
     assert current_run is not None

@@ -13,6 +13,7 @@ from backend.app.models.file_registration_operation import FileRegistrationOpera
 from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
+from backend.app.models.processing_operation_event import ProcessingOperationEvent
 from backend.app.models.processing_worker import WorkerProcess
 from backend.app.models.project import Project
 from backend.app.models.project_inventory import ProjectInventory
@@ -59,6 +60,7 @@ __all__ = [
     "IngestionBatch",
     "PdfExtraction",
     "ProcessingOperation",
+    "ProcessingOperationEvent",
     "WorkerProcess",
     "Project",
     "ProjectInventory",

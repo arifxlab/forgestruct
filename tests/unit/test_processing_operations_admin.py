@@ -71,6 +71,7 @@ async def test_recovery_fences_an_expired_lease_and_schedules_backoff() -> None:
     result = await recover_processing_operation(
         session,
         operation.id,
+        actor_user_id=uuid4(),
         settings=deterministic_settings(),
     )
 
@@ -96,6 +97,7 @@ async def test_recovery_preserves_attention_state_at_attempt_limit() -> None:
     result = await recover_processing_operation(
         session,
         operation.id,
+        actor_user_id=uuid4(),
         settings=deterministic_settings(max_attempts=3),
     )
 
@@ -115,6 +117,7 @@ async def test_recovery_rejects_nonexpired_or_ineligible_file_operations() -> No
         await recover_processing_operation(
             session,
             operation.id,
+            actor_user_id=uuid4(),
             settings=deterministic_settings(),
         )
 
@@ -135,6 +138,7 @@ async def test_manual_retry_uses_backoff_and_respects_attempt_limit() -> None:
     result = await retry_failed_processing_operation(
         session,
         operation.id,
+        actor_user_id=uuid4(),
         settings=deterministic_settings(max_attempts=2),
     )
 
@@ -148,6 +152,7 @@ async def test_manual_retry_uses_backoff_and_respects_attempt_limit() -> None:
         await retry_failed_processing_operation(
             exhausted_session,
             exhausted.id,
+            actor_user_id=uuid4(),
             settings=deterministic_settings(max_attempts=2),
         )
     exhausted_session.flush.assert_not_awaited()
