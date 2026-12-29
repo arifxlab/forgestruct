@@ -1,13 +1,16 @@
 import codecs
+import re
+import zlib
 from dataclasses import dataclass
 from enum import StrEnum
 from pathlib import Path
 from posixpath import dirname, normpath
 from urllib.parse import unquote
 from xml.etree import ElementTree
-from zipfile import BadZipFile, ZipFile
+from zipfile import ZIP_DEFLATED, ZIP_STORED, BadZipFile, ZipFile
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.services.file_signatures import identify_binary_signature
 from backend.app.services.text_content import contains_unsupported_text_controls
 from backend.app.services.zip_archive_safety import (
     ZipArchivePreflight,
@@ -40,6 +43,29 @@ class FileDetectionError(Exception):
     """Raised when a file cannot be inspected for format detection."""
 
 
+_HEADER_BYTES = 1024
+_PDF_SIGNATURE = b"%PDF-"
+# Without a usable position, the first object of a displaced PDF must start in the first 4 KiB. Its
+# opening (number, generation, "obj", and the start of the value) may run into the next kilobyte. It
+# needs a limit of its own, because comments of any length may stand between these parts.
+_PDF_OBJECT_START_BYTES = 4 * _HEADER_BYTES
+_PDF_START_BYTES = _PDF_OBJECT_START_BYTES + _HEADER_BYTES
+_PDF_VERSION = re.compile(rb"%PDF-\d\.\d")
+_GAP = rb"(?:[\s\0]|%(?!%EOF)[^\r\n]*[\r\n])"  # White space or a comment
+_OBJECT = rb"\d{1,10}" + _GAP + rb"+\d{1,5}" + _GAP + rb"+obj"
+_PDF_FIRST_OBJECT = re.compile(
+    rb"%PDF-\d\.\d[ \t\f\0]*(?:%[^\r\n]*)?[\r\n]"
+    + (
+        _GAP
+        + rb"*(?P<object>"
+        + _OBJECT
+        + rb")"
+        + _GAP
+        + rb"*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)"
+    )
+)
+_PDF_END = re.compile(rb"startxref" + _GAP + rb"+(\d+)" + _GAP + rb"+%%EOF")
+_PDF_CROSS_REFERENCES = re.compile(rb"[\s\0]*(?:xref" + _GAP + rb"+\d|" + _OBJECT + rb"\b)")
 _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", DetectedFileFormat.PNG, "image/png"),
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
@@ -86,20 +112,65 @@ def _looks_like_text(header: bytes) -> bool:
     )
     decoder = codecs.getincrementaldecoder(encoding)(errors="strict")
     try:
-        sample = decoder.decode(header, final=False)
+        # A shorter header is the whole file, so it must not end inside a character.
+        sample = decoder.decode(header, final=len(header) < _HEADER_BYTES)
     except UnicodeDecodeError:
         return False
     return not contains_unsupported_text_controls(sample)
 
 
+def _is_displaced_pdf(path: Path, header: bytes) -> bool:
+    """Accept a PDF behind leading junk, as PDF readers do, but not a PDF inside another file.
+
+    The markers alone prove nothing, because text about PDF files contains them too. The file must
+    also end like a PDF, and either an object follows the header closely, or the end gives the
+    position of the cross-references. The second proof finds a valid PDF however much space or
+    comment precedes its first object. The first one keeps PDFs whose positions are wrong.
+
+    Every read has a fixed size, whatever the size of the file: 4 KiB after the header, 1 KiB at the
+    end, and 2 KiB at the position. With the header that is 8 KiB.
+    """
+
+    if b"%" not in header or identify_binary_signature(header) is not None:
+        return False
+    with path.open("rb") as source:
+        source.seek(len(header))
+        sample = header + source.read(_PDF_START_BYTES - _HEADER_BYTES)
+        starts = [match.start() for match in _PDF_VERSION.finditer(sample)]
+        starts = [start for start in starts if start < _HEADER_BYTES]
+        if not starts:
+            return False
+        size = source.seek(0, 2)
+        source.seek(max(0, size - _HEADER_BYTES))
+        ends = _PDF_END.findall(source.read(_HEADER_BYTES))
+        if not ends:
+            return False
+        first_object = _PDF_FIRST_OBJECT.search(sample)
+        if (
+            first_object is not None
+            and first_object.start() < _HEADER_BYTES
+            and first_object.start("object") < _PDF_OBJECT_START_BYTES
+        ):
+            return True
+        position = int(ends[-1])
+        if position >= size:
+            return False
+        source.seek(position)
+        # Positions normally count from the header, so one read covers every possible header and
+        # at least the kilobyte after it.
+        target = source.read(2 * _HEADER_BYTES)
+    return any(_PDF_CROSS_REFERENCES.match(target, start) for start in (0, *starts))
+
+
 def _read_bounded_member(archive: ZipFile, name: str, *, max_bytes: int) -> bytes | None:
     try:
         member = archive.getinfo(name)
-        if member.file_size > max_bytes:
+        # Office packages allow only these two methods. The others can claim much more memory.
+        if member.compress_type not in (ZIP_STORED, ZIP_DEFLATED) or member.file_size > max_bytes:
             return None
         with archive.open(member) as source:
             contents = source.read(max_bytes + 1)
-    except (BadZipFile, KeyError, OSError, RuntimeError):
+    except (BadZipFile, EOFError, KeyError, OSError, RuntimeError, ValueError, zlib.error):
         return None
     return contents if len(contents) <= max_bytes else None
 
@@ -122,7 +193,8 @@ def _safe_parse_xml(data: bytes) -> ElementTree.Element | None:
         return None
     try:
         return ElementTree.fromstring(data)
-    except (ElementTree.ParseError, RecursionError):
+    except (ElementTree.ParseError, LookupError, RecursionError, ValueError):
+        # The content chooses its own encoding name, which can be unknown or unusable.
         return None
 
 
@@ -202,11 +274,8 @@ def _is_xlsx_package(
     workbook_data = _read_bounded_member(archive, workbook_part, max_bytes=5 * 1024 * 1024)
     if root_rels_data is None or workbook_data is None:
         return False
-    try:
-        root_rels = _safe_parse_xml(root_rels_data)
-        workbook = _safe_parse_xml(workbook_data)
-    except (ElementTree.ParseError, RecursionError):
-        return False
+    root_rels = _safe_parse_xml(root_rels_data)
+    workbook = _safe_parse_xml(workbook_data)
     if root_rels is None or workbook is None:
         return False
 
@@ -231,10 +300,7 @@ def _is_xlsx_package(
     )
     if workbook_rels_data is None:
         return False
-    try:
-        workbook_rels = _safe_parse_xml(workbook_rels_data)
-    except (ElementTree.ParseError, RecursionError):
-        return False
+    workbook_rels = _safe_parse_xml(workbook_rels_data)
     if workbook_rels is None:
         return False
 
@@ -296,11 +362,11 @@ def detect_file_format(
 
     try:
         with path.open("rb") as source:
-            header = source.read(1024)
+            header = source.read(_HEADER_BYTES)
     except OSError as exc:
         raise FileDetectionError("Unable to read the file for format detection.") from exc
 
-    if b"%PDF-" in header:
+    if header.startswith(_PDF_SIGNATURE):
         return FileFormatDetection(
             file_format=DetectedFileFormat.PDF,
             media_type="application/pdf",
@@ -379,7 +445,8 @@ def detect_file_format(
                         file_format=DetectedFileFormat.XLSX,
                         media_type=_XLSX_MEDIA_TYPE,
                     )
-        except (BadZipFile, OSError, KeyError, ValueError, RuntimeError, ElementTree.ParseError):
+        except (BadZipFile, OSError, KeyError, ValueError, RuntimeError):
+            # Damaged, encrypted, or over a limit: still an archive, but no supported document.
             pass
         return FileFormatDetection(
             file_format=DetectedFileFormat.ZIP,
@@ -392,6 +459,16 @@ def detect_file_format(
                 file_format=file_format,
                 media_type=media_type,
             )
+
+    try:
+        displaced_pdf = _is_displaced_pdf(path, header)
+    except OSError as exc:
+        raise FileDetectionError("Unable to read the file for format detection.") from exc
+    if displaced_pdf:
+        return FileFormatDetection(
+            file_format=DetectedFileFormat.PDF,
+            media_type="application/pdf",
+        )
 
     if _looks_like_text(header):
         return FileFormatDetection(

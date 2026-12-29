@@ -93,6 +93,16 @@ def build_unsupported_workbook(main_content_type: str) -> bytes:
     return output.getvalue()
 
 
+def build_damaged_workbook() -> bytes:
+    """Return a workbook whose archive is intact but whose content types cannot be decompressed."""
+
+    source = build_xlsx()
+    with ZipFile(BytesIO(source)) as archive:
+        member = archive.getinfo("[Content_Types].xml")
+    start = member.header_offset + 30 + len(member.filename)
+    return source[:start] + b"\xff" * 20 + source[start + 20 :]
+
+
 def build_docx() -> bytes:
     document = Document()
     document.add_paragraph("Unsupported document format")
@@ -392,6 +402,7 @@ async def test_unsupported_formats_are_rejected_before_xlsx_operation_persistenc
         ("not-pdf.pdf", b"%PDF-1.7\n"),
         ("not-docx.docx", build_docx()),
         ("archive.zip", arbitrary_zip.getvalue()),
+        ("damaged.xlsx", build_damaged_workbook()),
         (
             "macro.xlsm",
             build_unsupported_workbook("application/vnd.ms-excel.sheet.macroEnabled.main+xml"),

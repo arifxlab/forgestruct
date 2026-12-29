@@ -1,6 +1,8 @@
 """Nothing becomes available before it is scanned, and infected content never does."""
 
 import asyncio
+from io import BytesIO
+from zipfile import ZIP_DEFLATED, ZipFile
 
 import pytest
 from backend.app.core.config import get_settings
@@ -13,6 +15,7 @@ from backend.app.scanning.protocols import (
 )
 from backend.app.services.file_inspection_backfill import inspect_registered_files
 from backend.app.services.file_registration_worker import RegistrationWorkerOutcome
+from pypdf import PdfWriter
 from tests.integration.registration_support import (
     ScriptedScanner,
     cleanup,
@@ -32,6 +35,40 @@ from tests.integration.test_file_registration_commit_outcome_integration import 
 pytestmark = pytest.mark.asyncio(loop_scope="module")
 
 
+def damaged_package() -> bytes:
+    package = BytesIO()
+    with ZipFile(package, "w", ZIP_DEFLATED) as archive:
+        archive.writestr("[Content_Types].xml", "<Types/>" * 20)
+    content = bytearray(package.getvalue())
+    start = 30 + len("[Content_Types].xml")
+    content[start : start + 5] = b"\xff" * 5
+    return bytes(content)
+
+
+def blank_pdf() -> bytes:
+    output = BytesIO()
+    writer = PdfWriter()
+    writer.add_blank_page(width=72, height=72)
+    writer.write(output)
+    return output.getvalue()
+
+
+def pdf_with_first_object_across_4_kib() -> bytes:
+    """The object starts at byte 4,088, its value at 4,096, and the stored position is wrong."""
+
+    pdf = b"leading junk\n" + blank_pdf()
+    first = pdf.index(b"1 0 obj")
+    pdf = pdf[:first] + b"%" + b"c" * (4088 - first - 2) + b"\n" + pdf[first:]
+    assert (pdf.index(b"1 0 obj"), pdf.index(b"<<")) == (4088, 4096)
+    end = pdf.rindex(b"startxref\n") + len(b"startxref\n")
+    return pdf[:end] + b"999999\n%%EOF\n"
+
+
+def pdf_with_a_long_comment() -> bytes:
+    body = b"%PDF-1.7\n%" + b"c" * 5000 + b"\n1 0 obj\n<<>>\nendobj\n"
+    return body + b"xref\n0 1\n0000000000 65535 f \nstartxref\n%d\n%%%%EOF\n" % len(body)
+
+
 def url(target: Registration, operation_id: str, action: str = "") -> str:
     return f"/projects/{target.project_id}/file-registrations/{operation_id}{action}"
 
@@ -48,6 +85,56 @@ async def test_clean_file_is_published_with_its_verdict_and_format(
     assert asset.scanned_at is not None
     assert (asset.detected_format, asset.file_category) == ("pdf", "document")
     assert asset.extension_mismatch is True
+
+
+@pytest.mark.parametrize(
+    ("filename", "content", "expected"),
+    [
+        # The archive is intact, but its content types cannot be decompressed.
+        ("damaged.docx", damaged_package(), ("zip", "application/zip", "archive", True)),
+        (
+            "invoice.pdf",
+            b"\x7fELF" + bytes(60) + b"%PDF-1.7\n%%EOF\n",
+            ("elf", "application/x-executable", "executable", True),
+        ),
+        (
+            "notes.txt",
+            b"Quoted prose: %PDF-1.7 means header; %%EOF means end.\n",
+            ("txt", "text/plain", "text", False),
+        ),
+        ("late.pdf", b"x" * 1017 + blank_pdf(), ("pdf", "application/pdf", "document", False)),
+        (
+            "commented.pdf",
+            b"leading junk\n" + pdf_with_a_long_comment(),
+            ("pdf", "application/pdf", "document", False),
+        ),
+        (
+            "boundary.pdf",
+            pdf_with_first_object_across_4_kib(),
+            ("pdf", "application/pdf", "document", False),
+        ),
+        ("mystery.bin", bytes(range(256)), ("unknown", None, "unknown", False)),
+    ],
+)
+async def test_hostile_or_unknown_content_is_registered_as_what_it_is(
+    registration: Registration,  # noqa: F811
+    filename: str,
+    content: bytes,
+    expected: tuple[str, str | None, str, bool],
+) -> None:
+    # Every upload declares text/plain, so neither the name nor the declared type can explain this.
+    operation_id = (await upload(registration, content, filename=filename)).json()["id"]
+    assert await work(registration) == RegistrationWorkerOutcome.COMPLETED
+    async with signed_in(registration, WorkspaceRole.OWNER):
+        body = (await registration.client.get(url(registration, operation_id))).json()
+    assert (
+        body["detected_format"],
+        body["detected_media_type"],
+        body["file_category"],
+        body["extension_mismatch"],
+    ) == expected
+    (asset,) = await registration.assets()
+    assert (asset.detected_format, asset.declared_media_type) == (expected[0], "text/plain")
 
 
 async def test_infected_file_is_quarantined_and_never_downloadable(

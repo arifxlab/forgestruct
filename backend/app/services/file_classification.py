@@ -12,6 +12,7 @@ from pathlib import Path
 
 from backend.app.core.config import Settings
 from backend.app.services.file_format_detection import DetectedFileFormat, detect_file_format
+from backend.app.services.file_signatures import identify_binary_signature
 from backend.app.services.zip_archive_safety import preflight_zip_archive
 
 _TEXT_SAMPLE_BYTES = 64 * 1024
@@ -122,46 +123,11 @@ _FORMATS_BY_EXTENSION = {
 _TEXT_FORMATS = {"txt", "csv", "json", "xml", "html"}
 _TEXT_EXTENSIONS = {".txt", ".csv", ".tsv", ".md", ".log", ".html", ".htm", ".py", ".js", ".ts"}
 
-_SIGNATURES: tuple[tuple[bytes, str, str], ...] = (
-    (b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", "ole", "application/x-ole-storage"),
-    (b"{\\rtf", "rtf", "application/rtf"),
-    (b"\x1f\x8b", "gzip", "application/gzip"),
-    (b"7z\xbc\xaf\x27\x1c", "7z", "application/x-7z-compressed"),
-    (b"Rar!\x1a\x07", "rar", "application/vnd.rar"),
-    (b"BZh", "bzip2", "application/x-bzip2"),
-    (b"\xfd7zXZ\x00", "xz", "application/x-xz"),
-    (b"II*\x00", "tiff", "image/tiff"),
-    (b"MM\x00*", "tiff", "image/tiff"),
-    (b"\x7fELF", "elf", "application/x-executable"),
-    (b"SQLite format 3\x00", "sqlite", "application/vnd.sqlite3"),
-)
 _OPEN_DOCUMENT_TYPES = {
     b"application/vnd.oasis.opendocument.text": "odt",
     b"application/vnd.oasis.opendocument.spreadsheet": "ods",
     b"application/vnd.oasis.opendocument.presentation": "odp",
 }
-
-
-def _identify_binary(header: bytes) -> tuple[str, str] | None:
-    for signature, file_format, media_type in _SIGNATURES:
-        if header.startswith(signature):
-            return file_format, media_type
-    if header.startswith(b"RIFF") and header[8:12] == b"WEBP":
-        return "webp", "image/webp"
-    if header.startswith(b"RIFF") and header[8:12] == b"WAVE":
-        return "wav", "audio/wav"
-    if header[4:8] == b"ftyp":
-        return "mp4", "video/mp4"
-    # Two letters alone are too weak for these; both formats fix more of the header.
-    if header.startswith(b"BM") and header[6:10] == b"\0\0\0\0" and len(header) > 14:
-        return "bmp", "image/bmp"
-    if header.startswith(b"MZ"):
-        offset = int.from_bytes(header[60:64], "little")
-        if header[offset : offset + 4] == b"PE\0\0" or offset >= len(header):
-            return "exe", "application/vnd.microsoft.portable-executable"
-    if header[257:262] == b"ustar":
-        return "tar", "application/x-tar"
-    return None
 
 
 def _identify_zip_package(header: bytes) -> tuple[str, str] | None:
@@ -243,10 +209,15 @@ def classify_file(
     with path.open("rb") as source:
         header = source.read(4096)
     refined: tuple[str, str] | None = None
-    if detection.file_format in (DetectedFileFormat.UNKNOWN, DetectedFileFormat.TXT):
-        refined = _identify_binary(header)
-    if refined is None and detection.file_format == DetectedFileFormat.TXT:
-        refined = _identify_text(path, size, extension)
+    if detection.file_format == DetectedFileFormat.UNKNOWN:
+        refined = identify_binary_signature(header)
+    if detection.file_format == DetectedFileFormat.TXT:
+        # RTF is the only one of the binary signatures that readable text can really have.
+        refined = (
+            ("rtf", "application/rtf")
+            if header.startswith(b"{\\rtf")
+            else _identify_text(path, size, extension)
+        )
     if detection.file_format == DetectedFileFormat.ZIP:
         refined = _identify_zip_package(header) or _identify_presentation(path)
     if refined is not None:

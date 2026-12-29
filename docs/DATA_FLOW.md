@@ -454,7 +454,21 @@ Current recognized formats include:
 - PNG
 - JPEG
 - GIF
+- Plain text (UTF-8, or UTF-16 with a byte order mark)
 - UNKNOWN
+
+XLSM, XLTX, and XLSB are recognized only to reject them by name.
+
+The detector checks in this order and stops at the first match:
+
+1. A PDF signature at the start of the file.
+2. A ZIP signature. DOCX and XLSX must also prove their package structure. A damaged, encrypted, or oversized package stays `zip`.
+3. A PNG, JPEG, or GIF signature.
+4. A complete PDF that starts in the first kilobyte behind leading junk. The last kilobyte must contain `startxref`, a number, and `%%EOF` in this order. In addition, one of two things must be true: the number leads to the cross-references of the file, counted from the header or from the start of the file, or an object follows the header. The first proof has no limit on the comments or white space before the first object; the cross-references must open within the 2 KiB read there, which leaves at least 1 KiB behind any header. The second keeps PDFs whose number is wrong: the version must be alone on its line except for a comment, the first object must start within the first 4 KiB of the file, and its opening (number, generation, `obj`, and the start of its value) must be complete within the first 5 KiB. Text that only mentions these markers does not match. Detection of such a file reads at most 8 KiB, whatever its size: the 1 KiB header, the 4 KiB after it, 1 KiB at the end, and 2 KiB at the position. This does not apply if the file starts with the signature of another known format. An archive or program that contains a PDF is therefore not a PDF.
+5. Text.
+6. Otherwise `unknown`.
+
+The answer depends only on the content and the configured limits. Damaged content always gets an answer; `FileDetectionError` means that the file could not be read. During registration, `classify_file` refines this answer for display and filtering and compares it with the extension.
 
 This distinction matters because filenames and client-provided media types are not reliable proof of actual file content.
 

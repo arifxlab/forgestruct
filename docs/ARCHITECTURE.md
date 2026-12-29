@@ -188,6 +188,7 @@ backend/app/
 │
 ├── services/
 │   ├── file_format_detection.py
+│   ├── file_signatures.py
 │   ├── docx_asset_extraction.py
 │   ├── docx_extraction.py
 │   ├── xlsx_asset_extraction.py

@@ -1,8 +1,8 @@
 # ForgeStruct — Product Roadmap
 
-**Document Version:** 0.7
+**Document Version:** 0.8
 **Project:** ForgeStruct
-**Last Updated:** 2026-12-26
+**Last Updated:** 2026-12-29
 
 ## 1. Product Vision
 
@@ -54,8 +54,8 @@ ForgeStruct's original acceptance scope is milestones M0–M12. Do not begin M13
 |---|---|---|
 | M0 | Engineering Foundation | PASS |
 | M1 | Backend Foundation | PASS |
-| M2 | File Management Foundation | PARTIAL |
-| M3 | File Intelligence and Format Detection | PASS |
+| M2 | File Management Foundation | PASS |
+| M3 | File Intelligence and Format Detection | PARTIAL |
 | M4 | PDF Intelligence | PASS |
 | M5 | Document Processing and Extraction | PASS |
 | M6 | Transformation Engine | PASS |
@@ -111,7 +111,7 @@ Establish the core backend architecture and persistence foundation.
 
 ## 7. M2 — File Management Foundation
 
-**Status: PARTIAL — see the M0–M12 acceptance matrix**
+**Status: PASS — accepted on 2026-12-29 at `772579e`**
 
 ### Objectives
 
@@ -158,13 +158,15 @@ Build reliable file acquisition, staging, registration, and permanent storage li
 
 ### Exit criteria and remaining work
 
-[`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md) defines the measurable exit criteria, their tests, and evidence. The status stays PARTIAL until the change is merged and the milestone is accepted.
+[`M2_EXIT_CRITERIA.md`](M2_EXIT_CRITERIA.md) defines the measurable exit criteria, their tests, and evidence. PRs #69 and #70 delivered the last changes, and main run [52515839783](https://github.com/arifxlab/forgestruct/actions/runs/52515839783) passed all nine jobs.
 
 These items are outside M2: additional storage backends, automatic repair of missing files, rescanning after signature updates, resumable uploads, and production supervision and alert delivery (M11).
 
 ## 8. M3 — File Intelligence and Format Detection
 
-**Status: PASS — supported detection behavior has CI evidence; extraction support remains format-specific**
+**Status: PARTIAL — implementation complete; the status changes to PASS after independent review, merge, green CI on the merge commit, and acceptance**
+
+This is the only current definition of M3. The first roadmap used the number for an "Intelligence Engine Foundation", which was replaced on 2026-12-03. [`M3_EXIT_CRITERIA.md`](M3_EXIT_CRITERIA.md#earlier-definitions) keeps that history.
 
 ### Objectives
 
@@ -174,17 +176,22 @@ Determine file formats from actual content rather than trusting filenames or dec
 
 - Content-based file format detection.
 - Signature-based identification.
-- PDF detection.
+- PDF detection, also behind leading junk, but not for a PDF inside another file.
 - ZIP detection.
 - PNG detection.
 - JPEG detection.
 - GIF detection.
 - Unknown-format handling.
-- Unit coverage for supported detection behavior.
+- A safe answer for damaged and hostile files.
+- Unit, fuzz, and integration coverage for supported detection behavior.
+
+M5 added DOCX, XLSX, and text to the detector. M2 added the wider classification that is stored for every registered file.
 
 ### Boundaries
 
 Format recognition does not imply that every recognized format has a complete extraction implementation.
+
+[`M3_EXIT_CRITERIA.md`](M3_EXIT_CRITERIA.md) defines the measurable exit criteria, their tests, and the known limits.
 
 ## 9. M4 — PDF Intelligence
 
@@ -485,7 +492,7 @@ PR #24 supersedes the PR #22 verification above: main CI run `51669534443` passe
 
 PR #25 is a documentation-only refresh; main run `51674030804` re-ran all seven jobs successfully against the PR #24 code baseline. No production or held-out quality claims are added.
 
-PRs #26–#29, #45–#46, #48, #50, #52, #54, and #58 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. PR #44 added all-eight-transformation browser coverage; PR #47 added authenticated owner TXT-search coverage, PR #49 added viewer search access plus post-revocation denial, and PR #55 added the separate-workspace owner 404 check. PR #51 added operator-protected Prometheus export, PR #53 added opt-in local reconciliation, PR #57 added a non-deleting reconciliation smoke, and PR #59 added reconstruction-session reader/outsider checks. PR #59 main run `51962366815` passed all seven jobs. M0–M12 remains **7 PASS / 6 PARTIAL / 0 NOT VERIFIED**; production and independent evidence remain open.
+PRs #26–#29, #45–#46, #48, #50, #52, #54, and #58 refreshed acceptance and operational documentation without application-code changes. PR #30 added M7 worker process-restart recovery coverage, PR #31 added TXT parser isolation, PR #33 added CSV parser isolation, PR #35 expanded second-owner resource denial, and PR #37 added viewer-role and post-revocation checks. PR #41 added viewer write-denial and file-purge browser coverage; its main run `51837245697` passed all seven jobs. PR #44 added all-eight-transformation browser coverage; PR #47 added authenticated owner TXT-search coverage, PR #49 added viewer search access plus post-revocation denial, and PR #55 added the separate-workspace owner 404 check. PR #51 added operator-protected Prometheus export, PR #53 added opt-in local reconciliation, PR #57 added a non-deleting reconciliation smoke, and PR #59 added reconstruction-session reader/outsider checks. PR #59 main run `51962366815` passed all seven jobs. M0–M12 remains **8 PASS / 5 PARTIAL / 0 NOT VERIFIED**; production and independent evidence remain open.
 
 ## 18. Delivery Strategy
 

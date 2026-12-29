@@ -143,6 +143,19 @@ async def test_pdf_detection_ignores_filename_extension(
 
 
 @pytest.mark.asyncio
+async def test_pdf_behind_leading_junk_is_extracted(
+    tmp_path: Path,
+) -> None:
+    path = tmp_path / "document.pdf"
+    create_pdf(path)
+    path.write_bytes(b"leading junk\n" + path.read_bytes())
+
+    result = await extract_pdf(path)
+
+    assert "Hello ForgeStruct PDF" in result.pages[0].text
+
+
+@pytest.mark.asyncio
 async def test_pdf_extraction_rejects_non_pdf(
     tmp_path: Path,
 ) -> None:
