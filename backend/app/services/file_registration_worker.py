@@ -2,6 +2,8 @@ import asyncio
 from contextlib import suppress
 from dataclasses import dataclass
 from enum import StrEnum
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from uuid import UUID
 
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
@@ -9,7 +11,13 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from backend.app.core.config import Settings
 from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import get_logger
-from backend.app.models.enums import FileRegistrationStatus
+from backend.app.models.enums import FileRegistrationStatus, MalwareScanStatus
+from backend.app.scanning.protocols import (
+    MalwareScanIncompleteError,
+    MalwareScanner,
+    MalwareScannerUnavailableError,
+)
+from backend.app.services.file_classification import classify_file
 from backend.app.services.file_registration_claim import claim_next_registration
 from backend.app.services.file_registration_completion import (
     RegistrationCompletionIntegrityError,
@@ -26,6 +34,12 @@ from backend.app.services.file_registration_lease import (
     renew_registration_lease,
 )
 from backend.app.services.registration_claim import RegistrationClaim
+from backend.app.services.registration_inspection import (
+    ContentInspection,
+    RegistrationInspectionLeaseLostError,
+    load_scan_verdict,
+    record_registration_inspection,
+)
 from backend.app.services.registration_staging_recovery import (
     delete_completed_registration_staging,
 )
@@ -49,6 +63,7 @@ class RegistrationWorkerOutcome(StrEnum):
     RETRY_WAIT = "retry_wait"
     FAILED = "failed"
     NEEDS_ATTENTION = "needs_attention"
+    QUARANTINED = "quarantined"
     LEASE_LOST = "lease_lost"
 
 
@@ -59,6 +74,10 @@ class RegistrationWorkerResult:
 
 
 class _LeaseLostError(RuntimeError):
+    pass
+
+
+class _QuarantinedError(RuntimeError):
     pass
 
 
@@ -85,7 +104,11 @@ class FileRegistrationWorker:
         storage: StorageBackend,
         settings: Settings,
         worker_id: str,
+        scanner: MalwareScanner | None = None,
     ) -> None:
+        if (scanner is None) != (settings.malware_scanner == "disabled"):
+            raise ValueError("The malware scanner does not match MALWARE_SCANNER.")
+        self._scanner = scanner
         self._session_factory = session_factory
         self._staging = staging
         self._storage = storage
@@ -125,7 +148,16 @@ class FileRegistrationWorker:
                 async with self._session_factory() as session:
                     await complete_file_registration(session, claim, verified)
 
-            except (_LeaseLostError, RegistrationCompletionLeaseLostError):
+            except _QuarantinedError:
+                return RegistrationWorkerResult(
+                    operation_id=claim.operation_id,
+                    outcome=RegistrationWorkerOutcome.QUARANTINED,
+                )
+            except (
+                _LeaseLostError,
+                RegistrationCompletionLeaseLostError,
+                RegistrationInspectionLeaseLostError,
+            ):
                 return RegistrationWorkerResult(
                     operation_id=claim.operation_id,
                     outcome=RegistrationWorkerOutcome.LEASE_LOST,
@@ -213,6 +245,9 @@ class FileRegistrationWorker:
             await self._verify_staged_object(claim, lease_lost)
         except _RegistrationProcessingError as error:
             staging_error = error
+        else:
+            # Nothing reaches permanent storage before its content is known to be acceptable.
+            await self._inspect_content(claim, lease_lost, staged=True)
 
         existing = await self._inspect_existing_storage(
             claim,
@@ -220,6 +255,8 @@ class FileRegistrationWorker:
             require_staging_ready=False,
         )
         if existing is not None:
+            if staging_error is not None:
+                await self._inspect_content(claim, lease_lost, staged=False)
             return existing
 
         if staging_error is not None:
@@ -249,6 +286,86 @@ class FileRegistrationWorker:
         self._ensure_lease(lease_lost)
         self._verify_storage_metadata(claim, verified)
         return verified
+
+    async def _inspect_content(
+        self, claim: RegistrationClaim, lease_lost: asyncio.Event, *, staged: bool
+    ) -> None:
+        """Classify and scan the verified content, unless an earlier attempt already did.
+
+        Content is immutable and was just verified against the registered hash, so a saved clean
+        verdict still describes it. A missing verdict is never taken as a clean one.
+        """
+
+        async with self._session_factory() as session:
+            detected_format, scan_status = await load_scan_verdict(session, claim)
+        if detected_format is not None and (
+            self._scanner is None or scan_status == MalwareScanStatus.CLEAN
+        ):
+            return
+
+        try:
+            if staged:
+                async with self._staging.consume_ready(claim.staging_key) as path:
+                    inspection = await self._inspect_file(claim, path)
+            else:
+                # The staged copy is gone, so examine a private copy of the published object.
+                with TemporaryDirectory(prefix="forgestruct-inspection-") as directory:
+                    path = Path(directory) / "content"
+                    await self._storage.copy_to(claim.storage_key, path)
+                    inspection = await self._inspect_file(claim, path)
+        except MalwareScanIncompleteError:
+            self._ensure_lease(lease_lost)
+            raise _RegistrationProcessingError(
+                RegistrationFailureDisposition.INTEGRITY,
+                "malware_scan_incomplete",
+                "The malware scanner could not examine the complete file.",
+            ) from None
+        except MalwareScannerUnavailableError:
+            self._ensure_lease(lease_lost)
+            raise _RegistrationProcessingError(
+                RegistrationFailureDisposition.DEFERRED,
+                "malware_scanner_unavailable",
+                "The malware scanner is unavailable. The file waits until it can be scanned.",
+            ) from None
+        except _RegistrationProcessingError:
+            raise
+        except Exception as error:
+            self._ensure_lease(lease_lost)
+            raise _RegistrationProcessingError(
+                RegistrationFailureDisposition.RETRYABLE,
+                "content_inspection_failed",
+                "The file content could not be inspected.",
+            ) from error
+
+        self._ensure_lease(lease_lost)
+        async with self._session_factory() as session:
+            await record_registration_inspection(session, claim, inspection)
+        if inspection.infected:
+            logger.warning(
+                "Malware detected; the registration was quarantined",
+                extra={
+                    "event": "registration_quarantined",
+                    "operation_id": str(claim.operation_id),
+                    "signature": inspection.scan.signature if inspection.scan else None,
+                },
+            )
+            raise _QuarantinedError
+
+    async def _inspect_file(self, claim: RegistrationClaim, path: Path) -> ContentInspection:
+        scan = await self._scanner.scan(path) if self._scanner is not None else None
+        if scan is not None and scan.sha256 != claim.sha256:
+            raise _RegistrationProcessingError(
+                RegistrationFailureDisposition.INTEGRITY,
+                "staging_integrity_conflict",
+                "The scanned content does not match the registration metadata.",
+            )
+        classification = None
+        # No parser of ours opens a file that is known to be malicious.
+        if scan is None or not scan.infected:
+            classification = await asyncio.to_thread(
+                classify_file, path, extension=claim.original_extension, settings=self._settings
+            )
+        return ContentInspection(classification=classification, scan=scan)
 
     async def _begin_storage_intent(
         self,
@@ -348,7 +465,6 @@ class FileRegistrationWorker:
                 session,
                 staging_key,
                 size_bytes=size_bytes,
-                quota_bytes=self._settings.staging_total_quota_bytes,
             )
 
     async def _mark_staging_intent_missing(self, staging_key: str) -> None:
@@ -436,6 +552,7 @@ class FileRegistrationWorker:
                     backoff_multiplier=self._settings.registration_retry_backoff_multiplier,
                     max_delay_seconds=self._settings.registration_retry_max_delay_seconds,
                     jitter_ratio=self._settings.registration_retry_jitter_ratio,
+                    deferred_delay_seconds=self._settings.malware_scan_retry_delay_seconds,
                 )
         except RegistrationFailureLeaseLostError:
             return RegistrationWorkerResult(

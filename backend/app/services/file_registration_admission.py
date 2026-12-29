@@ -1,14 +1,17 @@
 from uuid import UUID, uuid4
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import (
+    DEFAULT_BATCH_MAX_FILES,
+    DEFAULT_BATCH_MAX_TOTAL_BYTES,
     DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
     DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
 )
 from backend.app.models.enums import (
     FileRegistrationStatus,
+    IngestionSourceType,
     IngestionStatus,
     ProjectStatus,
     StorageWriteIntentObjectKind,
@@ -27,6 +30,7 @@ from backend.app.services.file_registration import (
     ProjectNotFoundError,
     _validate_metadata,
 )
+from backend.app.services.ingestion_batches import validate_relative_path
 from backend.app.services.project_storage_quota import ensure_project_storage_capacity
 from backend.app.services.registration_fingerprint import (
     build_registration_fingerprint,
@@ -42,6 +46,10 @@ class InvalidIdempotencyKeyError(FileRegistrationError):
 
 class IdempotencyConflictError(FileRegistrationError):
     """Raised when an idempotency key is reused for different content."""
+
+
+class BatchFileRejectedError(FileRegistrationError):
+    """Raised when a batch cannot take this file, for a reason the client can act on."""
 
 
 class StagedObjectMetadataMismatchError(FileRegistrationError):
@@ -77,6 +85,46 @@ async def find_admitted_registration(
         return operation
 
 
+async def _ensure_batch_accepts_file(
+    session: AsyncSession,
+    batch: IngestionBatch,
+    *,
+    relative_path: str | None,
+    size_bytes: int,
+    max_files: int,
+    max_total_bytes: int,
+) -> None:
+    """Check the batch's rules while its row is locked, then mark it as started."""
+
+    if batch.source_type == IngestionSourceType.DIRECTORY and relative_path is None:
+        raise InvalidFileMetadataError("A file in a directory batch requires a relative path.")
+    if batch.source_type == IngestionSourceType.SINGLE_FILE:
+        max_files = 1
+    in_batch = (
+        FileRegistrationOperation.ingestion_batch_id == batch.id,
+        FileRegistrationOperation.status != FileRegistrationStatus.DISCARDED,
+    )
+    file_count, total_bytes = (
+        await session.execute(
+            select(
+                func.count(), func.coalesce(func.sum(FileRegistrationOperation.size_bytes), 0)
+            ).where(*in_batch)
+        )
+    ).one()
+    if file_count >= max_files:
+        raise BatchFileRejectedError("The batch already holds its maximum number of files.")
+    if total_bytes + size_bytes > max_total_bytes:
+        raise BatchFileRejectedError("The file would exceed the maximum total size of the batch.")
+    if relative_path is not None and await session.scalar(
+        select(FileRegistrationOperation.id).where(
+            *in_batch, FileRegistrationOperation.relative_path == relative_path
+        )
+    ):
+        raise BatchFileRejectedError("The batch already contains a file with this relative path.")
+    if batch.status == IngestionStatus.PENDING:
+        batch.status = IngestionStatus.PROCESSING
+
+
 async def admit_file_registration(
     session: AsyncSession,
     staging: DurableStagingBackend,
@@ -90,6 +138,9 @@ async def admit_file_registration(
     declared_media_type: str | None = None,
     storage_project_quota_bytes: int = DEFAULT_STORAGE_PROJECT_QUOTA_BYTES,
     storage_total_quota_bytes: int = DEFAULT_STORAGE_TOTAL_QUOTA_BYTES,
+    relative_path: str | None = None,
+    batch_max_files: int = DEFAULT_BATCH_MAX_FILES,
+    batch_max_total_bytes: int = DEFAULT_BATCH_MAX_TOTAL_BYTES,
 ) -> FileRegistrationOperation:
     """Persist a durable registration intent for an already-staged object.
 
@@ -138,6 +189,10 @@ async def admit_file_registration(
             declared_media_type,
             storage_backend,
         )
+        if relative_path is not None:
+            if ingestion_batch_id is None:
+                raise InvalidFileMetadataError("A relative path requires an ingestion batch.")
+            relative_path = validate_relative_path(relative_path, filename=filename)
 
         fingerprint = build_registration_fingerprint(
             project_id=project_id,
@@ -148,6 +203,7 @@ async def admit_file_registration(
             size_bytes=staged_object.size_bytes,
             sha256=staged_object.sha256,
             storage_backend=backend,
+            relative_path=relative_path,
         )
     except ValueError as exc:
         raise InvalidFileMetadataError(
@@ -219,6 +275,14 @@ async def admit_file_registration(
                 raise IngestionBatchNotWritableError(
                     "The ingestion batch cannot accept additional files."
                 )
+            await _ensure_batch_accepts_file(
+                session,
+                batch,
+                relative_path=relative_path,
+                size_bytes=staged_object.size_bytes,
+                max_files=batch_max_files,
+                max_total_bytes=batch_max_total_bytes,
+            )
 
         await acquire_staging_lock(session, staged_object.staging_key)
 
@@ -259,6 +323,7 @@ async def admit_file_registration(
                 size_bytes=actual_metadata.size_bytes,
                 sha256=actual_metadata.sha256,
                 storage_backend=backend,
+                relative_path=relative_path,
             )
         except ValueError as exc:
             raise StagedObjectMetadataMismatchError(
@@ -323,6 +388,7 @@ async def admit_file_registration(
             original_filename=filename,
             original_extension=extension,
             declared_media_type=media_type,
+            relative_path=relative_path,
             size_bytes=actual_metadata.size_bytes,
             sha256=actual_metadata.sha256.lower(),
             storage_backend=backend,

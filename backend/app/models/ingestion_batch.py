@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING
 from uuid import UUID
 
-from sqlalchemy import CheckConstraint, DateTime, ForeignKey, UniqueConstraint
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, UniqueConstraint
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 from backend.app.db.base import Base
@@ -31,8 +31,12 @@ class IngestionBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     __table_args__ = (
         CheckConstraint(
             "(status IN ('pending', 'processing') AND completed_at IS NULL) OR "
-            "(status IN ('completed', 'failed') AND completed_at IS NOT NULL)",
+            "(status IN ('completed', 'failed', 'cancelled') AND completed_at IS NOT NULL)",
             name="completion_timestamp_consistent",
+        ),
+        CheckConstraint(
+            "expected_file_count IS NULL OR expected_file_count > 0",
+            name="expected_file_count_positive",
         ),
         UniqueConstraint(
             "project_id",
@@ -58,6 +62,10 @@ class IngestionBatch(UUIDPrimaryKeyMixin, TimestampMixin, Base):
         default=IngestionStatus.PENDING,
         server_default=IngestionStatus.PENDING.value,
     )
+
+    name: Mapped[str | None] = mapped_column(String(255), nullable=True)
+
+    expected_file_count: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
     completed_at: Mapped[datetime | None] = mapped_column(
         DateTime(timezone=True),

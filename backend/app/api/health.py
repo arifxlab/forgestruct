@@ -27,6 +27,8 @@ from backend.app.services.processing_worker_registry import (
     worker_processes_health,
 )
 from backend.app.services.registration_staging_recovery import measure_staging_cleanup_backlog
+from backend.app.services.registration_storage_cleanup import measure_registration_storage_debt
+from backend.app.services.storage_findings import measure_reconciliation_health
 
 router = APIRouter(tags=["Health"])
 logger = get_logger(__name__)
@@ -365,6 +367,30 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
         [({}, float(cleanup_age))] if cleanup_age is not None else [],
     )
 
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_discarded_registration_objects_pending",
+        "Stored objects of discarded registrations that are not yet confirmed deleted.",
+        [({}, int(snapshot["discarded_registration_objects"]))],
+    )
+    reconciliation = snapshot["storage_reconciliation"]
+    run_age = reconciliation["last_run_age_seconds"]
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_storage_reconciliation_last_run_age_seconds",
+        "Seconds since the last finished storage reconciliation; absent if it never ran.",
+        [({}, float(run_age))] if run_age is not None else [],
+    )
+    _append_prometheus_metric(
+        lines,
+        "forgestruct_storage_findings_open",
+        "Unresolved storage problems found by reconciliation, by kind.",
+        [
+            ({"kind": str(kind)}, int(count))
+            for kind, count in sorted(reconciliation["open_findings"].items())
+        ],
+    )
+
     worker_types = snapshot["worker_processes"]["by_type"]
     active_worker_samples: list[tuple[dict[str, str], int | float]] = []
     stale_worker_samples: list[tuple[dict[str, str], int | float]] = []
@@ -432,6 +458,8 @@ async def metrics_snapshot(
                 stale_after_seconds=settings.worker_stale_after_seconds,
             )
             staging_cleanup = await measure_staging_cleanup_backlog(session)
+            discarded_objects = await measure_registration_storage_debt(session)
+            reconciliation = await measure_reconciliation_health(session)
         return {
             "window_days": METRICS_WINDOW_DAYS,
             "registration_operations": registrations,
@@ -440,6 +468,11 @@ async def metrics_snapshot(
             "registration_staging_cleanup": {
                 "pending_count": staging_cleanup.pending_count,
                 "oldest_pending_age_seconds": staging_cleanup.oldest_age_seconds,
+            },
+            "discarded_registration_objects": discarded_objects,
+            "storage_reconciliation": {
+                "last_run_age_seconds": reconciliation.last_run_age_seconds,
+                "open_findings": reconciliation.open_findings,
             },
             "worker_processes": workers,
         }

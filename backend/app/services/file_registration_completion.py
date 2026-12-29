@@ -1,7 +1,7 @@
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus
+from backend.app.models.enums import FileAssetStatus, FileRegistrationStatus, MalwareScanStatus
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
 from backend.app.services.registration_claim import RegistrationClaim
@@ -96,6 +96,7 @@ async def complete_file_registration(
                 FileRegistrationOperation.lease_generation == claim.lease_generation,
                 FileRegistrationOperation.lease_owner == claim.lease_owner,
                 FileRegistrationOperation.lease_expires_at > func.clock_timestamp(),
+                FileRegistrationOperation.scan_status != MalwareScanStatus.INFECTED,
             )
             .values(
                 status=FileRegistrationStatus.COMPLETED,
@@ -178,6 +179,15 @@ async def complete_file_registration(
             sha256=created_operation.sha256,
             storage_backend=created_operation.storage_backend,
             storage_key=created_operation.storage_key,
+            relative_path=created_operation.relative_path,
+            detected_format=created_operation.detected_format,
+            detected_media_type=created_operation.detected_media_type,
+            file_category=created_operation.file_category,
+            extension_mismatch=created_operation.extension_mismatch,
+            scan_status=created_operation.scan_status,
+            scan_engine=created_operation.scan_engine,
+            scan_signature=created_operation.scan_signature,
+            scanned_at=created_operation.scanned_at,
             status=FileAssetStatus.AVAILABLE,
         )
 

@@ -34,6 +34,7 @@ def build_production_settings(tmp_path, **overrides: object) -> Settings:
         "jwt_signing_key": "production-jwt-signing-key-" + "j" * 40,
         "storage_local_path": str(tmp_path / "storage"),
         "staging_local_path": str(tmp_path / "staging"),
+        "malware_scanner": "clamd",
     }
     values.update(overrides)
     return build_settings(**values)
@@ -44,6 +45,16 @@ def test_production_configuration_accepts_explicit_secrets_and_persistent_paths(
 
     assert settings.app_env == "production"
     assert settings.jwt_signing_key is not None
+
+
+def test_production_refuses_to_publish_unscanned_files(tmp_path) -> None:
+    with pytest.raises(ValidationError, match="MALWARE_SCANNER must be enabled"):
+        build_production_settings(tmp_path, malware_scanner="disabled")
+
+
+def test_scanner_limit_must_cover_every_accepted_upload() -> None:
+    with pytest.raises(ValidationError, match="MALWARE_SCAN_MAX_BYTES"):
+        build_settings(malware_scanner="clamd", malware_scan_max_bytes=1000)
 
 
 def test_production_requires_a_separate_jwt_signing_key(tmp_path) -> None:

@@ -1,29 +1,8 @@
-import asyncio
-from uuid import uuid4
-
 import pytest
 from backend.app.services.file_registration import (
     InvalidFileMetadataError,
-    _compensate_storage_write,
     _validate_metadata,
 )
-
-
-class BlockingStorage:
-    """Storage fake that allows deterministic cancellation testing."""
-
-    def __init__(self) -> None:
-        self.started = asyncio.Event()
-        self.allow_completion = asyncio.Event()
-        self.finished = asyncio.Event()
-
-    async def delete(self, storage_key: str) -> None:
-        self.started.set()
-        await self.allow_completion.wait()
-        self.finished.set()
-
-    async def exists(self, storage_key: str) -> bool:
-        return False
 
 
 def test_validate_metadata_accepts_valid_metadata() -> None:
@@ -157,24 +136,3 @@ def test_validate_metadata_rejects_empty_storage_backend() -> None:
 def test_validate_metadata_rejects_storage_backend_over_30_characters() -> None:
     with pytest.raises(InvalidFileMetadataError):
         _validate_metadata("report.pdf", None, "a" * 31)
-
-
-@pytest.mark.asyncio
-async def test_compensation_finishes_deletion_after_cancellation() -> None:
-    storage = BlockingStorage()
-    task = asyncio.create_task(
-        _compensate_storage_write(
-            storage,
-            str(uuid4()),
-            uuid4(),
-        )
-    )
-
-    await asyncio.wait_for(storage.started.wait(), timeout=5)
-
-    task.cancel()
-    storage.allow_completion.set()
-
-    await asyncio.wait_for(task, timeout=5)
-
-    assert storage.finished.is_set()

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from backend.app.models.enums import (
     FileAssetStatus,
     FileRegistrationStatus,
+    MalwareScanStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
     StorageWriteIntentObjectKind,
@@ -14,6 +15,7 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.mixins import FileInspectionMixin
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
@@ -50,6 +52,18 @@ class FileDeletionTransactionError(FileDeletionError):
 
 class _OutputSetChanged(Exception):
     pass
+
+
+def _clear_inspection(record: FileInspectionMixin) -> None:
+    record.relative_path = None
+    record.detected_format = None
+    record.detected_media_type = None
+    record.file_category = None
+    record.extension_mismatch = None
+    record.scan_status = MalwareScanStatus.NOT_SCANNED
+    record.scan_engine = None
+    record.scan_signature = None
+    record.scanned_at = None
 
 
 async def _linked_output_ids(session: AsyncSession, source_id: UUID) -> set[UUID]:
@@ -382,6 +396,7 @@ async def request_file_deletion(
                     registration.storage_backend = None
                     registration.storage_key = None
                     registration.ingestion_batch_id = None
+                    _clear_inspection(registration)
 
                 purge_time = func.clock_timestamp()
                 for asset in targets:
@@ -397,6 +412,7 @@ async def request_file_deletion(
                     asset.storage_key = None
                     asset.ingestion_batch_id = None
                     asset.registration_operation_id = None
+                    _clear_inspection(asset)
 
                 await session.flush()
                 if staging_repaired:

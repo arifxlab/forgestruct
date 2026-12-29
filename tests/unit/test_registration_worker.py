@@ -13,6 +13,11 @@ from backend.app.services.registration_staging_recovery import (
     RECOVERY_BATCH_SIZE,
     StagingRecoveryResult,
 )
+from backend.app.services.registration_storage_cleanup import (
+    CLEANUP_BATCH_SIZE,
+    RegistrationStorageCleanup,
+    RegistrationStorageCleanupResult,
+)
 from backend.app.workers import registration
 
 
@@ -34,6 +39,36 @@ def recovery_run_once(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         lambda *_args, **_kwargs: Mock(run_once=run_once),
     )
     return run_once
+
+
+@pytest.fixture(autouse=True)
+def cleanup_run_once(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    run_once = AsyncMock(return_value=RegistrationStorageCleanupResult(0, 0, 0, 0))
+    monkeypatch.setattr(RegistrationStorageCleanup, "run_once", run_once)
+    return run_once
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["recovery", "cleanup"])
+async def test_failure_in_one_cleanup_neither_skips_nor_hides_the_other(failing: str) -> None:
+    error = RuntimeError("database down")
+    recovery = Mock(
+        run_once=AsyncMock(
+            return_value=StagingRecoveryResult(
+                recovered=tuple(uuid4() for _ in range(RECOVERY_BATCH_SIZE))
+            )
+        )
+    )
+    cleanup = Mock(
+        run_once=AsyncMock(
+            return_value=RegistrationStorageCleanupResult(0, CLEANUP_BATCH_SIZE, 0, 0)
+        )
+    )
+    {"recovery": recovery, "cleanup": cleanup}[failing].run_once.side_effect = error
+
+    assert await registration._recover_staging_cleanups(recovery, cleanup, "worker") is True
+    recovery.run_once.assert_awaited_once()
+    cleanup.run_once.assert_awaited_once()
 
 
 @pytest.mark.asyncio

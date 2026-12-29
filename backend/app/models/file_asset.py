@@ -19,7 +19,7 @@ from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 from backend.app.db.base import Base
 from backend.app.models.enums import FileAssetStatus, database_enum
 from backend.app.models.ingestion_batch import IngestionBatch
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import FileInspectionMixin, TimestampMixin, UUIDPrimaryKeyMixin
 from backend.app.models.project import Project
 
 if TYPE_CHECKING:
@@ -35,7 +35,7 @@ if TYPE_CHECKING:
     from backend.app.models.xlsx_extraction import XlsxExtraction
 
 
-class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, FileInspectionMixin, Base):
     """A logical file registered within a ForgeStruct project."""
 
     __tablename__ = "file_assets"
@@ -68,6 +68,17 @@ class FileAsset(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "AND original_filename IS NOT NULL AND sha256 IS NOT NULL "
             "AND storage_backend IS NOT NULL AND storage_key IS NOT NULL)",
             name="deleted_metadata_consistent",
+        ),
+        CheckConstraint(
+            "status <> 'deleted' OR (relative_path IS NULL AND detected_format IS NULL "
+            "AND detected_media_type IS NULL AND file_category IS NULL "
+            "AND extension_mismatch IS NULL AND scan_status = 'not_scanned' "
+            "AND scan_engine IS NULL AND scan_signature IS NULL AND scanned_at IS NULL)",
+            name="deleted_inspection_cleared",
+        ),
+        CheckConstraint(
+            "scan_status <> 'infected' OR status = 'quarantined'",
+            name="infected_is_quarantined",
         ),
         UniqueConstraint(
             "storage_backend",

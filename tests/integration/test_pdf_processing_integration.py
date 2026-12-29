@@ -1,4 +1,3 @@
-import hashlib
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -9,8 +8,6 @@ from backend.app.core.config import get_settings
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.project import Project
 from backend.app.models.workspace import Workspace
-from backend.app.services.file_registration import register_staged_file
-from backend.app.services.file_staging import StagedFile
 from backend.app.services.pdf_processing import process_file_asset_pdf
 from backend.app.storage.local import LocalStorageBackend
 from pypdf import PdfWriter
@@ -18,6 +15,7 @@ from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
+from tests.integration.stored_files import store_file
 
 
 def build_pdf() -> bytes:
@@ -67,12 +65,6 @@ async def test_process_file_asset_pdf_extracts_and_persists_pdf(
     pdf_content = build_pdf()
     staged_path = tmp_path / "document.pdf"
     staged_path.write_bytes(pdf_content)
-    staged_file = StagedFile(
-        path=staged_path,
-        size_bytes=len(pdf_content),
-        sha256=hashlib.sha256(pdf_content).hexdigest(),
-    )
-
     workspace = Workspace(name=f"PDF Processing Workspace {uuid4()}")
     project = Project(
         workspace=workspace,
@@ -85,13 +77,12 @@ async def test_process_file_asset_pdf_extracts_and_persists_pdf(
     storage_root = tmp_path / "storage"
     storage = LocalStorageBackend(storage_root)
     settings = get_settings().model_copy(update={"storage_local_path": str(storage_root)})
-    asset = await register_staged_file(
+    asset = await store_file(
         db_session,
         storage,
-        staged_file,
+        staged_path,
         project_id=project.id,
         original_filename="document.pdf",
-        storage_backend="local",
         declared_media_type="application/pdf",
     )
 

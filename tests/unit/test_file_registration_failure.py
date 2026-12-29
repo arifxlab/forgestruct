@@ -251,6 +251,7 @@ def test_all_failure_dispositions_are_explicit() -> None:
         RegistrationFailureDisposition.RETRYABLE,
         RegistrationFailureDisposition.PERMANENT,
         RegistrationFailureDisposition.INTEGRITY,
+        RegistrationFailureDisposition.DEFERRED,
     }
 
 

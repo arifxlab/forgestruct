@@ -11,6 +11,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 DEFAULT_STORAGE_PROJECT_QUOTA_BYTES = 10737418240
 DEFAULT_STORAGE_TOTAL_QUOTA_BYTES = 1099511627776
 DEFAULT_STAGING_TOTAL_QUOTA_BYTES = 2147483648
+DEFAULT_BATCH_MAX_FILES = 1000
+DEFAULT_BATCH_MAX_TOTAL_BYTES = 5368709120
 
 
 class Settings(BaseSettings):
@@ -58,6 +60,9 @@ class Settings(BaseSettings):
     registration_worker_lease_renewal_seconds: int = Field(default=30, gt=0)
     registration_worker_max_attempts: int = Field(default=8, gt=0)
     registration_staging_cleanup_retry_seconds: int = Field(default=300, gt=0)
+
+    # An upload that no registration owns after this time was interrupted.
+    registration_abandoned_upload_seconds: int = Field(default=3600, ge=300, le=604800)
 
     registration_retry_initial_delay_seconds: int = Field(default=5, gt=0)
     registration_retry_backoff_multiplier: float = Field(
@@ -220,6 +225,23 @@ class Settings(BaseSettings):
         gt=0,
         le=1099511627776,
     )
+
+    # Multi-file and directory acquisition
+    batch_max_files: int = Field(default=DEFAULT_BATCH_MAX_FILES, gt=0, le=10000)
+    batch_max_total_bytes: int = Field(
+        default=DEFAULT_BATCH_MAX_TOTAL_BYTES, gt=0, le=1125899906842624
+    )
+
+    # Malware scanning before publication
+    malware_scanner: Literal["disabled", "clamd"] = "disabled"
+    clamd_host: str = "127.0.0.1"
+    clamd_port: int = Field(default=3310, ge=1, le=65535)
+    malware_scan_timeout_seconds: float = Field(
+        default=180.0, gt=0.0, le=3600.0, allow_inf_nan=False
+    )
+    malware_scan_max_bytes: int = Field(default=104857600, gt=0, le=2147483647)
+    malware_scan_retry_delay_seconds: int = Field(default=30, gt=0, le=3600)
+    quarantine_retention_days: int = Field(default=30, gt=0, le=3650)
 
     # Software project inventory safety
     project_inventory_max_archive_compressed_bytes: int = Field(default=104857600, gt=0)
@@ -452,6 +474,9 @@ class Settings(BaseSettings):
             if database_host in {None, "localhost", "127.0.0.1", "::1"}:
                 raise ValueError("DATABASE_URL must reference a non-local PostgreSQL host.")
 
+            if self.malware_scanner == "disabled":
+                raise ValueError("MALWARE_SCANNER must be enabled in staging and production.")
+
             if self.storage_backend != "local":
                 raise ValueError("Production currently supports only the local storage backend.")
 
@@ -477,6 +502,7 @@ class Settings(BaseSettings):
         self.validate_registration_worker_configuration()
         self.validate_processing_worker_configuration()
         self.validate_storage_boundaries()
+        self.validate_malware_scanner_configuration()
         self.validate_validation_broker_configuration()
 
         return self
@@ -511,6 +537,15 @@ class Settings(BaseSettings):
         token = self.validation_broker_token.get_secret_value()
         if re.fullmatch(r"[A-Za-z0-9_-]{43,128}", token) is None:
             raise ValueError("VALIDATION_BROKER_TOKEN must be a high-entropy URL-safe token.")
+
+    def validate_malware_scanner_configuration(self) -> None:
+        """Refuse limits under which an accepted upload could never be scanned."""
+
+        if (
+            self.malware_scanner != "disabled"
+            and self.max_upload_size_bytes > self.malware_scan_max_bytes
+        ):
+            raise ValueError("MALWARE_SCAN_MAX_BYTES must be at least MAX_UPLOAD_SIZE_BYTES.")
 
     def validate_registration_worker_configuration(self) -> None:
         """Ensure worker lease and retry settings are internally consistent."""

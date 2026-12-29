@@ -55,15 +55,15 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | FR-015 | The platform shall maintain registration operation state. | P0 | Implemented |
 | FR-016 | Registration operations shall support idempotency. | P1 | Implemented |
 | FR-017 | Registration workers shall support claims, leases, and fenced mutations. | P0 | Implemented |
-| FR-018 | Registration shall support retry and recovery foundations. | P1 | Partial |
-| FR-019 | The platform shall automate staging cleanup and storage reconciliation. | P1 | Partial; local reconciliation is operator-driven and read-only by default; automated staging retention is not provided |
+| FR-018 | Registration shall support retry and recovery foundations. | P1 | Implemented, including audited manual recovery |
+| FR-019 | The platform shall automate staging cleanup and storage reconciliation. | P1 | Implemented for local storage; missing files are reported, not repaired |
 | FR-020 | The platform shall provide a complete authenticated file-management API. | P1 | Partial; all currently exposed tenant routes are protected |
 
 ### 3.3 File Identification and Classification
 
 | ID | Requirement | Priority | Status |
 |---|---|---|---|
-| FR-021 | The platform shall identify supported formats from file content. | P0 | Implemented for PDF, DOCX, XLSX, ZIP, PNG, JPEG, and GIF |
+| FR-021 | The platform shall identify supported formats from file content. | P0 | Implemented for the processed formats, and for further document, image, archive, media, data, and executable formats as classification only |
 | FR-022 | Format detection shall not rely exclusively on filenames or declared MIME types. | P0 | Implemented |
 | FR-023 | Unsupported or unknown formats shall be represented explicitly. | P1 | Implemented |
 | FR-024 | The platform shall support format-specific classification beyond initial signature detection. | P2 | Implemented for DOCX and XLSX package content types and relationships; other OOXML spreadsheet types remain unsupported |

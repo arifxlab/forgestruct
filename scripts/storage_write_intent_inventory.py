@@ -8,7 +8,7 @@ import signal
 import stat
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from uuid import UUID
@@ -20,6 +20,7 @@ from backend.app.filesystem_gates import (
     run_blocking_to_completion,
 )
 from backend.app.models.enums import StorageWriteIntentObjectKind, StorageWriteIntentState
+from backend.app.services.storage_findings import ReconciliationCounts, StoredObject
 
 logger = logging.getLogger(__name__)
 
@@ -314,6 +315,8 @@ async def _load_intent_references(session: Any) -> _IntentReferences:
         )
     ).all()
     transformation_ids = (await session.scalars(select(XlsxCsvTransformation.id))).all()
+    # No worker reads the staged content of these registrations any more.
+    finished = {FileRegistrationStatus.COMPLETED, FileRegistrationStatus.DISCARDED}
 
     return _IntentReferences(
         asset_locations=frozenset(
@@ -327,12 +330,12 @@ async def _load_intent_references(session: Any) -> _IntentReferences:
         registration_staging_locations=frozenset(
             ("local", staging_key)
             for _backend, _key, staging_key, _operation_id, operation_status in registration_rows
-            if staging_key is not None and operation_status != FileRegistrationStatus.COMPLETED
+            if staging_key is not None and operation_status not in finished
         ),
         completed_registration_ids=frozenset(
             operation_id
             for _backend, _key, _staging_key, operation_id, operation_status in registration_rows
-            if operation_status == FileRegistrationStatus.COMPLETED
+            if operation_status in finished
         ),
         transformation_locations=frozenset(
             ("local", str(transformation_id)) for transformation_id in transformation_ids
@@ -679,9 +682,64 @@ async def cleanup_orphan_intents(
     )
 
 
+def _object_path(settings: Any, item: StoredObject) -> Path:
+    if item.object_kind == StorageWriteIntentObjectKind.STAGING_INCOMING:
+        return Path(settings.staging_local_path).resolve() / "incoming" / f"{item.object_key}.part"
+    if item.object_kind == StorageWriteIntentObjectKind.STAGING_READY:
+        return Path(settings.staging_local_path).resolve() / "ready" / item.object_key
+    return Path(settings.storage_local_path).resolve() / item.object_key
+
+
+async def _record_run(
+    session_factory: Any,
+    settings: Any,
+    started_at: datetime,
+    counts: ReconciliationCounts,
+    report: OrphanCleanupResult,
+    *,
+    cleanup_applied: bool,
+) -> int:
+    """Check each apparently missing file again, then save the run and its findings."""
+
+    from backend.app.services.storage_findings import record_reconciliation
+
+    missing = {
+        StoredObject(backend, StorageWriteIntentObjectKind(object_kind), key)
+        for backend, object_kind, key in report.missing_published
+    } | {
+        StoredObject(backend, StorageWriteIntentObjectKind.PERSISTENT_STORAGE, key)
+        for backend, key in report.missing_assets
+    }
+
+    def still_missing() -> list[StoredObject]:
+        absent = []
+        for item in missing:
+            try:
+                _object_path(settings, item).lstat()
+            except FileNotFoundError:
+                absent.append(item)
+        return absent
+
+    absent = await run_blocking_to_completion(still_missing)
+    async with session_factory() as session:
+        return await record_reconciliation(
+            session,
+            started_at=started_at,
+            counts=counts,
+            still_missing=absent,
+            cleanup_failures=[
+                StoredObject(item.backend, item.object_kind, item.object_key)
+                for item in report.failed
+            ]
+            if cleanup_applied
+            else None,
+        )
+
+
 async def run_inventory(
     *,
     record_orphans: bool,
+    record_run: bool = False,
     cleanup_orphans: bool = False,
     apply_cleanup: bool = False,
     reconcile_sizes: bool = False,
@@ -700,6 +758,7 @@ async def run_inventory(
     if settings.storage_backend != "local":
         raise RuntimeError("The local inventory command supports only the local storage backend.")
 
+    started_at = datetime.now(UTC)
     inventory = inventory_local_objects(
         settings.storage_local_path,
         settings.staging_local_path,
@@ -816,6 +875,23 @@ async def run_inventory(
                 missing_published=tuple(missing_published),
                 missing_assets=tuple(missing_assets),
             )
+
+        if record_run:
+            confirmed_missing = await _record_run(
+                AsyncSessionFactory,
+                settings,
+                started_at,
+                ReconciliationCounts(
+                    recognized_objects=len(inventory.objects),
+                    orphans_recorded=recorded_count,
+                    orphans_purged=len(cleanup_report.purged),
+                    cleanup_failures=len(cleanup_report.failed),
+                    unclassified_paths=len(inventory.unclassified_paths),
+                ),
+                cleanup_report,
+                cleanup_applied=apply_cleanup,
+            )
+            print(f"Run recorded with confirmed missing objects: {confirmed_missing}")
 
         print(f"Recognized physical objects: {len(inventory.objects)}")
         print(f"Untracked physical objects: {untracked_count}")
@@ -940,6 +1016,7 @@ async def _run_periodic_cli(arguments: argparse.Namespace) -> None:
     async def run_once() -> int:
         return await run_inventory(
             record_orphans=arguments.record_orphans,
+            record_run=arguments.record_run,
             cleanup_orphans=arguments.cleanup_orphans,
             apply_cleanup=arguments.apply_cleanup,
             reconcile_sizes=arguments.reconcile_sizes,
@@ -964,6 +1041,11 @@ def main() -> None:
         "--record-orphans",
         action="store_true",
         help="Persist recognized but untracked paths as orphan-cleanup intents.",
+    )
+    parser.add_argument(
+        "--record-run",
+        action="store_true",
+        help="Save this run and its missing files for operators and monitoring.",
     )
     parser.add_argument(
         "--cleanup-orphans",
@@ -1009,6 +1091,7 @@ def main() -> None:
         parser.error("--apply-cleanup requires --cleanup-orphans.")
     if arguments.require_known_sizes and (
         arguments.record_orphans
+        or arguments.record_run
         or arguments.cleanup_orphans
         or arguments.apply_cleanup
         or arguments.reconcile_sizes
@@ -1024,6 +1107,7 @@ def main() -> None:
         asyncio.run(
             run_inventory(
                 record_orphans=arguments.record_orphans,
+                record_run=arguments.record_run,
                 cleanup_orphans=arguments.cleanup_orphans,
                 apply_cleanup=arguments.apply_cleanup,
                 reconcile_sizes=arguments.reconcile_sizes,

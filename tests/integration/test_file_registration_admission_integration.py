@@ -1,5 +1,5 @@
 import asyncio
-from collections.abc import AsyncGenerator, AsyncIterable
+from collections.abc import AsyncGenerator, AsyncIterable, Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
@@ -176,7 +176,6 @@ async def make_staged_object(
             session,
             staging_key,
             size_bytes=staged_object.size_bytes,
-            quota_bytes=quota_bytes,
         )
     return staged_object
 
@@ -939,9 +938,10 @@ async def test_authenticated_empty_project_accepts_upload_through_registration_a
             chunks: AsyncIterable[bytes],
             staging_key: str,
             max_size_bytes: int,
+            after_publish: Callable[[StagedObject], Awaitable[None]] | None = None,
         ) -> StagedObject:
             self.staging_keys.append(staging_key)
-            return await super().stage(chunks, staging_key, max_size_bytes)
+            return await super().stage(chunks, staging_key, max_size_bytes, after_publish)
 
     staging = RecordingStaging(Path(settings.staging_local_path))
     original_overrides = app.dependency_overrides.copy()

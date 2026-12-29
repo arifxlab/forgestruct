@@ -1,5 +1,4 @@
 import asyncio
-import hashlib
 from collections.abc import AsyncGenerator, Sequence
 from dataclasses import dataclass
 from datetime import timedelta
@@ -20,11 +19,9 @@ from backend.app.models.project import Project
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services import (
-    file_registration,
     processing_operation_admission,
     processing_operation_executor,
 )
-from backend.app.services.file_staging import StagedFile
 from backend.app.services.pdf_extraction import PdfExtractionResult
 from backend.app.services.processing_operation_executor import (
     ProcessingExecutionOutcome,
@@ -35,6 +32,7 @@ from backend.app.storage.local import LocalStorageBackend
 from pypdf import PdfWriter
 from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from tests.integration import stored_files
 
 
 @pytest_asyncio.fixture(scope="module", loop_scope="module", autouse=True)
@@ -94,12 +92,6 @@ async def create_stored_pdf_operation(
     staged_path = staging_root / f"{uuid4()}.pdf"
     staged_path.parent.mkdir(parents=True, exist_ok=True)
     staged_path.write_bytes(content)
-    staged_file = StagedFile(
-        path=staged_path,
-        size_bytes=len(content),
-        sha256=hashlib.sha256(content).hexdigest(),
-    )
-
     workspace_id = uuid4()
     project_id = uuid4()
     cleanup_record.workspace_id = workspace_id
@@ -120,13 +112,12 @@ async def create_stored_pdf_operation(
         await session.flush()
         await session.commit()
 
-        asset = await file_registration.register_staged_file(
+        asset = await stored_files.store_file(
             session,
             storage,
-            staged_file,
+            staged_path,
             project_id=project_id,
             original_filename=filename,
-            storage_backend="local",
             declared_media_type="application/pdf",
         )
         asset_id = asset.id
@@ -236,7 +227,7 @@ async def test_setup_failure_cleanup_removes_partial_records(
     storage_root = tmp_path / "permanent-storage"
     staging_root = tmp_path / "staging"
     cleanup_records: list[PartialStoredPdfOperation] = []
-    original_register = file_registration.register_staged_file
+    original_register = stored_files.store_file
     original_admit = processing_operation_admission.admit_pdf_extraction
 
     if failed_stage == "staging":
@@ -250,30 +241,26 @@ async def test_setup_failure_cleanup_removes_partial_records(
         async def fail_registration(
             session: AsyncSession,
             storage: LocalStorageBackend,
-            staged_file: StagedFile,
+            path: Path,
             *,
             project_id: UUID,
             original_filename: str,
-            storage_backend: str,
-            ingestion_batch_id: UUID | None = None,
-            declared_media_type: str | None = None,
+            declared_media_type: str,
         ) -> FileAsset:
             if failed_stage == "after_registration":
                 await original_register(
                     session,
                     storage,
-                    staged_file,
+                    path,
                     project_id=project_id,
                     original_filename=original_filename,
-                    storage_backend=storage_backend,
-                    ingestion_batch_id=ingestion_batch_id,
                     declared_media_type=declared_media_type,
                 )
             raise RuntimeError("controlled setup failure")
 
         monkeypatch.setattr(
-            file_registration,
-            "register_staged_file",
+            stored_files,
+            "store_file",
             fail_registration,
         )
     else:

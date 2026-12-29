@@ -25,6 +25,7 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.pdf_extraction import PdfExtraction
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
@@ -41,6 +42,7 @@ from backend.app.models.reconstruction import (
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.models.registration_event import RegistrationEvent
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.txt_extraction import TxtExtraction
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
@@ -596,6 +598,11 @@ async def _finalize_purge(
         )
         if registrations:
             await session.execute(
+                delete(RegistrationEvent).where(
+                    RegistrationEvent.operation_id.in_(registration_ids)
+                )
+            )
+            await session.execute(
                 delete(FileRegistrationOperation).where(
                     FileRegistrationOperation.id.in_(registration_ids)
                 )
@@ -1142,6 +1149,9 @@ async def _finalize_project_purge(
             await session.execute(
                 delete(StorageWriteIntent).where(StorageWriteIntent.id.in_(intent_ids))
             )
+        await session.execute(
+            delete(RegistrationEvent).where(RegistrationEvent.project_id == claim.project_id)
+        )
         # Registrations without a file are still referenced by their intents until here.
         if registration_ids:
             await session.execute(
@@ -1149,6 +1159,10 @@ async def _finalize_project_purge(
                     FileRegistrationOperation.id.in_(registration_ids)
                 )
             )
+        # Their names come from the user, and no file refers to them any more.
+        await session.execute(
+            delete(IngestionBatch).where(IngestionBatch.project_id == claim.project_id)
+        )
         project.status = ProjectStatus.DELETED
         project.deleted_at = func.clock_timestamp()
         operation = await session.scalar(

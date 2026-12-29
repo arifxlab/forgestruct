@@ -400,6 +400,8 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
             metrics_payload = metrics.json()
             assert set(metrics_payload) == {
                 "window_days",
+                "discarded_registration_objects",
+                "storage_reconciliation",
                 "registration_operations",
                 "processing_operations",
                 "expired_processing_leases",

@@ -12,6 +12,8 @@ const ExtractionResultsPage = lazy(() => import("@/features/files/extraction-res
 const FilePurgeStatusPage = lazy(() => import("@/features/files/file-purge-status-page").then((module) => ({ default: module.FilePurgeStatusPage })));
 const ProjectInventoryPage = lazy(() => import("@/features/files/project-inventory-page").then((module) => ({ default: module.ProjectInventoryPage })));
 const RegistrationStatusPage = lazy(() => import("@/features/files/registration-status-page").then((module) => ({ default: module.RegistrationStatusPage })));
+const RegistrationsPage = lazy(() => import("@/features/files/registrations-page").then((module) => ({ default: module.RegistrationsPage })));
+const BatchPage = lazy(() => import("@/features/files/batch-page").then((module) => ({ default: module.BatchPage })));
 const TransformationStatusPage = lazy(() => import("@/features/csv-export/transformation-status-page").then((module) => ({ default: module.TransformationStatusPage })));
 const CsvJsonTransformationStatusPage = lazy(() => import("@/features/csv-export/csv-json-transformation-status-page").then((module) => ({ default: module.CsvJsonTransformationStatusPage })));
 const JsonCsvTransformationStatusPage = lazy(() => import("@/features/csv-export/json-csv-transformation-status-page").then((module) => ({ default: module.JsonCsvTransformationStatusPage })));
@@ -77,6 +79,14 @@ export function AppRoutes() {
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/files/:fileAssetId/activity"
           element={<FileActivityPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/registrations"
+          element={<RegistrationsPage />}
+        />
+        <Route
+          path="/workspaces/:workspaceId/projects/:projectId/batches/:batchId"
+          element={<BatchPage />}
         />
         <Route
           path="/workspaces/:workspaceId/projects/:projectId/registrations/:operationId"

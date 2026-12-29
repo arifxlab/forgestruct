@@ -876,7 +876,6 @@ The current implementation does not yet perform:
 - Automatic PDF extraction retries.
 - Extraction versioning.
 - Deployment-managed worker supervision and restart policies.
-- Always-on cleanup of abandoned uploads that no registration owns. Staging cleanup of completed registrations is automatic.
 - Automated storage/database reconciliation.
 
 The registration worker and the shared PDF/DOCX/XLSX processing worker have separate responsibilities.

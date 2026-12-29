@@ -15,12 +15,13 @@ from sqlalchemy import (
     String,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.orm import Mapped, foreign, mapped_column, relationship
 
 from backend.app.db.base import Base
 from backend.app.models.enums import FileRegistrationStatus, database_enum
-from backend.app.models.mixins import TimestampMixin, UUIDPrimaryKeyMixin
+from backend.app.models.mixins import FileInspectionMixin, TimestampMixin, UUIDPrimaryKeyMixin
 
 if TYPE_CHECKING:
     from backend.app.models.file_asset import FileAsset
@@ -29,7 +30,7 @@ if TYPE_CHECKING:
     from backend.app.models.storage_write_intent import StorageWriteIntent
 
 
-class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
+class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, FileInspectionMixin, Base):
     """A durable, recoverable attempt to register a staged file."""
 
     __tablename__ = "file_registration_operations"
@@ -100,6 +101,14 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             ")",
             name="retry_schedule_consistent",
         ),
+        CheckConstraint(
+            "status <> 'completed' OR scan_status <> 'infected'",
+            name="infected_never_completed",
+        ),
+        CheckConstraint(
+            "status <> 'quarantined' OR scan_status = 'infected'",
+            name="quarantined_is_infected",
+        ),
         UniqueConstraint(
             "project_id",
             "idempotency_key",
@@ -131,6 +140,13 @@ class FileRegistrationOperation(UUIDPrimaryKeyMixin, TimestampMixin, Base):
             "lease_expires_at",
         ),
         Index("ix_file_registration_operations_created_at", "created_at"),
+        Index(
+            "uq_file_registration_operations_batch_relative_path",
+            "ingestion_batch_id",
+            "relative_path",
+            unique=True,
+            postgresql_where=text("relative_path IS NOT NULL AND status <> 'discarded'"),
+        ),
     )
 
     project_id: Mapped[UUID] = mapped_column(

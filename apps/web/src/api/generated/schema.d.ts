@@ -225,6 +225,41 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/files/{file_asset_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get File Asset Endpoint */
+        get: operations["get_file_asset_endpoint_files__file_asset_id__get"];
+        put?: never;
+        post?: never;
+        /** Delete File Asset */
+        delete: operations["delete_file_asset_files__file_asset_id__delete"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/file-registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Project Registrations */
+        get: operations["list_project_registrations_projects__project_id__file_registrations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/file-registrations/{operation_id}": {
         parameters: {
             query?: never;
@@ -245,19 +280,198 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/files/{file_asset_id}": {
+    "/projects/{project_id}/file-registrations/{operation_id}/events": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Get File Asset Endpoint */
-        get: operations["get_file_asset_endpoint_files__file_asset_id__get"];
+        /** List File Registration Events */
+        get: operations["list_file_registration_events_projects__project_id__file_registrations__operation_id__events_get"];
         put?: never;
         post?: never;
-        /** Delete File Asset */
-        delete: operations["delete_file_asset_files__file_asset_id__delete"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/file-registrations/{operation_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry File Registration */
+        post: operations["retry_file_registration_projects__project_id__file_registrations__operation_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/file-registrations/{operation_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard File Registration */
+        post: operations["discard_file_registration_projects__project_id__file_registrations__operation_id__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingestion-batches": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Ingestion Batches */
+        get: operations["list_ingestion_batches_projects__project_id__ingestion_batches_get"];
+        put?: never;
+        /** Create Ingestion Batch */
+        post: operations["create_ingestion_batch_projects__project_id__ingestion_batches_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingestion-batches/{batch_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Ingestion Batch */
+        get: operations["get_ingestion_batch_projects__project_id__ingestion_batches__batch_id__get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingestion-batches/{batch_id}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Complete Ingestion Batch
+         * @description Close the batch to new files; files already accepted continue on their own.
+         */
+        post: operations["complete_ingestion_batch_projects__project_id__ingestion_batches__batch_id__complete_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/ingestion-batches/{batch_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Cancel Ingestion Batch
+         * @description Close the batch and discard its unfinished files; registered files stay.
+         */
+        post: operations["cancel_ingestion_batch_projects__project_id__ingestion_batches__batch_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/file-registrations": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Platform Registrations */
+        get: operations["list_platform_registrations_platform_file_registrations_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/file-registrations/{operation_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Platform Registration */
+        post: operations["retry_platform_registration_platform_file_registrations__operation_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/file-registrations/{operation_id}/discard": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Discard Platform Registration */
+        post: operations["discard_platform_registration_platform_file_registrations__operation_id__discard_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/platform/storage/findings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Storage Findings
+         * @description List missing files and failed deletions from storage reconciliation.
+         */
+        get: operations["list_storage_findings_platform_storage_findings_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
         options?: never;
         head?: never;
         patch?: never;
@@ -1362,12 +1576,70 @@ export interface components {
             /** Is Platform Operator */
             is_platform_operator: boolean;
         };
+        /** BatchCreateRequest */
+        BatchCreateRequest: {
+            source_type: components["schemas"]["IngestionSourceType"];
+            /** Name */
+            name?: string | null;
+            /** Expected File Count */
+            expected_file_count?: number | null;
+        };
+        /** BatchPageResponse */
+        BatchPageResponse: {
+            /** Items */
+            items: components["schemas"]["BatchResponse"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
+         * BatchResponse
+         * @description A batch with totals computed from its files. Each file has its own registration status.
+         */
+        BatchResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Project Id
+             * Format: uuid
+             */
+            project_id: string;
+            source_type: components["schemas"]["IngestionSourceType"];
+            status: components["schemas"]["IngestionStatus"];
+            /** Name */
+            name: string | null;
+            /** Expected File Count */
+            expected_file_count: number | null;
+            /** File Count */
+            file_count: number;
+            /** Total Bytes */
+            total_bytes: number;
+            /** By Status */
+            by_status: {
+                [key: string]: number;
+            };
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+            /** Completed At */
+            completed_at: string | null;
+        };
         /** Body_register_project_file_endpoint_projects__project_id__files_post */
         Body_register_project_file_endpoint_projects__project_id__files_post: {
             /** Upload */
             upload: string;
             /** Ingestion Batch Id */
             ingestion_batch_id?: string | null;
+            /** Relative Path */
+            relative_path?: string | null;
         };
         /** CreateWorkspaceMembershipRequest */
         CreateWorkspaceMembershipRequest: {
@@ -1754,6 +2026,23 @@ export interface components {
         };
         /** FileAssetResponse */
         FileAssetResponse: {
+            /** Relative Path */
+            relative_path: string | null;
+            /** Detected Format */
+            detected_format: string | null;
+            /** Detected Media Type */
+            detected_media_type: string | null;
+            /** File Category */
+            file_category: string | null;
+            /** Extension Mismatch */
+            extension_mismatch: boolean | null;
+            scan_status: components["schemas"]["MalwareScanStatus"];
+            /** Scan Engine */
+            scan_engine: string | null;
+            /** Scan Signature */
+            scan_signature: string | null;
+            /** Scanned At */
+            scanned_at: string | null;
             /**
              * Id
              * Format: uuid
@@ -1794,7 +2083,7 @@ export interface components {
          * FileAssetStatus
          * @enum {string}
          */
-        FileAssetStatus: "registered" | "available" | "failed" | "deleted";
+        FileAssetStatus: "registered" | "available" | "failed" | "quarantined" | "deleted";
         /** FileDeletionResponse */
         FileDeletionResponse: {
             /**
@@ -1805,6 +2094,17 @@ export interface components {
             status: components["schemas"]["ProcessingOperationStatus"];
             /** Attempt Count */
             attempt_count: number;
+        };
+        /** FileRegistrationPageResponse */
+        FileRegistrationPageResponse: {
+            /** Items */
+            items: components["schemas"]["FileRegistrationStatusResponse"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
         };
         /** FileRegistrationResponse */
         FileRegistrationResponse: {
@@ -1820,6 +2120,8 @@ export interface components {
             project_id: string;
             /** Ingestion Batch Id */
             ingestion_batch_id: string | null;
+            /** Relative Path */
+            relative_path: string | null;
             status: components["schemas"]["FileRegistrationStatus"];
             /** Idempotency Key */
             idempotency_key: string;
@@ -1842,9 +2144,26 @@ export interface components {
          * FileRegistrationStatus
          * @enum {string}
          */
-        FileRegistrationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention";
+        FileRegistrationStatus: "pending" | "processing" | "retry_wait" | "completed" | "failed" | "needs_attention" | "quarantined" | "discarded";
         /** FileRegistrationStatusResponse */
         FileRegistrationStatusResponse: {
+            /** Relative Path */
+            relative_path: string | null;
+            /** Detected Format */
+            detected_format: string | null;
+            /** Detected Media Type */
+            detected_media_type: string | null;
+            /** File Category */
+            file_category: string | null;
+            /** Extension Mismatch */
+            extension_mismatch: boolean | null;
+            scan_status: components["schemas"]["MalwareScanStatus"];
+            /** Scan Engine */
+            scan_engine: string | null;
+            /** Scan Signature */
+            scan_signature: string | null;
+            /** Scanned At */
+            scanned_at: string | null;
             /**
              * Id
              * Format: uuid
@@ -1857,6 +2176,8 @@ export interface components {
             project_id: string;
             /** Ingestion Batch Id */
             ingestion_batch_id: string | null;
+            /** File Asset Id */
+            file_asset_id?: string | null;
             status: components["schemas"]["FileRegistrationStatus"];
             /** Original Filename */
             original_filename: string;
@@ -1870,8 +2191,12 @@ export interface components {
             recovery_count: number;
             /** Last Recovered At */
             last_recovered_at: string | null;
+            /** Next Attempt At */
+            next_attempt_at: string | null;
             /** Last Error Code */
             last_error_code: string | null;
+            /** Last Error */
+            last_error: string | null;
             /**
              * Created At
              * Format: date-time
@@ -1959,6 +2284,16 @@ export interface components {
             /** Detail */
             detail?: components["schemas"]["ValidationError"][];
         };
+        /**
+         * IngestionSourceType
+         * @enum {string}
+         */
+        IngestionSourceType: "single_file" | "multiple_files" | "directory";
+        /**
+         * IngestionStatus
+         * @enum {string}
+         */
+        IngestionStatus: "pending" | "processing" | "completed" | "failed" | "cancelled";
         /** JsonCsvTransformationRequest */
         JsonCsvTransformationRequest: {
             /**
@@ -1985,6 +2320,11 @@ export interface components {
             /** Password */
             password: string;
         };
+        /**
+         * MalwareScanStatus
+         * @enum {string}
+         */
+        MalwareScanStatus: "not_scanned" | "clean" | "infected";
         /**
          * ModernizationOutcome
          * @enum {string}
@@ -2576,6 +2916,31 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ReconciliationRunResponse */
+        ReconciliationRunResponse: {
+            /**
+             * Started At
+             * Format: date-time
+             */
+            started_at: string;
+            /**
+             * Finished At
+             * Format: date-time
+             */
+            finished_at: string;
+            /** Recognized Objects */
+            recognized_objects: number;
+            /** Orphans Recorded */
+            orphans_recorded: number;
+            /** Orphans Purged */
+            orphans_purged: number;
+            /** Cleanup Failures */
+            cleanup_failures: number;
+            /** Missing Objects */
+            missing_objects: number;
+            /** Unclassified Paths */
+            unclassified_paths: number;
+        };
         /** ReconstructionAnalysisArtifactsResponse */
         ReconstructionAnalysisArtifactsResponse: {
             report: components["schemas"]["AnalysisReportResponse"] | null;
@@ -2809,6 +3174,92 @@ export interface components {
          * @enum {string}
          */
         ReconstructionStrategy: "faithful" | "modernization";
+        /** RegistrationActionRequest */
+        RegistrationActionRequest: {
+            /** Reason */
+            reason?: string | null;
+        };
+        /**
+         * RegistrationEventAction
+         * @enum {string}
+         */
+        RegistrationEventAction: "retry_requested" | "rescan_requested" | "quarantined" | "discarded" | "quarantine_expired";
+        /** RegistrationEventResponse */
+        RegistrationEventResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            action: components["schemas"]["RegistrationEventAction"];
+            /** Actor User Id */
+            actor_user_id: string | null;
+            previous_status: components["schemas"]["FileRegistrationStatus"];
+            new_status: components["schemas"]["FileRegistrationStatus"];
+            /** Error Code */
+            error_code: string | null;
+            /** Reason */
+            reason: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * StorageFindingKind
+         * @enum {string}
+         */
+        StorageFindingKind: "missing_object" | "cleanup_failed";
+        /** StorageFindingPageResponse */
+        StorageFindingPageResponse: {
+            last_run: components["schemas"]["ReconciliationRunResponse"] | null;
+            /** Items */
+            items: components["schemas"]["StorageFindingResponse"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /** StorageFindingResponse */
+        StorageFindingResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            kind: components["schemas"]["StorageFindingKind"];
+            object_kind: components["schemas"]["StorageWriteIntentObjectKind"];
+            /** Object Key */
+            object_key: string;
+            /** Project Id */
+            project_id: string | null;
+            /** File Asset Id */
+            file_asset_id: string | null;
+            /** Registration Operation Id */
+            registration_operation_id: string | null;
+            /**
+             * First Detected At
+             * Format: date-time
+             */
+            first_detected_at: string;
+            /**
+             * Last Detected At
+             * Format: date-time
+             */
+            last_detected_at: string;
+            /** Occurrence Count */
+            occurrence_count: number;
+            /** Resolved At */
+            resolved_at: string | null;
+        };
+        /**
+         * StorageWriteIntentObjectKind
+         * @enum {string}
+         */
+        StorageWriteIntentObjectKind: "persistent_storage" | "staging_ready" | "staging_incoming" | "storage_temporary" | "staging_temporary";
         /** TransformationCapabilitiesResponse */
         TransformationCapabilitiesResponse: {
             /** Items */
@@ -3743,38 +4194,6 @@ export interface operations {
             };
         };
     };
-    get_file_registration_status_endpoint_projects__project_id__file_registrations__operation_id__get: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                project_id: string;
-                operation_id: string;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            /** @description Successful Response */
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
-                };
-            };
-            /** @description Validation Error */
-            422: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["HTTPValidationError"];
-                };
-            };
-        };
-    };
     get_file_asset_endpoint_files__file_asset_id__get: {
         parameters: {
             query?: never;
@@ -3824,6 +4243,480 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["FileDeletionResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_project_registrations_projects__project_id__file_registrations_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["FileRegistrationStatus"][] | null;
+                ingestion_batch_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_file_registration_status_endpoint_projects__project_id__file_registrations__operation_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_file_registration_events_projects__project_id__file_registrations__operation_id__events_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RegistrationEventResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_file_registration_projects__project_id__file_registrations__operation_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_file_registration_projects__project_id__file_registrations__operation_id__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_ingestion_batches_projects__project_id__ingestion_batches_get: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_ingestion_batch_projects__project_id__ingestion_batches_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BatchCreateRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_ingestion_batch_projects__project_id__ingestion_batches__batch_id__get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    complete_ingestion_batch_projects__project_id__ingestion_batches__batch_id__complete_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_ingestion_batch_projects__project_id__ingestion_batches__batch_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                batch_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BatchResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_platform_registrations_platform_file_registrations_get: {
+        parameters: {
+            query?: {
+                status?: components["schemas"]["FileRegistrationStatus"][] | null;
+                project_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_platform_registration_platform_file_registrations__operation_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    discard_platform_registration_platform_file_registrations__operation_id__discard_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                operation_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RegistrationActionRequest"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FileRegistrationStatusResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_storage_findings_platform_storage_findings_get: {
+        parameters: {
+            query?: {
+                include_resolved?: boolean;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StorageFindingPageResponse"];
                 };
             };
             /** @description Validation Error */

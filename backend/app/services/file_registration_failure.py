@@ -2,6 +2,7 @@ import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
 from enum import StrEnum
+from typing import Any
 
 from sqlalchemy import func, update
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +21,9 @@ class RegistrationFailureDisposition(StrEnum):
     RETRYABLE = "retryable"
     PERMANENT = "permanent"
     INTEGRITY = "integrity"
+    # A service that the attempt needed was down. That says nothing about the file, so the
+    # attempt is given back and the registration waits as long as it takes.
+    DEFERRED = "deferred"
 
 
 class RegistrationFailureConfigurationError(ValueError):
@@ -150,6 +154,7 @@ async def transition_registration_failure(
     backoff_multiplier: float,
     max_delay_seconds: int,
     jitter_ratio: float,
+    deferred_delay_seconds: int = 30,
 ) -> RegistrationFailureResult:
     """Apply a fenced failure transition to a registration operation."""
 
@@ -182,6 +187,9 @@ async def transition_registration_failure(
                 max_delay_seconds=max_delay_seconds,
                 jitter_ratio=jitter_ratio,
             )
+    elif disposition == RegistrationFailureDisposition.DEFERRED:
+        target_status = FileRegistrationStatus.RETRY_WAIT
+        retry_delay = float(deferred_delay_seconds)
     elif disposition == RegistrationFailureDisposition.PERMANENT:
         target_status = FileRegistrationStatus.FAILED
         retry_delay = None
@@ -189,7 +197,7 @@ async def transition_registration_failure(
         target_status = FileRegistrationStatus.NEEDS_ATTENTION
         retry_delay = None
 
-    values = {
+    values: dict[str, Any] = {
         "status": target_status,
         "lease_owner": None,
         "lease_expires_at": None,
@@ -202,6 +210,8 @@ async def transition_registration_failure(
         "last_error": normalized_message,
         "last_attempt_finished_at": func.clock_timestamp(),
     }
+    if disposition == RegistrationFailureDisposition.DEFERRED:
+        values["attempt_count"] = FileRegistrationOperation.attempt_count - 1
 
     async with session.begin():
         statement = (

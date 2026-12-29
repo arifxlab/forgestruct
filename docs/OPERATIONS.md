@@ -142,6 +142,7 @@ An interrupted cleanup is normally finished within twice the configured delay. A
 | `registration_staging_cleanup_recovered` | Recovery finished an interrupted cleanup. |
 | `registration_staging_cleanup_recovery_failed` | A recovery attempt failed; `operation_id` and the exception type identify it. It will be retried. |
 | `registration_staging_recovery_iteration_failed` | Recovery could not read or claim work, usually because PostgreSQL was unavailable. |
+| `registration_storage_cleanup_iteration_failed` | Deletion of discarded or expired content could not read or claim work, usually because PostgreSQL was unavailable. |
 
 Unlike the operation aggregates, these two metrics are not limited to the 30-day window. Alert when the oldest age stays above three times the configured delay (900 seconds by default). The application does not deliver alerts. Then:
 
@@ -151,37 +152,89 @@ Unlike the operation aggregates, these two metrics are not limited to the 30-day
 
 Do not edit intents or delete staging files by hand. The maintenance command below also handles these objects after its own minimum age, so running both is safe.
 
+## Stopped, failed, and quarantined registrations
+
+| Status | Meaning | What to do |
+|---|---|---|
+| `retry_wait` | A temporary failure. The worker tries again by itself. With `malware_scanner_unavailable` the file waits for the scanner without using up attempts. | Fix the scanner or the service named by `last_error_code`. |
+| `needs_attention` | The attempts are used up, or the content could not be verified or fully scanned. | Fix the cause, then retry or discard. |
+| `failed` | A permanent failure, such as unusable registration data. | Usually discard and upload again. |
+| `quarantined` | The scanner found malware. | See the next section. |
+| `discarded` | Someone gave up the registration. Its content is deleted. | Nothing. A new upload needs a new `Idempotency-Key`. |
+
+Project members retry and discard on the **Uploads and quarantine** page of a project. Platform operators see every project's stopped registrations on the operations page. The API equivalents are `POST /projects/{project_id}/file-registrations/{operation_id}/retry` and `/discard`, and the same actions under `/platform/file-registrations/{operation_id}`. Both accept an optional `{"reason": "..."}`.
+
+- A retry gives a fresh set of attempts and raises the lease generation, so a worker from an earlier attempt can no longer finish the registration. It is refused with `409` when the uploaded content is already gone.
+- A retry does not check the quota again, because the registration still holds its reservation. Lowering a quota, or an unknown object size, blocks new uploads only.
+- A discard deletes the content permanently. If the deletion fails, the registration worker repeats it every `REGISTRATION_STAGING_CLEANUP_RETRY_SECONDS`, and the content keeps counting against the quota until it is gone. Watch `discarded_registration_objects` in `/health/metrics` (`forgestruct_discarded_registration_objects_pending`).
+- Each action writes a row with the user, time, previous status, error code, and reason in the same transaction. `GET .../file-registrations/{operation_id}/events` returns them. They are removed when the file or project is purged.
+
+Uploads that broke off before registration are deleted by the registration worker after `REGISTRATION_ABANDONED_UPLOAD_SECONDS` (one hour by default). A running upload renews its activity record every minute until it is registered, and a finished write is recorded before cleanup can reach the file, so slow uploads are not deleted. When the API process stops, the renewals stop and the age counts from the last one. The event `staging_activity_renewal_failed` means that a renewal could not reach PostgreSQL; it is tried again a minute later.
+
+## Malware scanning and quarantine
+
+Every upload is scanned by ClamAV before it reaches permanent storage. Staging and production refuse to start with `MALWARE_SCANNER=disabled`; the Compose deployment always uses its own `clamav` service. That service needs about 1.1 GB of memory (limit 3 GB), and outbound access to download signatures at first start and for updates. It mounts no ForgeStruct data.
+
+After installing or changing the scanner, prove that it works. The command uses the harmless EICAR test file and touches no registered file:
+
+```powershell
+docker compose -f infrastructure/docker/docker-compose.yml exec -T registration-worker python -m scripts.verify_malware_scanner
+```
+
+It must print four `PASS` lines. In `infrastructure/clamav/clamd.conf`, keep `MaxFileSize` equal to `MaxScanSize`: ClamAV reports an archive as clean if it had to skip a member above a lower `MaxFileSize`. `StreamMaxLength` must stay above `MALWARE_SCAN_MAX_BYTES`, which in turn must be at least `MAX_UPLOAD_SIZE_BYTES`.
+
+- **Scanner down.** Files wait in `retry_wait` and are scanned when it is back. Nothing is published unscanned.
+- **`malware_scan_incomplete`.** The file exceeds a scan limit, typically an archive that expands beyond 400 MB. It stops in `needs_attention` and is never treated as clean.
+- **Malware found.** The file is `quarantined`. It has no file record, so it cannot be downloaded, processed, or searched. Workspace owners and admins, and platform operators, can scan it again or discard it. There is no way to release a file without a clean scan. For a false positive, update the signatures, then use **Scan again**.
+- **Retention.** The registration worker deletes quarantined uploads automatically once `QUARANTINE_RETENTION_DAYS` (30 by default) have passed since the scan. No manager has to approve this, and it is recorded as `quarantine_expired` without a user. Before that, only a manual scan or discard ends a quarantine. Until they are deleted, they are in the staging volume and in backups of it. Handle backup sets accordingly.
+
+Files registered before this release show **Not scanned** until you inspect them. The command identifies their format and scans them, `--limit` files at a time, and prints where to continue with `--after-id`:
+
+```powershell
+docker compose -f infrastructure/docker/docker-compose.yml exec -T registration-worker python -m scripts.inspect_registered_files --limit 100
+```
+
+An infected older file becomes `quarantined`: its download and processing stop at once, but it is not deleted. Delete it on the project's file page. Results of transformations are derived from scanned files and are shown as not scanned. Files are not scanned again when signatures change. ClamAV cannot see into encrypted archives and documents; such a file can be reported as clean.
+
 ## Scheduled local storage reconciliation
 
-The optional `storage-reconciliation` Compose service is disabled unless the `maintenance` profile is enabled. Apply the current Alembic migrations before enabling it; the service does not run migrations. It runs the inventory cycle at startup and then periodically (24 hours by default), reconciles known local sizes, records discovered orphan intents, and applies cleanup for eligible, unreferenced local objects after the minimum age (24 hours by default). Cleanup uses the same database-reference checks and filesystem gates as the one-shot tool. Unclassified paths and missing published objects are reported, not deleted. A failed cycle is logged and retried on the next interval; external alerting is not configured.
+The `storage-reconciliation` Compose service starts with the deployment. It runs at startup and then every `STORAGE_RECONCILIATION_INTERVAL_SECONDS`, and it needs the current migrations. Each run:
 
-Before enabling deletion, inspect the dry-run candidate list with the same Compose project and protected environment file as the application:
+- records files that no database row knows as orphans, and deletes them only once that record is older than `STORAGE_RECONCILIATION_MINIMUM_AGE_SECONDS` (both settings default to 24 hours) and a new check under the file's lock still finds no owner;
+- reports files that the database expects but that are missing, after looking twice;
+- reports deletions that failed, which the next run repeats;
+- measures files of unknown size.
 
-```powershell
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml run --rm --no-deps api python scripts/storage_write_intent_inventory.py --cleanup-orphans --minimum-age-seconds 86400
-```
-
-To record recognized untracked local objects as orphan intents without deleting them, add `--record-orphans` and omit `--apply-cleanup`; inspect the resulting report and a later dry run before scheduling deletion. The scheduled service includes `--apply-cleanup` and is destructive after its age/reference checks, so enable it only after reviewing the data and retention policy:
-
-```powershell
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml up -d storage-reconciliation
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml logs -f storage-reconciliation
-```
-
-`STORAGE_RECONCILIATION_INTERVAL_SECONDS` and `STORAGE_RECONCILIATION_MINIMUM_AGE_SECONDS` default to `86400`. Stop it before coordinated backup; the backup tool checks both `ops` and `maintenance` profiles and refuses to snapshot while this writer is active:
+It never deletes unclassified paths, and it never repairs or removes the record of a missing file. **Before you upgrade an existing deployment to this release,** review what the first runs would delete:
 
 ```powershell
-docker compose --profile maintenance -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
+docker compose -f infrastructure/docker/docker-compose.yml run --rm --no-deps api python scripts/storage_write_intent_inventory.py --cleanup-orphans --minimum-age-seconds 86400
 ```
 
-This profile supports the Compose local-storage backend only. It does not impose a physical-volume quota, repair missing referenced files, configure off-host storage, or provide alert delivery.
+The operations page and `GET /platform/storage/findings` show the last run and open findings. A finding closes by itself when a later run no longer confirms it.
+
+| Signal | Alert when |
+|---|---|
+| `forgestruct_storage_reconciliation_last_run_age_seconds` | It is absent, or above twice the interval. |
+| `forgestruct_storage_findings_open{kind="missing_object"}` | It is above 0. |
+| `forgestruct_storage_findings_open{kind="cleanup_failed"}` | It stays above 0 for two runs. |
+
+For a missing file, first check that the storage volume is mounted. Then restore the object under the same key from a verified backup set, and let the next run confirm it. If no copy exists, delete the file in ForgeStruct so that users can upload it again.
+
+Stop the service before a coordinated backup; the backup tool refuses to run while it is active:
+
+```powershell
+docker compose -f infrastructure/docker/docker-compose.yml stop storage-reconciliation
+```
+
+The service supports local storage only. It does not limit the physical volume or deliver alerts.
 
 ## Coordinated database and storage backup
 
-Use the same `COMPOSE_PROJECT_NAME` and `FORGESTRUCT_ENV_FILE` as the deployment. Stop application writers and the optional maintenance writer first, and ensure the one-shot migration has exited; the backup tool checks that API, migration, both workers, and storage reconciliation are stopped. Choose a new host directory outside the source checkout and application volumes:
+Use the same `COMPOSE_PROJECT_NAME` and `FORGESTRUCT_ENV_FILE` as the deployment. Stop application writers and storage reconciliation first, and ensure the one-shot migration has exited; the backup tool checks that API, migration, both workers, and storage reconciliation are stopped. Choose a new host directory outside the source checkout and application volumes:
 
 ```powershell
-docker compose --profile ops --profile maintenance -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
+docker compose --profile ops -f infrastructure/docker/docker-compose.yml stop api registration-worker processing-worker storage-reconciliation
 uv run python scripts/database_backup.py backup-set --output-directory D:\forgestruct-backups\backup-20261224
 uv run python scripts/database_backup.py verify-set D:\forgestruct-backups\backup-20261224
 docker compose -f infrastructure/docker/docker-compose.yml up -d --wait
@@ -426,7 +479,7 @@ M12.5 exposes no public validation route and does not schedule a production vali
 - Membership management is workspace-wide; there is no invitation lifecycle or audit-history table.
 - Metrics are synchronous aggregate database queries over a 30-day indexed rolling window. The Prometheus-compatible endpoint does not configure production scraping, time-series retention, or alerting; protect both formats from public high-rate traffic with ingress controls.
 - Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
-- Staging/orphan inventory and safe cleanup are operator-run maintenance commands, not a scheduled reconciliation service; review and apply the dry-run plan explicitly.
+- Storage reconciliation reports missing files but does not restore them, and it supports the local backend only.
 - PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
 - DOCX parsing runs in bounded threads, but timeout cannot forcibly stop a running parser and does not provide hard memory/CPU isolation.
 - XLSX parsing runs in a separate bounded thread pool, but read-only mode and application limits do not provide hard memory/CPU isolation; shared strings and workbook metadata remain in memory.
@@ -477,7 +530,7 @@ The stable logical identity is `(backend, object_kind, object_key)`. A retry reu
 
 The Alembic migration does **not** inspect local storage or staging directories. Physical inventory is a separate, operator-run census. For the current local adapters, the durable namespaces are `<storage-root>/<uuid>`, `<storage-root>/.upload-<uuid>.tmp`, `<staging-root>/incoming/<uuid>.part`, and `<staging-root>/ready/<uuid>`; staging publication hard-links incoming to ready under one staging-key gate. Storage `copy_to()` uses a deterministic `.forgestruct-copy-<digest>.tmp` beside its caller-supplied destination. The inventory recognizes persistent UUID files, ready/incoming staging objects, and temporary files found directly under the storage root; it takes the corresponding object gate while inspecting each recognized entry. Recognized untracked paths can be represented as `is_orphan_cleanup` intents while holding that gate. Unknown paths and published intents whose object is absent are reported for manual classification; active asset, registration, and transformation references are also considered before an orphan intent can be cleaned.
 
-The inventory scans only the configured storage and staging roots. It does not scan arbitrary directories used by `copy_to()` or the system temp directory; `services/file_staging.py` creates `forgestruct-*.stage` there and has no production call site in the inspected repository. Copy temporary files outside the configured roots remain scoped to their destination gate and caller lifetime, not durable purge intents.
+The inventory scans only the configured storage and staging roots. It does not scan arbitrary directories used by `copy_to()` or the system temp directory. Copy temporary files outside the configured roots remain scoped to their destination gate and caller lifetime, not durable purge intents.
 
 Use the following conservative cleanup procedure in a maintenance window. All API and worker processes that can write local storage/staging must use the filesystem-gated writer implementation; stop older binaries before proceeding. Lease expiry alone does not prove a writer has stopped.
 

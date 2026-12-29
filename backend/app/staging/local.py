@@ -389,12 +389,16 @@ class LocalDurableStaging:
         chunks: AsyncIterable[bytes],
         staging_key: str,
         max_size_bytes: int,
+        after_publish: Callable[[StagedObject], Awaitable[None]] | None = None,
     ) -> StagedObject:
         """Stream, synchronize, and atomically publish a ready staging object."""
 
         canonical_key = self._validate_staging_key(staging_key)
         async with hold_filesystem_gate(self.gate_for_key(canonical_key)):
-            return await self._stage_under_gate(chunks, canonical_key, max_size_bytes)
+            staged_object = await self._stage_under_gate(chunks, canonical_key, max_size_bytes)
+            if after_publish is not None:
+                await after_publish(staged_object)
+            return staged_object
 
     async def _stage_under_gate(
         self,

@@ -33,7 +33,9 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.file_registration_operation import FileRegistrationOperation
+from backend.app.models.ingestion_batch import IngestionBatch
 from backend.app.models.project import Project
+from backend.app.models.registration_event import RegistrationEvent
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.workspace import Workspace
 from backend.app.services.file_registration_worker import (
@@ -175,10 +177,14 @@ class RecordingStaging(LocalDurableStaging):
         self.keys: list[str] = []
 
     async def stage(
-        self, chunks: AsyncIterable[bytes], staging_key: str, max_size_bytes: int
+        self,
+        chunks: AsyncIterable[bytes],
+        staging_key: str,
+        max_size_bytes: int,
+        after_publish: Callable[[StagedObject], Awaitable[None]] | None = None,
     ) -> StagedObject:
         self.keys.append(staging_key)
-        return await super().stage(chunks, staging_key, max_size_bytes)
+        return await super().stage(chunks, staging_key, max_size_bytes, after_publish)
 
     def content(self, staging_key: str) -> bytes | None:
         path = self.root / "ready" / staging_key
@@ -344,6 +350,12 @@ async def registration(tmp_path: Path) -> AsyncGenerator[Registration, None]:
                 delete(FileRegistrationOperation).where(
                     FileRegistrationOperation.project_id == project_id
                 )
+            )
+            await session.execute(
+                delete(RegistrationEvent).where(RegistrationEvent.project_id == project_id)
+            )
+            await session.execute(
+                delete(IngestionBatch).where(IngestionBatch.project_id == project_id)
             )
             await session.execute(delete(Project).where(Project.id == project_id))
             await session.execute(delete(Workspace).where(Workspace.id == workspace_id))
@@ -796,7 +808,8 @@ async def test_recovery_ignores_a_completion_that_has_not_committed(
 
 
 @pytest.mark.parametrize(
-    "status", [status for status in FileRegistrationStatus if status != "completed"]
+    "status",
+    [status for status in FileRegistrationStatus if status not in ("completed", "discarded")],
 )
 async def test_recovery_never_deletes_content_of_an_incomplete_registration(
     registration: Registration, status: FileRegistrationStatus
@@ -812,6 +825,7 @@ async def test_recovery_never_deletes_content_of_an_incomplete_registration(
             .where(FileRegistrationOperation.id == operation_id)
             .values(
                 status=status,
+                scan_status="infected" if status == "quarantined" else "not_scanned",
                 lease_owner="another-worker" if processing else None,
                 lease_expires_at=expired if processing else None,
                 next_attempt_at=expired if status == FileRegistrationStatus.RETRY_WAIT else None,

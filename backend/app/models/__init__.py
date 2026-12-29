@@ -31,6 +31,11 @@ from backend.app.models.reconstruction import (
     ReconstructionStageAttempt,
     ReconstructionStageCheckpoint,
 )
+from backend.app.models.registration_event import RegistrationEvent
+from backend.app.models.storage_reconciliation import (
+    StorageObjectFinding,
+    StorageReconciliationRun,
+)
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.txt_extraction import TxtExtraction, TxtExtractionLine
 from backend.app.models.user import User
@@ -70,6 +75,9 @@ __all__ = [
     "ReconstructionProject",
     "ReconstructionStageAttempt",
     "ReconstructionStageCheckpoint",
+    "RegistrationEvent",
+    "StorageObjectFinding",
+    "StorageReconciliationRun",
     "StorageWriteIntent",
     "TxtExtraction",
     "TxtExtractionLine",

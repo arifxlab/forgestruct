@@ -15,7 +15,9 @@ import backend.app.models.processing_operation  # noqa: F401
 import backend.app.models.processing_worker  # noqa: F401
 import backend.app.models.project  # noqa: F401
 import backend.app.models.reconstruction  # noqa: F401
+import backend.app.models.registration_event  # noqa: F401
 import backend.app.models.search_indexes  # noqa: F401
+import backend.app.models.storage_reconciliation  # noqa: F401
 import backend.app.models.storage_write_intent  # noqa: F401
 import backend.app.models.user  # noqa: F401
 import backend.app.models.workspace  # noqa: F401

@@ -406,10 +406,44 @@ Current controls include:
 - Attempt compensating storage cleanup if database registration fails after
   the object has been stored.
 
-The registration workflow uses best-effort compensation. It does not provide
-atomic consistency between PostgreSQL and persistent storage. Ambiguous
-database commit outcomes and failed compensation can leave missing objects
-or orphaned storage objects. Durable reconciliation remains future work.
+Every physical object has a durable storage record that is written before the
+file and closed after its deletion. A crash, retry, or unknown commit outcome
+therefore leaves a record that recovery or reconciliation finishes. The storage
+reconciliation service deletes only unowned objects after a minimum age, and
+reports missing files instead of changing anything.
+
+#### Malware scanning and quarantine
+
+- Every upload is scanned by ClamAV before it is copied to permanent storage.
+  The scanner receives the bytes over a private network and mounts no
+  ForgeStruct volume. The verdict counts only if the SHA-256 of the bytes that
+  were sent equals the registered hash.
+- Anything but an exact clean reply is not clean. An unreachable scanner delays
+  the file, and an incomplete scan stops it.
+- Infected content stays in staging without a file asset, so no download,
+  search, or processing path can reach it. A database constraint also refuses
+  to complete an infected registration. Only workspace owners, admins, and
+  platform operators may rescan or discard it, and nobody can release it
+  without a clean scan.
+- ForgeStruct's own parsers never open infected content.
+- Staging and production refuse to start without a scanner.
+
+Known limits: signature scanning does not detect unknown malware; encrypted
+archives and documents cannot be examined and can be reported as clean; files
+are not rescanned when signatures change; transformation results are not scanned
+themselves; and backups can contain quarantined content until its retention ends.
+
+#### Batches and relative paths
+
+A relative path is a label that is stored and shown, never a storage location.
+Absolute paths, `..`, empty components, backslashes, and control characters are
+rejected, not corrected. The number of files and total bytes of a batch are
+limited under a lock, and each file passes the same checks as a single upload.
+
+#### Audit trail
+
+Retry, rescan, discard, quarantine, and quarantine expiry are recorded with the
+user, previous status, and reason in the same transaction as the change.
 
 The upload API authenticates bearer tokens and checks project/workspace write
 membership before accepting an upload. Registration polling and file-asset
@@ -506,9 +540,8 @@ The storage root must be controlled by the application. Protection against
 hostile local processes racing filesystem operations remains outside the
 current implementation's guarantees.
 
-Database/storage consistency is best-effort. Compensation is attempted when
-registration fails after storage succeeds, but durable reconciliation of
-orphaned objects and missing objects is not implemented.
+Section 6.6 describes how database and storage stay consistent. A missing
+file is reported for an operator and is not repaired automatically.
 
 ## 10. Logging and Auditability
 
