@@ -45,18 +45,27 @@ class FileDetectionError(Exception):
 
 _HEADER_BYTES = 1024
 _PDF_SIGNATURE = b"%PDF-"
-# A displaced PDF is searched with a fixed number of fixed reads, whatever the size of the file:
-# the start, the end, and the place to which the end points. See _is_displaced_pdf.
-_PDF_START_BYTES = 4 * _HEADER_BYTES
+# Without a usable position, the first object of a displaced PDF must start in the first 4 KiB. Its
+# opening (number, generation, "obj", and the start of the value) may run into the next kilobyte. It
+# needs a limit of its own, because comments of any length may stand between these parts.
+_PDF_OBJECT_START_BYTES = 4 * _HEADER_BYTES
+_PDF_START_BYTES = _PDF_OBJECT_START_BYTES + _HEADER_BYTES
 _PDF_VERSION = re.compile(rb"%PDF-\d\.\d")
 _GAP = rb"(?:[\s\0]|%(?!%EOF)[^\r\n]*[\r\n])"  # White space or a comment
 _OBJECT = rb"\d{1,10}" + _GAP + rb"+\d{1,5}" + _GAP + rb"+obj"
 _PDF_FIRST_OBJECT = re.compile(
     rb"%PDF-\d\.\d[ \t\f\0]*(?:%[^\r\n]*)?[\r\n]"
-    + (_GAP + rb"*" + _OBJECT + _GAP + rb"*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)")
+    + (
+        _GAP
+        + rb"*(?P<object>"
+        + _OBJECT
+        + rb")"
+        + _GAP
+        + rb"*(?:[<\[(/+\-.\d]|(?:true|false|null)\b)"
+    )
 )
 _PDF_END = re.compile(rb"startxref" + _GAP + rb"+(\d+)" + _GAP + rb"+%%EOF")
-_PDF_CROSS_REFERENCES = re.compile(rb"[\s\0]*(?:xref[\s\0]+\d|" + _OBJECT + rb"\b)")
+_PDF_CROSS_REFERENCES = re.compile(rb"[\s\0]*(?:xref" + _GAP + rb"+\d|" + _OBJECT + rb"\b)")
 _SIGNATURES: tuple[tuple[bytes, DetectedFileFormat, str], ...] = (
     (b"\x89PNG\r\n\x1a\n", DetectedFileFormat.PNG, "image/png"),
     (b"\xff\xd8\xff", DetectedFileFormat.JPEG, "image/jpeg"),
@@ -117,12 +126,16 @@ def _is_displaced_pdf(path: Path, header: bytes) -> bool:
     also end like a PDF, and either an object follows the header closely, or the end gives the
     position of the cross-references. The second proof finds a valid PDF however much space or
     comment precedes its first object. The first one keeps PDFs whose positions are wrong.
+
+    Every read has a fixed size, whatever the size of the file: 4 KiB after the header, 1 KiB at the
+    end, and 2 KiB at the position. With the header that is 8 KiB.
     """
 
     if b"%" not in header or identify_binary_signature(header) is not None:
         return False
     with path.open("rb") as source:
-        sample = source.read(_PDF_START_BYTES)
+        source.seek(len(header))
+        sample = header + source.read(_PDF_START_BYTES - _HEADER_BYTES)
         starts = [match.start() for match in _PDF_VERSION.finditer(sample)]
         starts = [start for start in starts if start < _HEADER_BYTES]
         if not starts:
@@ -133,13 +146,18 @@ def _is_displaced_pdf(path: Path, header: bytes) -> bool:
         if not ends:
             return False
         first_object = _PDF_FIRST_OBJECT.search(sample)
-        if first_object is not None and first_object.start() < _HEADER_BYTES:
+        if (
+            first_object is not None
+            and first_object.start() < _HEADER_BYTES
+            and first_object.start("object") < _PDF_OBJECT_START_BYTES
+        ):
             return True
         position = int(ends[-1])
         if position >= size:
             return False
         source.seek(position)
-        # Positions normally count from the header, so one read covers every possible header.
+        # Positions normally count from the header, so one read covers every possible header and
+        # at least the kilobyte after it.
         target = source.read(2 * _HEADER_BYTES)
     return any(_PDF_CROSS_REFERENCES.match(target, start) for start in (0, *starts))
 

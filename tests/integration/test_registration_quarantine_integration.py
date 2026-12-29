@@ -53,6 +53,17 @@ def blank_pdf() -> bytes:
     return output.getvalue()
 
 
+def pdf_with_first_object_across_4_kib() -> bytes:
+    """The object starts at byte 4,088, its value at 4,096, and the stored position is wrong."""
+
+    pdf = b"leading junk\n" + blank_pdf()
+    first = pdf.index(b"1 0 obj")
+    pdf = pdf[:first] + b"%" + b"c" * (4088 - first - 2) + b"\n" + pdf[first:]
+    assert (pdf.index(b"1 0 obj"), pdf.index(b"<<")) == (4088, 4096)
+    end = pdf.rindex(b"startxref\n") + len(b"startxref\n")
+    return pdf[:end] + b"999999\n%%EOF\n"
+
+
 def pdf_with_a_long_comment() -> bytes:
     body = b"%PDF-1.7\n%" + b"c" * 5000 + b"\n1 0 obj\n<<>>\nendobj\n"
     return body + b"xref\n0 1\n0000000000 65535 f \nstartxref\n%d\n%%%%EOF\n" % len(body)
@@ -95,6 +106,11 @@ async def test_clean_file_is_published_with_its_verdict_and_format(
         (
             "commented.pdf",
             b"leading junk\n" + pdf_with_a_long_comment(),
+            ("pdf", "application/pdf", "document", False),
+        ),
+        (
+            "boundary.pdf",
+            pdf_with_first_object_across_4_kib(),
             ("pdf", "application/pdf", "document", False),
         ),
         ("mystery.bin", bytes(range(256)), ("unknown", None, "unknown", False)),

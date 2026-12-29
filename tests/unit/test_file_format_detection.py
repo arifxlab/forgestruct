@@ -3,6 +3,7 @@ import re
 import struct
 import tarfile
 from io import BytesIO, FileIO
+from itertools import product
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZIP_DEFLATED, ZIP_LZMA, ZIP_STORED, ZipFile
 
@@ -328,6 +329,90 @@ def test_marker_with_a_wrong_position_and_no_object_is_not_a_pdf(
     assert detect(tmp_path, content)[0] == "txt"
 
 
+def junk_pdf_with_first_object_at(offset: int, *, junk: bytes = b"leading junk\n") -> bytes:
+    pdf = build_pdf()
+    comment = offset - len(junk) - pdf.index(b"1 0 obj") - 2
+    content = junk + insert_before_first_object(pdf, b"%" + b"c" * comment + b"\n")
+    assert content.index(b"1 0 obj") == offset
+    return content
+
+
+def with_wrong_position(content: bytes) -> bytes:
+    return re.sub(rb"(?<=startxref\n)\d+", b"999999", content)
+
+
+def test_wrong_position_and_first_object_that_crosses_4_kib_is_a_pdf(tmp_path: Path) -> None:
+    content = junk_pdf_with_first_object_at(4088)
+    assert (content.index(b"%PDF-"), content.index(b"<<")) == (13, 4096)
+    assert len(PdfReader(BytesIO(content), strict=False).pages) == 1
+    assert detect(tmp_path, content) == ("pdf", "application/pdf")
+    assert detect(tmp_path, with_wrong_position(content)) == ("pdf", "application/pdf")
+
+
+@pytest.mark.parametrize("junk", [b"x", b"leading junk\n", b"x" * 1023])
+def test_wrong_position_needs_an_object_that_starts_in_the_first_4_kib(
+    tmp_path: Path, junk: bytes
+) -> None:
+    for offset in range(4080, 4112):
+        content = junk_pdf_with_first_object_at(offset, junk=junk)
+        assert detect(tmp_path, content)[0] == "pdf"
+        detected = detect(tmp_path, with_wrong_position(content))[0]
+        assert (detected == "pdf") == (offset < 4096), offset
+
+
+@pytest.mark.parametrize(
+    "opening",
+    [
+        (b"1", b"0 obj<"),
+        (b"1 0", b"obj<"),
+        (b"1 0 obj", b"<"),
+        (b"1 0 obj", b"true"),
+        (b"1 0 obj", b"5"),
+    ],
+)
+def test_wrong_position_needs_an_opening_that_ends_in_the_first_5_kib(
+    tmp_path: Path, opening: tuple[bytes, bytes]
+) -> None:
+    def content(start: int, filler: bytes, end: int) -> bytes:
+        gap = end - start - len(opening[0]) - len(opening[1])
+        spread = b"%" + b"c" * (gap - 2) + b"\n" if filler == b"%" else filler * gap
+        head = b"\xff\n%PDF-1.7\n".ljust(start, b"\n") + opening[0] + spread + opening[1]
+        assert len(head) == end
+        return head + b"\nendobj\nstartxref\n999999\n%%EOF\n"
+
+    for case in product((100, 4088, 4095), (b" ", b"\0", b"\n", b"%")):
+        assert detect(tmp_path, content(*case, 5120))[0] == "pdf", case
+        assert detect(tmp_path, content(*case, 5121))[0] == "unknown", case
+
+
+@pytest.mark.parametrize("header", [1, 1023])
+@pytest.mark.parametrize("target", [b"xref\n0", b"xref %c\n0", b"4 0 obj", b"4 %c\n0 obj"])
+def test_position_must_lead_to_cross_references_in_the_2_kib_read_there(
+    tmp_path: Path, target: bytes, header: int
+) -> None:
+    def content(distance: int) -> bytes:
+        body = b"%PDF-1.7\n%" + b"c" * 6000 + b"\n"
+        end = b"\nstartxref\n%d\n%%%%EOF\n" % len(body)
+        return b"\xff" * header + body + b" " * (distance - len(target)) + target + end
+
+    # The read starts at the stored number, and the position itself is behind the header.
+    assert detect(tmp_path, content(2048 - header))[0] == "pdf"
+    assert detect(tmp_path, content(2049 - header))[0] == "unknown"
+
+
+def test_end_must_be_complete_in_the_last_kilobyte(tmp_path: Path) -> None:
+    pdf = b"\xff\n%PDF-1.7\n1 0 obj\n<<>>\nendobj\n" + b"\n" * 2000
+    end = b"startxref\n0\n%%EOF"
+    assert detect(tmp_path, pdf + end.ljust(1024, b"\n"))[0] == "pdf"
+    assert detect(tmp_path, pdf + end.ljust(1025, b"\n"))[0] == "unknown"
+
+
+def test_wrong_position_needs_the_version_alone_on_its_line(tmp_path: Path) -> None:
+    pdf = b"junk\n%PDF-1.7 % made by a tool\n1 0 obj\n<<>>\nendobj\nstartxref\n999999\n%%EOF\n"
+    assert detect(tmp_path, pdf)[0] == "pdf"
+    assert detect(tmp_path, pdf.replace(b"% made", b"made"))[0] == "txt"
+
+
 def record_reads(path: Path, monkeypatch: pytest.MonkeyPatch) -> list[int]:
     requested: list[int] = []
     original_open = Path.open
@@ -372,6 +457,19 @@ def test_following_the_stored_position_reads_a_bounded_part(
     path = tmp_path / "content"
     comment = b"%" + b"c" * (8 * 1024 * 1024) + b"\n"
     path.write_bytes(b"junk\n" + insert_before_first_object(build_pdf(), comment))
+    requested = record_reads(path, monkeypatch)
+    assert detect_file_format(path).file_format == "pdf"
+    assert min(requested) > 0
+    assert sum(requested) <= 8 * 1024
+
+
+@pytest.mark.parametrize("size", [0, 8 * 1024 * 1024])
+def test_wrong_position_reads_a_bounded_part(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, size: int
+) -> None:
+    path = tmp_path / "content"
+    head, tail = junk_pdf_with_first_object_at(4088).split(b"\nxref", 1)
+    path.write_bytes(with_wrong_position(head + b"\n" * size + b"\nxref" + tail))
     requested = record_reads(path, monkeypatch)
     assert detect_file_format(path).file_format == "pdf"
     assert min(requested) > 0
