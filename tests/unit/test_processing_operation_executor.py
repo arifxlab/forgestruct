@@ -1015,7 +1015,13 @@ async def test_lease_is_renewed_while_extraction_is_running(
     executor, _, _ = build_executor()
 
     execution = asyncio.create_task(executor.process_claim(claim))
-    await asyncio.wait_for(renewal_observed.wait(), timeout=1)
+    # Every await here is faked, so count event-loop turns: a wall-clock limit also expires
+    # when the machine stalls, even though the lease was renewed.
+    for _ in range(100):
+        if renewal_observed.is_set():
+            break
+        await real_sleep(0)
+    assert renewal_observed.is_set()
     assert not execution.done()
     extraction_release.set()
 
