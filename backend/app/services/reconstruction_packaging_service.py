@@ -31,6 +31,7 @@ from backend.app.services.project_storage_quota import ProjectStorageQuotaExceed
 from backend.app.services.reconstruction_generation_service import (
     _cleanup_old_unpublished_intents,
     _cleanup_unpublished_intent,
+    _CleanupFence,
     load_generated_project_archive,
 )
 from backend.app.services.reconstruction_packaging import (
@@ -224,7 +225,7 @@ async def create_reconstruction_output_package(
         await _cleanup_old_unpublished_intents(
             session_factory,
             storage,
-            job_id,
+            _CleanupFence(job_id, ReconstructionStage.PACKAGING, attempt_number),
             {storage_key},
         )
         async with session_factory() as session:

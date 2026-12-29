@@ -438,6 +438,41 @@ async def _generation_processing_claim_is_current(
     return current_operation_id is not None
 
 
+_PUBLISHING_STAGE_OPERATIONS = {
+    ReconstructionStage.GENERATION: ProcessingOperationType.RECONSTRUCTION_GENERATION,
+    ReconstructionStage.PACKAGING: ProcessingOperationType.RECONSTRUCTION_PACKAGING,
+}
+
+
+async def require_current_reconstruction_attempt(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    stage: ReconstructionStage,
+    attempt_number: int,
+) -> None:
+    """Lock the job and prove that this attempt still owns its publishing stage.
+
+    The caller's transaction keeps the locks, so no newer attempt can take over before it commits.
+    """
+
+    job = await _locked_job(session, job_id)
+    checkpoint = await _checkpoint(session, job_id, stage)
+    if (
+        job.status != ReconstructionJobStatus.RUNNING
+        or job.current_stage != stage
+        or checkpoint is None
+        or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
+        or checkpoint.attempt_count != attempt_number
+        or not await _generation_processing_claim_is_current(
+            session, job_id, checkpoint, _PUBLISHING_STAGE_OPERATIONS[stage]
+        )
+    ):
+        raise ReconstructionStageTransitionError(
+            "This worker no longer owns the reconstruction stage."
+        )
+
+
 async def bind_reconstruction_analysis_processing_claim(
     session: AsyncSession,
     *,

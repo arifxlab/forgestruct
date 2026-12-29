@@ -52,6 +52,7 @@ from backend.app.services.reconstruction_workflow import (
     finalize_generated_project_revision,
     get_analysis_report_revision,
     get_reconstruction_plan_revision,
+    require_current_reconstruction_attempt,
     reserve_generated_project_storage_intents,
     transition_generated_project_storage_intent,
 )
@@ -103,13 +104,30 @@ def _lineage_from_records(
     )
 
 
+@dataclass(frozen=True, slots=True)
+class _CleanupFence:
+    """The stage attempt that may delete the objects of the attempts before it."""
+
+    job_id: UUID
+    stage: ReconstructionStage
+    attempt_number: int
+
+
 async def _set_storage_intent_for_cleanup(
     session_factory: async_sessionmaker[AsyncSession],
     intent_id: UUID,
     *,
     after_delete: bool,
+    fence: _CleanupFence | None = None,
 ) -> bool:
     async with session_factory() as session, session.begin():
+        if fence is not None:
+            await require_current_reconstruction_attempt(
+                session,
+                job_id=fence.job_id,
+                stage=fence.stage,
+                attempt_number=fence.attempt_number,
+            )
         project_id = await session.scalar(
             select(StorageWriteIntent.project_id).where(StorageWriteIntent.id == intent_id)
         )
@@ -153,14 +171,18 @@ async def _cleanup_unpublished_intent(
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageBackend,
     intent: StorageWriteIntent,
+    *,
+    fence: _CleanupFence | None = None,
 ) -> None:
     async def before_delete() -> bool:
         return await _set_storage_intent_for_cleanup(
             session_factory,
             intent.id,
             after_delete=False,
+            fence=fence,
         )
 
+    # Not fenced: once the object is gone, the intent must say so whoever deleted it.
     async def after_delete() -> None:
         await _set_storage_intent_for_cleanup(
             session_factory,
@@ -178,16 +200,23 @@ async def _cleanup_unpublished_intent(
 async def _cleanup_old_unpublished_intents(
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageBackend,
-    job_id: UUID,
+    fence: _CleanupFence,
     keep_storage_keys: set[str],
 ) -> None:
+    """Delete what earlier attempts of this job stored but never published.
+
+    Each deletion proves again, under the object's gate, that this attempt still owns the stage.
+    A worker that was paused here while a newer attempt took over would otherwise mistake the
+    newer attempt's objects for old ones.
+    """
+
     async with session_factory() as session:
         stale_intents = list(
             (
                 await session.scalars(
                     select(StorageWriteIntent)
                     .where(
-                        StorageWriteIntent.reconstruction_job_id == job_id,
+                        StorageWriteIntent.reconstruction_job_id == fence.job_id,
                         StorageWriteIntent.object_key.notin_(keep_storage_keys),
                     )
                     .order_by(StorageWriteIntent.id)
@@ -195,7 +224,7 @@ async def _cleanup_old_unpublished_intents(
             ).all()
         )
     for intent in stale_intents:
-        await _cleanup_unpublished_intent(session_factory, storage, intent)
+        await _cleanup_unpublished_intent(session_factory, storage, intent, fence=fence)
 
 
 async def _store_with_fenced_intent(
@@ -454,7 +483,7 @@ async def generate_reconstruction_project(
         await _cleanup_old_unpublished_intents(
             session_factory,
             storage,
-            job_id,
+            _CleanupFence(job_id, ReconstructionStage.GENERATION, attempt_number),
             {identity.archive_storage_key, identity.manifest_storage_key},
         )
         async with session_factory() as session:
