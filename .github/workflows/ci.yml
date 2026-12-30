@@ -39,6 +39,11 @@ jobs:
           test rules /prometheus-rules/tests/forgestruct-operations.test.yml
       - name: Prepare backend test report directory
         run: mkdir -p artifacts/test-reports/backend
+      - name: Mount a small volume for the full-disk tests
+        run: |
+          sudo mkdir -p /mnt/forgestruct-small
+          sudo mount -t tmpfs -o size=16m,mode=0777 tmpfs /mnt/forgestruct-small
+          echo "FORGESTRUCT_TEST_SMALL_VOLUME=/mnt/forgestruct-small" >> "$GITHUB_ENV"
       # Starts PostgreSQL and Redis for this run, migrates, and checks for schema drift first.
       - name: Run backend tests with JUnit and coverage reports
         run: >-
@@ -57,6 +62,30 @@ jobs:
           path: |
             artifacts/test-reports/backend/junit.xml
             artifacts/test-reports/backend/coverage.xml
+          if-no-files-found: warn
+
+  load-and-reliability:
+    name: Load and reliability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Install Linux parser sandbox runtime
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libseccomp2
+      - name: Run load, abuse and failure phases
+        run: uv run python -m scripts.load_test --report artifacts/load/report.json
+      - name: Upload load report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-and-reliability
+          path: artifacts/load/
           if-no-files-found: warn
 
   validation-runtime-acceptance:
