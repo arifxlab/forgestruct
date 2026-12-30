@@ -45,6 +45,7 @@ export interface ProcessingWorkerHealth {
     stopped_at: string | null;
     heartbeat_age_seconds: number;
     is_stale: boolean;
+    has_free_space: boolean | null;
     active_operation_count: number;
   }>;
 }

@@ -61,6 +61,10 @@ app.state.upload_slots = TransferSlots(
     settings.api_max_concurrent_uploads,
     per_user_limit=settings.api_max_concurrent_uploads_per_user,
 )
+app.state.download_slots = TransferSlots(
+    settings.api_max_concurrent_downloads,
+    per_user_limit=settings.api_max_concurrent_downloads_per_user,
+)
 if settings.app_env in {"staging", "production"}:
     app.add_middleware(
         TrustedHostMiddleware,
@@ -77,13 +81,7 @@ app.add_middleware(
         min_bytes_per_second=settings.api_body_min_bytes_per_second,
     ),
 )
-app.add_middleware(
-    DownloadAdmissionMiddleware,
-    slots=TransferSlots(
-        settings.api_max_concurrent_downloads,
-        per_user_limit=settings.api_max_concurrent_downloads_per_user,
-    ),
-)
+app.add_middleware(DownloadAdmissionMiddleware, slots=app.state.download_slots)
 app.add_middleware(
     ApiRateLimitMiddleware,
     limiter=ApiRateLimiter(
@@ -94,6 +92,7 @@ app.add_middleware(
             RequestClass.UPLOAD: settings.api_rate_limit_upload_per_minute,
             RequestClass.ANONYMOUS: settings.api_rate_limit_anonymous_per_minute,
         },
+        process_count=settings.api_rate_limit_process_count,
     ),
 )
 app.add_middleware(RequestContextMiddleware)

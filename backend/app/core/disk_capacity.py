@@ -8,6 +8,7 @@ absorbs that, and a write that still finds the volume full is reported as a capa
 
 import errno
 import shutil
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -49,6 +50,15 @@ def require_free_space(path: str | Path, *, needed_bytes: int, reserve_bytes: in
 
     if measure_volume(path).free_bytes - needed_bytes < reserve_bytes:
         raise InsufficientDiskSpaceError
+
+
+def has_free_space(reserves: Iterable[tuple[str | Path, int]]) -> bool:
+    """Tell whether every volume is above its reserve. One that cannot be measured is not."""
+
+    try:
+        return all(measure_volume(path).free_bytes > reserve for path, reserve in reserves)
+    except OSError:
+        return False
 
 
 def is_disk_full_error(error: BaseException) -> bool:

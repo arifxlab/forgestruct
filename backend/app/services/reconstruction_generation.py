@@ -13,7 +13,7 @@ import zlib
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from html.parser import HTMLParser
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from typing import TYPE_CHECKING, Any
 from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from uuid import UUID
@@ -1122,10 +1122,35 @@ def build_generated_project_from_inventory(
     )
 
 
-def verify_generated_project_archive(archive_bytes: bytes, manifest: Mapping[str, object]) -> None:
+def archive_size(archive: bytes | Path) -> int:
+    return len(archive) if isinstance(archive, bytes) else archive.stat().st_size
+
+
+def open_archive(archive: bytes | Path) -> ZipFile:
+    return ZipFile(io.BytesIO(archive) if isinstance(archive, bytes) else archive, "r")
+
+
+def digest_member(archive: ZipFile, member: ZipInfo) -> tuple[int, str]:
+    """Return the size and SHA-256 of a member while holding only one block of it in memory."""
+
+    digest = hashlib.sha256()
+    size = 0
+    with archive.open(member) as content:
+        while block := content.read(1024 * 1024):
+            digest.update(block)
+            size += len(block)
+    return size, digest.hexdigest()
+
+
+def verify_generated_project_archive(
+    archive_bytes: bytes | Path, manifest: Mapping[str, object]
+) -> None:
     """Verify archive paths, file types, canonical manifest, and every file digest."""
 
-    if not isinstance(archive_bytes, bytes) or len(archive_bytes) > MAX_ARCHIVE_BYTES:
+    if (
+        not isinstance(archive_bytes, bytes | Path)
+        or archive_size(archive_bytes) > MAX_ARCHIVE_BYTES
+    ):
         raise ReconstructionGenerationError("The project archive is missing or oversized.")
     expected_files = manifest.get("files")
     if not isinstance(expected_files, Mapping) or len(expected_files) > MAX_SOURCE_FILES + 32:
@@ -1138,14 +1163,14 @@ def verify_generated_project_archive(archive_bytes: bytes, manifest: Mapping[str
         sort_keys=True,
     ).encode("utf-8")
     try:
-        with ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+        with open_archive(archive_bytes) as archive:
             members = archive.infolist()
             if len(members) > MAX_ARCHIVE_ENTRIES:
                 raise ReconstructionGenerationError(
                     "The project archive contains too many entries."
                 )
             names: dict[str, str] = {}
-            actual_files: dict[str, bytes] = {}
+            actual_files: dict[str, tuple[int, str]] = {}
             total_bytes = 0
             for member in members:
                 try:
@@ -1177,14 +1202,14 @@ def verify_generated_project_archive(archive_bytes: bytes, manifest: Mapping[str
                         "The archive expands beyond the safety limit."
                     )
                 try:
-                    data = archive.read(member)
+                    actual = digest_member(archive, member)
                 except (BadZipFile, OSError, RuntimeError) as error:
                     raise ReconstructionGenerationError(
                         "The archive contains corrupt member data."
                     ) from error
-                if len(data) != member.file_size:
+                if actual[0] != member.file_size:
                     raise ReconstructionGenerationError("An archive member size is inconsistent.")
-                actual_files[path] = data
+                actual_files[path] = actual
             folded_members = set(names)
             if any(
                 "/".join(path.split("/")[:index]).casefold() in folded_members
@@ -1199,8 +1224,10 @@ def verify_generated_project_archive(archive_bytes: bytes, manifest: Mapping[str
     except (BadZipFile, OSError, ValueError) as error:
         raise ReconstructionGenerationError("The project archive is malformed.") from error
 
-    manifest_bytes = actual_files.pop(MANIFEST_PATH, None)
-    if manifest_bytes != canonical_manifest:
+    if actual_files.pop(MANIFEST_PATH, None) != (
+        len(canonical_manifest),
+        hashlib.sha256(canonical_manifest).hexdigest(),
+    ):
         raise ReconstructionGenerationError("The embedded project manifest is not canonical.")
     if set(actual_files) != set(expected_files):
         raise ReconstructionGenerationError("Archive files do not match the canonical manifest.")
@@ -1218,8 +1245,8 @@ def verify_generated_project_archive(archive_bytes: bytes, manifest: Mapping[str
         if not isinstance(expected_digest, str):
             raise ReconstructionGenerationError("A manifest file hash is malformed.")
         _validate_hash(expected_digest, "Manifest file hash")
-        actual = actual_files.get(normalized_path)
-        if actual is None or len(actual) != expected_size:
+        actual_file = actual_files.get(normalized_path)
+        if actual_file is None or actual_file[0] != expected_size:
             raise ReconstructionGenerationError("A manifest file size does not match the archive.")
-        if hashlib.sha256(actual).hexdigest() != expected_digest:
+        if actual_file[1] != expected_digest:
             raise ReconstructionGenerationError("A manifest file hash does not match the archive.")

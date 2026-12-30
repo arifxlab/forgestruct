@@ -26,14 +26,21 @@ def is_upload_request(scope: Scope) -> bool:
 
 
 def is_download_request(scope: Scope) -> bool:
-    """Match the routes under /files that copy a stored object to /tmp and send it."""
+    """Match every route that copies a stored object to /tmp and sends it.
+
+    These are the content routes under /files, and the archives of reconstruction jobs. A test
+    compares this with all routes of the application that respond with a file.
+    """
 
     segments = _segments(scope)
+    if scope.get("method") != "GET" or len(segments) < 4:
+        return False
+    if segments[1] == "files":
+        return segments[-1] == "content"
     return (
-        scope.get("method") == "GET"
-        and len(segments) >= 4
-        and segments[1] == "files"
-        and segments[-1] == "content"
+        segments[1] == "projects"
+        and segments[3] == "reconstruction-projects"
+        and segments[-1] == "archive"
     )
 
 

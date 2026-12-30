@@ -125,4 +125,5 @@ def test_a_full_volume_schedules_a_retry_with_its_own_code() -> None:
 
     assert disposition is ProcessingFailureDisposition.RETRYABLE
     assert code == "STORAGE_CAPACITY_UNAVAILABLE"
-    assert "retried" in message
+    # The same message stays on an operation that has no attempts left.
+    assert message == "The server has too little free storage."

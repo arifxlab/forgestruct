@@ -63,6 +63,12 @@ function isExpired(operation: WorkerOperation): boolean {
     new Date(operation.lease_expires_at).getTime() <= Date.now();
 }
 
+// A project-owned operation belongs to a job that has ended, so the backend refuses its retry.
+function isRetryable(operation: WorkerOperation): boolean {
+  return Boolean(operation.file_asset_id) && (operation.status === "failed" ||
+    (operation.status === "needs_attention" && operation.last_error_code === "STORAGE_CAPACITY_UNAVAILABLE"));
+}
+
 function PermissionDenied() {
   return (
     <section className="rounded-lg border border-border bg-muted p-6" role="alert">
@@ -120,7 +126,7 @@ export function OperationsDashboardPage() {
     mutationFn: ({ operation, kind }: { operation: WorkerOperation; kind: "retry" | "recover" }) => {
       const description = kind === "recover"
         ? "Recover this expired lease? A worker may still be running; its lease will be fenced before a retry is scheduled."
-        : "Schedule this failed operation for a backoff-delayed retry?";
+        : "Schedule a retry of this operation?";
       if (!window.confirm(description)) return Promise.reject(new Error("Action cancelled."));
       return kind === "recover"
         ? workerOperationsApi.recover(operation.id, reason)
@@ -201,7 +207,7 @@ export function OperationsDashboardPage() {
                         <div>
                           <p className="font-mono text-xs text-foreground">{worker.worker_id}</p>
                           <p className="mt-1 text-muted-foreground">
-                            {label(worker.worker_type)} worker · {worker.is_stale ? "stale · " : ""}{label(worker.state)} · {worker.active_operation_count} active operations
+                            {label(worker.worker_type)} worker · {worker.is_stale ? "stale · " : ""}{label(worker.state)}{worker.has_free_space === false ? " · low disk space" : ""} · {worker.active_operation_count} active operations
                           </p>
                         </div>
                         <span className="text-xs text-muted-foreground">Heartbeat {formatAge(worker.heartbeat_age_seconds)} ago</span>
@@ -348,12 +354,16 @@ export function OperationsDashboardPage() {
                 <p className="text-sm text-destructive">{getProcessingFailureGuidance(details.data.last_error_code)}</p>
               </div>
             )}
-            {details.data.status === "needs_attention" && (
+            {details.data.status === "needs_attention" && (isRetryable(details.data) ? (
+              <p className="rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground" role="status">
+                Every attempt found too little free storage. Free up space first. The backend accepts a retry only when the storage volume and all processing workers report enough space.
+              </p>
+            ) : (
               <p className="rounded-md border border-border bg-muted p-3 text-sm text-muted-foreground" role="status">
                 Manual intervention is required. Retry is not available for this state.
               </p>
-            )}
-            {details.data.file_asset_id && (details.data.status === "failed" || isExpired(details.data)) && (
+            ))}
+            {details.data.file_asset_id && (isRetryable(details.data) || isExpired(details.data)) && (
               <label className="block space-y-2 text-sm font-medium">
                 <span>Reason (required, kept in the history)</span>
                 <input
@@ -365,7 +375,7 @@ export function OperationsDashboardPage() {
                 />
               </label>
             )}
-            {details.data.status === "failed" && details.data.file_asset_id && (
+            {isRetryable(details.data) && (
               <Button disabled={action.isPending || !reason.trim()} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
                 {action.isPending ? "Scheduling…" : "Retry failed operation"}
               </Button>

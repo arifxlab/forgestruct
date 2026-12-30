@@ -10,10 +10,10 @@ from pydantic import BaseModel, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
-from starlette.background import BackgroundTask
 
 from backend.app.core.authorization import require_file_asset_reader, require_file_asset_writer
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.temporary_download import TemporaryFileResponse
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -304,6 +304,8 @@ async def get_xlsx_csv_transformation_content_endpoint(
         )
 
     storage = create_storage_backend_for(output_asset.storage_backend, settings)
+    # Sending can take a slow client minutes, and must not hold a database connection.
+    await session.close()
     temporary_directory = TemporaryDirectory(prefix="forgestruct-csv-download-")
     download_path = Path(temporary_directory.name) / "worksheet.csv"
     try:
@@ -318,9 +320,9 @@ async def get_xlsx_csv_transformation_content_endpoint(
         temporary_directory.cleanup()
         raise
 
-    return FileResponse(
+    return TemporaryFileResponse(
         download_path,
+        directory=temporary_directory,
         media_type="text/csv",
         filename=output_asset.original_filename,
-        background=BackgroundTask(temporary_directory.cleanup),
     )

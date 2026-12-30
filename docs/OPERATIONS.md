@@ -107,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current Alembic head is `e8b47d2c6a19`, which adds the append-only [security audit trail](#security-audit-trail). It only creates one empty table, so it does not lock existing data. It follows `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale; read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade that includes it. Before that comes `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current Alembic head is `a6c2e84b1d35`, which lets an event of an administration script name a person. It checks every stored audit event while it locks that table. It follows `f3a9c15d7e20`, which adds an empty column to `worker_processes` for the workers' free-space report, and `e8b47d2c6a19`, which adds the append-only [security audit trail](#security-audit-trail) as one empty table. Before these comes `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale. Read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade that includes it. Before that comes `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Request, transfer, and disk limits
 
@@ -120,8 +120,9 @@ These limits keep one client from using up the service. `.env.example` lists eac
 | Request bodies that stall or are too slow | `API_BODY_IDLE_TIMEOUT_SECONDS`, `API_BODY_GRACE_SECONDS`, `API_BODY_MIN_BYTES_PER_SECOND` | `408` |
 | Free space on the storage and staging volumes, and in `/tmp` | `STORAGE_MIN_FREE_BYTES`, `TEMPORARY_MIN_FREE_BYTES` | `507` for uploads; workers wait or retry |
 
-- **Rate limits** are shared through Redis. The API needs the address of the client, which the supplied Nginx sets. Another proxy must overwrite `X-Forwarded-For` too, or all clients share one limit or can choose their own. If Redis fails, the log contains `api_rate_limit_degraded`, and each API process counts on its own until `api_rate_limit_restored`. `GET /health/live` is never limited. A metrics scraper counts as a user.
-- **A minimum speed** of 8 KiB/s refuses very slow connections. Lower `API_BODY_MIN_BYTES_PER_SECOND` if your users have them.
+- **Rate limits** are shared through Redis. The API needs the address of the client, which the supplied Nginx sets. Another proxy must overwrite `X-Forwarded-For` too, or all clients share one limit or can choose their own. If Redis fails, the log contains `api_rate_limit_degraded`, and each API process enforces its share of the limits until `api_rate_limit_restored`. Set `API_RATE_LIMIT_PROCESS_COUNT` to the number of API processes over all replicas, and raise it before you add processes: a number that is too low admits too many requests in an outage. `rate_limit_capacity_exhausted` means that a process had no room to count new clients and refused them. [Rate limits without Redis](M10_EXIT_CRITERIA.md#rate-limits-without-redis) lists what is guaranteed. `GET /health/live` is never limited. A metrics scraper counts as a user.
+- **Downloads** include reconstruction archives and output packages. Nginx does not store responses on disk (`proxy_max_temp_file_size 0`), so a slow client slows the API's response instead of filling the proxy's 32 MB `/tmp`. It drops a client that reads nothing for 60 seconds. Another proxy needs the same settings. `forgestruct_transfers_active` and `forgestruct_transfers_limit` show the used and available slots. If downloads stay at the limit, look for slow clients in the proxy's access log.
+- **A minimum speed** of 8 KiB/s refuses very slow uploads. Lower `API_BODY_MIN_BYTES_PER_SECOND` if your users have them.
 - **Free space** is checked before a write. This is not a quota, because concurrent writes can pass the check together. Give each volume a fixed size if you need a hard limit.
 
 ### When a volume is full
@@ -131,6 +132,16 @@ These limits keep one client from using up the service. `.env.example` lists eac
 1. Compare `forgestruct_volume_free_bytes` with `forgestruct_volume_reserve_bytes` to find the volume.
 2. Free space or enlarge the volume. Do not delete files from the storage or staging directory by hand; delete files or projects through the application, and let the workers purge them.
 3. Registrations with the code `storage_capacity_unavailable` continue on their own. Processing operations with `STORAGE_CAPACITY_UNAVAILABLE` are retried. Those that ran out of attempts wait in `needs_attention`.
+4. Retry those that wait, as described below.
+
+#### Retrying operations that a full disk exhausted
+
+1. Check that `forgestruct_volume_free_bytes` is above the reserve, and that no processing worker is marked *low disk space* on the operations page. A worker reports this with each heartbeat, every 10 seconds by default.
+2. On the operations page, find the operations in `needs_attention` with the code `STORAGE_CAPACITY_UNAVAILABLE`.
+3. Choose **Retry** and give a reason, or call `POST /platform/processing-operations/{operation_id}/retry`. The operation starts at once with all its attempts. Its history keeps the number of attempts that it had used, your user, and the reason.
+4. Check that the operation reaches `completed`.
+
+The retry is refused with `409`, and nothing changes, while the storage volume or a live processing worker has no free space, or while no processing worker is ready. An operation of a reconstruction or project job cannot be retried this way, because its job has already ended. Start a new job instead. Operations that need attention for another reason are still refused.
 
 The disk of PostgreSQL is not measured by the application. Monitor it separately.
 
@@ -337,6 +348,16 @@ uv run python -m scripts.provision_platform_operator
 
 For an existing user, omit `PLATFORM_OPERATOR_PASSWORD`; the command grants the dedicated platform capability without changing workspace memberships. Workspace `owner`/`admin` roles do not confer operator access. The command may create the first operator account when given a password; protect its execution and database credentials as a privileged administrative action.
 
+### Naming who runs a script
+
+Set `ADMINISTRATION_ACTOR_EMAIL` to your own account before you run one of the four scripts above. The [audit trail](#security-audit-trail) then records your user ID with the change:
+
+```powershell
+$env:ADMINISTRATION_ACTOR_EMAIL = 'your-account@example.test'
+```
+
+The account must exist and be active; otherwise the script stops before it changes anything. The name is not checked with a password, so it documents who ran the script but does not prove it. Without the variable, for example for the first owner or in an automated setup, the script logs a warning and the event names nobody.
+
 ## Authentication and workspace access
 
 Authenticate with `POST /auth/login`:
@@ -364,7 +385,7 @@ All existing tenant routes check workspace membership at the API boundary: proje
 
 ## Original file-content retrieval
 
-`GET /files/{file_asset_id}/content` requires an authenticated workspace reader and serves only an `AVAILABLE` asset. The API resolves the storage backend recorded on the asset and inspects actual stored size/SHA-256 under the existing object gate before allocating a temporary copy. It rejects metadata/limit mismatches, copies the original into a private generated temporary directory, verifies the copied bytes again, then returns an attachment as `application/octet-stream` with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. It does not modify the source object. Missing, deleted, tombstoned, or cross-workspace assets return the same `404`; inconsistent stored bytes return `409`. The temporary copy is removed after response delivery.
+`GET /files/{file_asset_id}/content` requires an authenticated workspace reader and serves only an `AVAILABLE` asset. The API resolves the storage backend recorded on the asset and inspects actual stored size/SHA-256 under the existing object gate before allocating a temporary copy. It rejects metadata/limit mismatches, copies the original into a private generated temporary directory, verifies the copied bytes again, then returns an attachment as `application/octet-stream` with `Cache-Control: private, no-store` and `X-Content-Type-Options: nosniff`. It does not modify the source object. Missing, deleted, tombstoned, or cross-workspace assets return the same `404`; inconsistent stored bytes return `409`. The temporary copy is removed when the response ends, also after an error or a disconnect.
 
 ## API, worker lifecycle, and shutdown
 
@@ -406,7 +427,7 @@ Metrics are calculated on request, and every value is a gauge. There are two kin
 | `forgestruct_operations_needs_attention`, `forgestruct_operations_exhausted` | Operations that wait for a person, and those of them without attempts left |
 | `forgestruct_newest_exhausted_operation_age_seconds` | Time since an operation last ran out of attempts |
 | `forgestruct_worker_processes_active{worker_type}` | Workers with a fresh `ready` heartbeat |
-
+| `forgestruct_transfers_active{direction}`, `forgestruct_transfers_limit{direction}` | Used and available upload and download slots of the API process that answers |
 | `forgestruct_volume_total_bytes{volume}`, `forgestruct_volume_free_bytes{volume}`, `forgestruct_volume_reserve_bytes{volume}` | Size, free space, and reserve of the `storage`, `staging`, and `temporary` volume of the API process that answers |
 
 `operation_type` is `registration` or `processing`. The JSON fields `oldest_pending_age_seconds` and `expired_processing_leases` also cover every operation now.
@@ -449,7 +470,9 @@ The logger `forgestruct.security` reports refused requests: `authentication_fail
 
 Recorded are membership changes, requested deletions of files and projects, requested AI analyses, and users, workspaces, and platform operators created by the administration scripts. Each event is written in the transaction of the change. If it cannot be written, the change fails. Reading files and refused attempts are not recorded here.
 
-The database refuses to update, delete, or truncate the events, and they outlive the user, file, project, and workspace they name. There is no retention limit. The downgrade of `e8b47d2c6a19` refuses to run while events exist. If you must downgrade under an approved retention procedure, stop the API and the workers, export the events, empty the table as its owner, and downgrade:
+Every event has a `request_id`: the ID of the API request, or one ID for each run of an administration script. For a script, `actor_user_id` is the user named in [`ADMINISTRATION_ACTOR_EMAIL`](#naming-who-runs-a-script), or empty.
+
+Database triggers refuse to update, delete, or truncate the events, and the events outlive the user, file, project, and workspace they name. This stops the application and mistakes. It does not stop someone who holds the application's database credentials, because that role owns the table and can disable the triggers. [What the audit trail protects against](M10_EXIT_CRITERIA.md#what-the-audit-trail-protects-against) lists the limits. There is no retention limit. The downgrade of `e8b47d2c6a19` refuses to run while events exist. If you must downgrade under an approved retention procedure, stop the API and the workers, export the events, empty the table as its owner, and downgrade:
 
 ```sql
 ALTER TABLE security_audit_events DISABLE TRIGGER USER;
@@ -460,7 +483,7 @@ DELETE FROM security_audit_events;
 
 Use the platform-operator dashboard and `/health/metrics` (JSON) or `/health/metrics/prometheus` (scrape format) to see queue counts, due retry backlog, oldest due retry age, expired processing leases, worker readiness, stale heartbeats, and recent safe failures. The operator endpoints `GET /platform/processing-operations`, `GET /platform/processing-operations/{operation_id}`, and `GET /platform/processing-operations/dashboard` provide bounded inspection; the detail response includes lease generation, recovery count, last recovery time, and sanitized failure information. Ordinary workspace users cannot access these platform-wide routes.
 
-`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. Both actions require a JSON body with a `reason` of 1 to 500 characters. A missing, blank, or longer reason returns `422` and changes nothing. [Blank reasons](M7_EXIT_CRITERIA.md#blank-reasons) lists the characters that do not count as text.
+`POST /platform/processing-operations/{operation_id}/retry` schedules `failed` operations that remain under the attempt limit and whose file state is eligible. It also accepts file operations that [a full disk exhausted](#retrying-operations-that-a-full-disk-exhausted), once there is free space. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. Both actions require a JSON body with a `reason` of 1 to 500 characters. A missing, blank, or longer reason returns `422` and changes nothing. [Blank reasons](M7_EXIT_CRITERIA.md#blank-reasons) lists the characters that do not count as text.
 
 `GET /platform/processing-operations/events` lists the recorded retries and recoveries, newest first, and accepts `operation_id` and `project_id` filters. Each event stores the actor, the reason, the error code, and the status and lease before and after. `retry_requested` and `recovery_requested` come from an operator. `lease_reclaimed` and `attempts_exhausted` come from a worker and have no user. The history is written in the transaction that changes the operation, cannot be changed or deleted, and remains after the operation, file, project, or user is gone. Reasons are kept permanently, so do not put personal data in them.
 
@@ -592,6 +615,8 @@ Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Sto
 Downgrading revision `b6e2c94d1f70` removes the history of retries and recoveries. Stop API and worker processes before applying this downgrade: this version writes to that table, so its recoveries and lease reclaims fail once the table is gone. As a safeguard, the downgrade first takes an exclusive lock on the table, which waits for events that are being written, and then refuses to run if any event exists. Export the events and drop the table deliberately only under an approved retention procedure. The upgrade only adds the table and changes no existing row.
 
 Revision `d3a81f5c2e47` replaces the database rule that an operator event needs a reason with one that does not depend on the database locale. A database that already ran `b6e2c94d1f70` needs only the normal `alembic upgrade head`; do not downgrade it first. The upgrade keeps every event, but it locks the event table; see the rollout notes below. If operator events with a blank reason exist, it prints a notice and leaves the constraint `NOT VALID`. New events are still checked, and backups and restores work. Do not edit or delete the old events to validate it. Downgrading this revision changes nothing except the recorded revision: the events and the rule stay, and the previous version works with them.
+
+Downgrading revision `a6c2e84b1d35` restores the rule that only events of API users name a person. It refuses to run if a script event names one, because the audit trail must not be changed. Downgrading `f3a9c15d7e20` removes only the workers' latest free-space report.
 
 ### Rolling out revision `d3a81f5c2e47`
 

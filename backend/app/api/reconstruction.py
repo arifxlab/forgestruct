@@ -1,13 +1,18 @@
+from pathlib import Path
+from tempfile import TemporaryDirectory
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.responses import FileResponse
 from sqlalchemy import Select, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
 from backend.app.core.auth import get_current_user
 from backend.app.core.authorization import require_project_reader, require_project_writer
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.temporary_download import TemporaryFileResponse
 from backend.app.db.session import AsyncSessionFactory, get_db_session
 from backend.app.models.reconstruction import (
     AnalysisReport,
@@ -30,8 +35,8 @@ from backend.app.schemas.reconstruction import (
     ReconstructionProjectResponse,
 )
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
-from backend.app.services.reconstruction_generation_service import load_generated_project_archive
-from backend.app.services.reconstruction_packaging_service import load_output_package_archive
+from backend.app.services.reconstruction_generation_service import copy_generated_project_archive
+from backend.app.services.reconstruction_packaging_service import copy_output_package_archive
 from backend.app.services.reconstruction_workflow import (
     ReconstructionAnalysisArtifactError,
     ReconstructionProjectNotAvailableError,
@@ -308,7 +313,7 @@ async def get_generated_project_revision_endpoint(
 
 @router.get(
     "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/generated-revisions/{revision_id}/archive",
-    response_class=Response,
+    response_class=FileResponse,
     dependencies=[Depends(require_project_reader)],
 )
 async def download_generated_project_revision_endpoint(
@@ -317,7 +322,8 @@ async def download_generated_project_revision_endpoint(
     job_id: UUID,
     revision_id: UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> Response:
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> FileResponse:
     revision_exists = await session.scalar(
         _generated_revision_query(project_id, reconstruction_project_id, job_id)
         .where(GeneratedProjectRevision.id == revision_id)
@@ -325,18 +331,21 @@ async def download_generated_project_revision_endpoint(
     )
     if revision_exists is None:
         raise HTTPException(status_code=404, detail="Generated project revision not found.")
-    revision, archive_bytes = await load_generated_project_archive(
-        AsyncSessionFactory,
-        revision_id,
-    )
-    return Response(
-        content=archive_bytes,
+    # The session stays open until the archive is sent, which can take a slow client minutes.
+    await session.close()
+    directory = TemporaryDirectory(prefix="forgestruct-revision-download-")
+    try:
+        revision, archive_path = await copy_generated_project_archive(
+            AsyncSessionFactory, revision_id, Path(directory.name), settings=settings
+        )
+    except BaseException:
+        directory.cleanup()
+        raise
+    return TemporaryFileResponse(
+        archive_path,
+        directory=directory,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": (
-                f'attachment; filename="generated-project-revision-{revision.revision_number}.zip"'
-            )
-        },
+        filename=f"generated-project-revision-{revision.revision_number}.zip",
     )
 
 
@@ -386,7 +395,7 @@ async def get_output_package_endpoint(
 
 @router.get(
     "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/output-packages/{package_id}/archive",
-    response_class=Response,
+    response_class=FileResponse,
     dependencies=[Depends(require_project_reader)],
 )
 async def download_output_package_endpoint(
@@ -395,7 +404,8 @@ async def download_output_package_endpoint(
     job_id: UUID,
     package_id: UUID,
     session: Annotated[AsyncSession, Depends(get_db_session)],
-) -> Response:
+    settings: Annotated[Settings, Depends(get_settings)],
+) -> FileResponse:
     package_exists = await session.scalar(
         _output_package_query(project_id, reconstruction_project_id, job_id)
         .where(OutputPackage.id == package_id)
@@ -403,13 +413,20 @@ async def download_output_package_endpoint(
     )
     if package_exists is None:
         raise HTTPException(status_code=404, detail="Output package not found.")
-    package, archive_bytes = await load_output_package_archive(AsyncSessionFactory, package_id)
-    return Response(
-        content=archive_bytes,
+    await session.close()
+    directory = TemporaryDirectory(prefix="forgestruct-package-download-")
+    try:
+        package, archive_path = await copy_output_package_archive(
+            AsyncSessionFactory, package_id, Path(directory.name), settings=settings
+        )
+    except BaseException:
+        directory.cleanup()
+        raise
+    return TemporaryFileResponse(
+        archive_path,
+        directory=directory,
         media_type="application/zip",
-        headers={
-            "Content-Disposition": f'attachment; filename="reconstruction-output-{package.id}.zip"'
-        },
+        filename=f"reconstruction-output-{package.id}.zip",
     )
 
 

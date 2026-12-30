@@ -108,6 +108,7 @@ from backend.app.services.processing_operation_completion import (
     complete_reconstruction_validation_operation,
 )
 from backend.app.services.processing_operation_failure import (
+    STORAGE_CAPACITY_UNAVAILABLE,
     ProcessingFailureDisposition,
     ProcessingFailureLeaseLostError,
     ProcessingFailureResult,
@@ -265,8 +266,8 @@ def _classify_failure(
     if is_disk_full_error(error):
         return (
             ProcessingFailureDisposition.RETRYABLE,
-            "STORAGE_CAPACITY_UNAVAILABLE",
-            "The server has too little free storage. The operation will be retried.",
+            STORAGE_CAPACITY_UNAVAILABLE,
+            "The server has too little free storage.",
         )
     if isinstance(error, TransformationProcessOverloadedError):
         return (

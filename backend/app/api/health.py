@@ -7,7 +7,7 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Annotated, Any, cast
 
-from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi import APIRouter, Depends, HTTPException, Request, status
 from fastapi.responses import PlainTextResponse
 from redis.exceptions import RedisError
 from sqlalchemy import case, func, select, text
@@ -466,6 +466,19 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
                 for volume, measured in sorted(snapshot["volumes"].items())
             ],
         )
+    for field, help_text in (
+        ("active", "Transfers in progress in the API process that answered this request."),
+        ("limit", "Transfers that one API process allows at the same time."),
+    ):
+        _append_prometheus_metric(
+            lines,
+            f"forgestruct_transfers_{field}",
+            help_text,
+            [
+                ({"direction": direction}, measured[field])
+                for direction, measured in sorted(snapshot["transfers"].items())
+            ],
+        )
     reconciliation = snapshot["storage_reconciliation"]
     run_age = reconciliation["last_run_age_seconds"]
     _append_prometheus_metric(
@@ -522,6 +535,7 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
 
 @router.get("/metrics")
 async def metrics_snapshot(
+    request: Request,
     _operator: Annotated[User, Depends(require_platform_operator)],
 ) -> dict[str, Any]:
     """Return the complete backlog and rolling-window aggregates to platform operators."""
@@ -569,6 +583,14 @@ async def metrics_snapshot(
             },
             "discarded_registration_objects": discarded_objects,
             "volumes": await asyncio.to_thread(_measure_volumes, settings),
+            # Of the process that answers this request only.
+            "transfers": {
+                direction: {"active": slots.in_use, "limit": slots.limit}
+                for direction, slots in (
+                    ("upload", request.app.state.upload_slots),
+                    ("download", request.app.state.download_slots),
+                )
+            },
             "storage_reconciliation": {
                 "last_run_age_seconds": reconciliation.last_run_age_seconds,
                 "open_findings": reconciliation.open_findings,
@@ -598,11 +620,12 @@ async def metrics_snapshot(
 
 @router.get("/metrics/prometheus", response_class=PlainTextResponse)
 async def prometheus_metrics_snapshot(
+    request: Request,
     _operator: Annotated[User, Depends(require_platform_operator)],
 ) -> PlainTextResponse:
     """Expose the same diagnostics in Prometheus text exposition format."""
 
-    metrics = await metrics_snapshot(_operator)
+    metrics = await metrics_snapshot(request, _operator)
     return PlainTextResponse(
         _prometheus_metrics_text(metrics),
         media_type="text/plain; version=0.0.4",

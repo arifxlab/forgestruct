@@ -754,7 +754,9 @@ Frontend tests in `apps/web` cover input/form submission, safe snippet rendering
 uv run python -m scripts.load_test --report load-report.json
 ```
 
-This needs Docker and takes about two minutes. It uses its own PostgreSQL, Redis, API, and worker processes, and exits with an error if a check fails. [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md#load-test) describes the phases and their thresholds. The CI job `Load and reliability` runs the same command and keeps the report.
+This needs Docker and takes about two minutes. It uses its own PostgreSQL, Redis, API, and worker processes, and exits with an error if a check fails. [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md#load-test) describes the phases and their thresholds. The CI job `Load and reliability` runs the same command and keeps the report. The test calls the API directly.
+
+`scripts/verify_proxy_downloads.py` tests downloads through the real Nginx with clients that read slowly, stop reading, or disconnect. It creates test data, needs `APP_ENV=testing`, and runs inside the API container of a disposable Compose stack. The CI job `Authenticated browser E2E` shows the command and also fails if Nginx stored a response on disk.
 
 To run the full-volume tests on Linux, mount a small tmpfs and set `FORGESTRUCT_TEST_SMALL_VOLUME` to its path. The tests refuse a file system larger than 64 MiB, because they fill it.
 

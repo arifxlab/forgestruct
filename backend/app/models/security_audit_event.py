@@ -26,7 +26,7 @@ class SecurityAuditEvent(UUIDPrimaryKeyMixin, Base):
 
     __table_args__ = (
         CheckConstraint(
-            "(actor_type = 'user') = (actor_user_id IS NOT NULL)", name="user_identified"
+            "actor_type <> 'user' OR actor_user_id IS NOT NULL", name="user_identified"
         ),
         Index("ix_security_audit_events_created_at", "created_at"),
         Index("ix_security_audit_events_workspace_created", "workspace_id", "created_at"),
@@ -39,6 +39,7 @@ class SecurityAuditEvent(UUIDPrimaryKeyMixin, Base):
     actor_type: Mapped[SecurityAuditActor] = mapped_column(
         database_enum(SecurityAuditActor, "security_audit_actor_type"), nullable=False
     )
+    # For a user, who signed in. For a script, whom the person who ran it named, or null.
     actor_user_id: Mapped[UUID | None] = mapped_column(nullable=True)
     workspace_id: Mapped[UUID | None] = mapped_column(nullable=True)
     project_id: Mapped[UUID | None] = mapped_column(nullable=True)
@@ -50,6 +51,7 @@ class SecurityAuditEvent(UUIDPrimaryKeyMixin, Base):
     new_role: Mapped[WorkspaceRole | None] = mapped_column(
         database_enum(WorkspaceRole, "security_audit_new_role"), nullable=True
     )
+    # The API request, or the run of an administration script.
     request_id: Mapped[str | None] = mapped_column(String(36), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), nullable=False, server_default=func.clock_timestamp()

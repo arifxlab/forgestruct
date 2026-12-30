@@ -408,7 +408,15 @@ async def test_endpoints_report_old_work_and_only_bounded_labels() -> None:
             ) in exposition.text.splitlines()
 
         labels = dict.fromkeys(re.findall(r'[{,](\w+)="', exposition.text))
-        assert set(labels) <= {"operation_type", "status", "worker_type", "state", "kind", "volume"}
+        assert set(labels) <= {
+            "operation_type",
+            "status",
+            "worker_type",
+            "state",
+            "kind",
+            "volume",
+            "direction",
+        }
         for secret in (*ids.values(), worker_id):
             assert str(secret) not in exposition.text
     finally:

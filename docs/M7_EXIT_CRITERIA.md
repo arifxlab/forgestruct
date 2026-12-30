@@ -75,7 +75,7 @@ Migration `d3a81f5c2e47` installs this rule on a fresh database and on one that 
 - The history covers retries, recoveries, lease reclaims, and operations found without attempts left. An ordinary failure, including one on the last attempt, is stored on the operation itself and not as an event.
 - Registration decisions by people are in `registration_events`. Automatic lease reclaims of registrations are not recorded as events.
 - Retries and recoveries from before migration `b6e2c94d1f70` were not recorded and cannot be reconstructed.
-- The history has no retention limit. The triggers protect it from the application and from mistakes, not from a database superuser. Its downgrade locks the table, waits for events that are being written, and refuses to run while any exist. Stop the API and the workers first, because this version cannot run without the table. The downgrade of `d3a81f5c2e47` alone keeps the events and the reason rule.
+- The history has no retention limit. The triggers protect it from the application and from mistakes, not from someone who holds the application's database credentials: that role owns the table and can disable them. Its downgrade locks the table, waits for events that are being written, and refuses to run while any exist. Stop the API and the workers first, because this version cannot run without the table. The downgrade of `d3a81f5c2e47` alone keeps the events and the reason rule.
 - The metrics are measured on request. Nothing in this repository collects them.
 
 ## Evidence

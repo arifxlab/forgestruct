@@ -326,6 +326,46 @@ describe("worker operations dashboard", () => {
     expect(screen.queryByRole("button", { name: "Retry failed operation" })).not.toBeInTheDocument();
   });
 
+  it("offers a retry when full storage used up the attempts, and shows why the backend refuses it", async () => {
+    vi.mocked(useAuth).mockReturnValue({
+      user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },
+      isLoading: false,
+      signIn: vi.fn(),
+      signOut: vi.fn(),
+    });
+    const exhausted = {
+      ...operation,
+      status: "needs_attention" as const,
+      attempt_count: 8,
+      last_error_code: "STORAGE_CAPACITY_UNAVAILABLE",
+    };
+    vi.stubGlobal("confirm", vi.fn(() => true));
+    vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.endsWith("/dashboard")) return response(dashboard);
+      if (url.endsWith("/retry")) {
+        return new Response(
+          JSON.stringify({ error: { code: "conflict", message: "The storage volume still has too little free space." } }),
+          { status: 409, headers: { "Content-Type": "application/json" } },
+        );
+      }
+      if (url.endsWith(`/${exhausted.id}`)) return response(exhausted);
+      if (url.includes("/platform/processing-operations?")) {
+        return response({ items: [exhausted], total: 1, limit: 50, offset: 0 });
+      }
+      throw new Error(`Unexpected request: ${url}`);
+    }));
+
+    renderDashboard();
+
+    fireEvent.click(await screen.findByRole("button", { name: "View" }));
+    expect(await screen.findByText(/Free up space first/)).toBeVisible();
+    expect(screen.queryByText(/Retry is not available for this state/)).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Volume extended" } });
+    fireEvent.click(screen.getByRole("button", { name: "Retry failed operation" }));
+    expect(await screen.findByText(/still has too little free space/)).toBeVisible();
+  });
+
   it("shows permission denied when the server rejects an operator request", async () => {
     vi.mocked(useAuth).mockReturnValue({
       user: { id: "operator-1", email: "operator@example.test", created_at: "2026-01-01T00:00:00Z", is_platform_operator: true },

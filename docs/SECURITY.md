@@ -581,7 +581,7 @@ Operational logs and audit records should have appropriate access and retention 
 | Retry and recovery of processing | `processing_operation_events` in PostgreSQL |
 | Membership changes, file and project deletion, AI analysis, new users, workspaces, and platform operators | `security_audit_events` in PostgreSQL |
 
-The three tables are written in the transaction that makes the change. `security_audit_events` refuses updates and deletions, holds identifiers and roles but no names, email addresses, or content, and can be read only by platform operators. A transformation has no approval step of its own: requesting one needs write access, and it never changes its source file.
+The three tables are written in the transaction that makes the change. `security_audit_events` refuses updates and deletions by the application, but [not by the owner of the table](M10_EXIT_CRITERIA.md#what-the-audit-trail-protects-against). It holds identifiers and roles but no names, email addresses, or content, and can be read only by platform operators. A transformation has no approval step of its own: requesting one needs write access, and it never changes its source file.
 
 ## 11. Security Testing
 
@@ -603,7 +603,7 @@ Security testing must include:
 
 Security checks should be included in CI where practical.
 
-CI runs the regression tests and scans the Python and npm dependencies. GitHub secret scanning with push protection is enabled in the repository settings. Nobody has carried out a penetration test or a container-escape review; automated tests do not replace them.
+CI runs the regression tests and scans the Python and npm dependencies. It does not scan for secrets, source code vulnerabilities, or container images. GitHub secret scanning is a repository setting, not a CI check, and has not been confirmed independently; see [Security checks in CI](M10_EXIT_CRITERIA.md#security-checks-in-ci). Nobody has carried out a penetration test or a container-escape review; automated tests do not replace them.
 
 ## 12. Security Incident Handling
 

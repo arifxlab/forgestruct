@@ -12,6 +12,7 @@ from backend.app.core.request_context import get_log_context, get_request_id
 _EVENT_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,79}\Z")
 _SAFE_EVENTS = frozenset(
     {
+        "administration_actor_missing",
         "api_rate_limit_degraded",
         "api_rate_limit_restored",
         "application_event",

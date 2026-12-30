@@ -1,11 +1,14 @@
 import asyncio
 import logging
 import signal
+from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 from uuid import uuid4
 
 import pytest
+from backend.app.core import disk_capacity
 from backend.app.core.config import Settings
+from backend.app.core.disk_capacity import VolumeSpace
 from backend.app.models.enums import WorkerState
 from backend.app.services.processing_operation_executor import (
     ProcessingExecutionOutcome,
@@ -549,3 +552,31 @@ async def test_worker_disposes_engine_and_restores_all_handlers_after_restoratio
     assert restoration_attempts == [signal.SIGINT, signal.SIGTERM]
     assert error_info.value is restoration_error
     disposal.assert_awaited_once()
+
+
+async def test_every_heartbeat_reports_whether_the_volumes_of_the_worker_have_space(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    settings = build_settings().model_copy(
+        update={"storage_local_path": str(tmp_path), "worker_heartbeat_interval_seconds": 0}
+    )
+    free = {str(tmp_path): settings.storage_min_free_bytes + 1}
+    reports: list[bool] = []
+
+    def measure(path: object) -> VolumeSpace:
+        if len(reports) == 2:
+            raise OSError("the volume is gone")
+        temporary_free = settings.temporary_min_free_bytes + (1 if not reports else 0)
+        return VolumeSpace(total_bytes=1, free_bytes=free.get(str(path), temporary_free))
+
+    async def heartbeat(*_args: object, has_free_space: bool, **_options: object) -> None:
+        reports.append(has_free_space)
+        if len(reports) == 3:
+            raise asyncio.CancelledError
+
+    monkeypatch.setattr(disk_capacity, "measure_volume", measure)
+    monkeypatch.setattr(processing_module, "heartbeat_worker", heartbeat)
+    with pytest.raises(asyncio.CancelledError):
+        await processing_module._worker_heartbeat_loop("worker", asyncio.Event(), settings=settings)
+
+    assert reports == [True, False, False]

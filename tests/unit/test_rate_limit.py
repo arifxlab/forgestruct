@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 from typing import Any
@@ -30,8 +31,41 @@ class _Clock:
         return self.now
 
 
-def _limiter(redis: Any, clock: _Clock, limit: int = 2) -> ApiRateLimiter:
-    return ApiRateLimiter(redis, dict.fromkeys(RequestClass, limit), clock=clock)
+def _limiter(redis: Any, clock: _Clock, limit: int = 2, **options: Any) -> ApiRateLimiter:
+    return ApiRateLimiter(redis, dict.fromkeys(RequestClass, limit), clock=clock, **options)
+
+
+class _SharedRedis:
+    """One Redis for several limiters. It can be cut off, and keeps its data while it is."""
+
+    def __init__(self, clock: _Clock) -> None:
+        self.clock = clock
+        self.is_up = True
+        self.windows: dict[str, tuple[float, int]] = {}
+
+    async def eval(self, _script: str, _keys: int, key: str, window_ms: str, by: str) -> list[int]:
+        await asyncio.sleep(0)
+        if not self.is_up:
+            raise ConnectionError("redis is down")
+        ends_at, count = self.windows.get(key, (0.0, 0))
+        if ends_at <= self.clock.now:
+            ends_at, count = self.clock.now + int(window_ms) / 1000, 0
+        self.windows[key] = (ends_at, count + int(by))
+        return [count + int(by), round((ends_at - self.clock.now) * 1000)]
+
+
+async def _admitted(
+    limiters: list[ApiRateLimiter], requests: int, identity: RequestIdentity = _USER
+) -> int:
+    """Send concurrent requests to the limiters in turn and return how many may proceed."""
+
+    results = await asyncio.gather(
+        *(
+            limiters[index % len(limiters)].retry_after(identity, RequestClass.READ)
+            for index in range(requests)
+        )
+    )
+    return results.count(None)
 
 
 def _broken_redis() -> AsyncMock:
@@ -129,12 +163,124 @@ async def test_redis_is_used_again_after_it_recovers(caplog: pytest.LogCaptureFi
     assert events == ["api_rate_limit_degraded", "api_rate_limit_restored", "request_throttled"]
 
 
-def test_local_counts_use_bounded_memory() -> None:
-    counter = LocalWindowCounter(max_keys=3, clock=_Clock())
-    for index in range(10):
-        counter.hit(str(index))
+def test_a_full_counter_keeps_live_identities_and_refuses_new_ones() -> None:
+    clock = _Clock()
+    counter = LocalWindowCounter(max_keys=2, clock=clock)
+    assert counter.hit("victim") == (1, 60)
+    clock.now += 10
+    assert counter.hit("second") == (1, 60)
 
-    assert len(counter._windows) == 3
+    assert [counter.hit(f"flood-{index}") for index in range(100)] == [None] * 100
+    assert counter.hit("victim") == (2, 50)
+    assert len(counter) == len(counter._endings) == 2
+    assert counter.seconds_until_room() == 50
+
+    clock.now += 50
+    assert counter.hit("new") == (1, 60)
+    assert counter.hit("second") == (2, 10)
+    assert counter.hit("victim") is None
+
+
+def test_a_shared_count_that_did_not_fit_is_not_forgotten() -> None:
+    clock = _Clock()
+    counter = LocalWindowCounter(max_keys=1, clock=clock)
+    counter.adopt("first", 1, 5)
+    counter.adopt("busy", 100, 30)
+
+    clock.now += 6
+    # There is room again, but "busy" would start at one although it has used up its limit.
+    assert counter.hit("busy") is None
+    assert counter.seconds_until_room() == 24
+    clock.now += 24
+    assert counter.hit("busy") == (1, 60)
+
+
+def test_an_extended_window_is_kept_until_its_new_end() -> None:
+    clock = _Clock()
+    counter = LocalWindowCounter(max_keys=5, clock=clock)
+    counter.hit("user")
+    clock.now += 50
+    counter.adopt("user", 7, 60)
+
+    clock.now += 20
+    assert counter.hit("user") == (8, 40)
+    clock.now += 40
+    assert counter.hit("user") == (1, 60)
+    assert len(counter) == len(counter._endings) == 1
+
+
+async def test_exhausted_capacity_refuses_and_is_logged_once(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    limiter = _limiter(_broken_redis(), _Clock(), max_local_keys=2)
+    sources = [RequestIdentity(f"source:{index}") for index in range(20)]
+
+    with caplog.at_level(logging.WARNING):
+        results = [await limiter.retry_after(item, RequestClass.ANONYMOUS) for item in sources]
+
+    assert results == [None, None] + [60] * 18
+    # Anonymous sources do not use up the room of signed-in users.
+    assert await limiter.retry_after(_USER, RequestClass.READ) is None
+    events = [getattr(record, "event", None) for record in caplog.records]
+    assert events.count("rate_limit_capacity_exhausted") == 1
+
+
+async def test_instances_together_stay_within_the_limit_during_an_outage() -> None:
+    clock = _Clock()
+    redis = _SharedRedis(clock)
+    redis.is_up = False
+    limiters = [_limiter(redis, clock, 21, process_count=4) for _ in range(4)]
+
+    assert await _admitted(limiters, 400) == 20
+    clock.now += 61
+    assert await _admitted(limiters, 400) == 20
+    # One instance alone enforces only its share.
+    clock.now += 61
+    assert await _admitted(limiters[:1], 400) == 5
+
+
+async def test_an_outage_does_not_reset_an_identity_that_used_up_its_limit() -> None:
+    clock = _Clock()
+    redis = _SharedRedis(clock)
+    limiters = [_limiter(redis, clock, 20, process_count=2) for _ in range(2)]
+    assert await _admitted(limiters, 100) == 20
+
+    redis.is_up = False
+    assert await _admitted(limiters, 100) == 0
+    clock.now += 61
+    assert await _admitted(limiters, 100) == 20
+
+
+async def test_requests_admitted_during_an_outage_still_count_after_it() -> None:
+    clock = _Clock()
+    redis = _SharedRedis(clock)
+    redis.is_up = False
+    limiters = [_limiter(redis, clock, 20, process_count=2) for _ in range(2)]
+    assert await _admitted(limiters, 12) == 12
+
+    redis.is_up = True
+    clock.now += 6
+    assert await _admitted(limiters, 100) == 8
+    assert next(iter(redis.windows.values()))[1] == 112
+
+
+async def test_a_failed_attempt_to_share_keeps_the_local_requests() -> None:
+    clock = _Clock()
+    redis = _SharedRedis(clock)
+    redis.is_up = False
+    limiter = _limiter(redis, clock, 20)
+    for _ in range(3):
+        assert await _admitted([limiter], 2) == 2
+        clock.now += 6
+    redis.is_up = True
+
+    assert await _admitted([limiter], 1) == 1
+    assert next(iter(redis.windows.values()))[1] == 7
+
+
+def test_more_processes_than_requests_are_refused() -> None:
+    with pytest.raises(ValueError, match="each API process"):
+        _limiter(_broken_redis(), _Clock(), 2, process_count=3)
 
 
 def _limited_app(limit: int) -> FastAPI:

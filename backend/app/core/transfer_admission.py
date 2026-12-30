@@ -32,6 +32,14 @@ class TransferSlots:
         self._held: Counter[str] = Counter()
         self._changed = asyncio.Condition()
 
+    @property
+    def limit(self) -> int:
+        return self._limit
+
+    @property
+    def in_use(self) -> int:
+        return self._held.total()
+
     def _has_slot(self, user: str) -> bool:
         return self._held.total() < self._limit and self._held[user] < self._per_user_limit
 

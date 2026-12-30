@@ -41,6 +41,8 @@ USERS = 8
 FILES_PER_USER = 3
 FILE_SIZES = (2_000, 50_000, 400_000, 1_500_000)
 FLOOD_SECONDS = 10
+# A slow machine may need longer than FLOOD_SECONDS to send more requests than the limit allows.
+FLOOD_MAX_SECONDS = 40
 FLOOD_CONNECTIONS = 32
 WAIT_SECONDS = 90
 
@@ -274,14 +276,19 @@ async def flood(
     """Let one user send as much as it can while another one works normally."""
 
     abusive, ordinary = Measurements(), Measurements()
-    deadline = time.monotonic() + FLOOD_SECONDS
+    started = time.monotonic()
+
+    def is_running() -> bool:
+        elapsed = time.monotonic() - started
+        was_refused = abusive.statuses["read"][429] > 0
+        return elapsed < (FLOOD_SECONDS if was_refused else FLOOD_MAX_SECONDS)
 
     async def attack() -> None:
-        while time.monotonic() < deadline:
+        while is_running():
             await abusive.send("read", abuser.http.get("/workspaces"))
 
     async def work() -> None:
-        while time.monotonic() < deadline:
+        while is_running():
             await ordinary.send("read", normal.http.get("/workspaces"))
             await asyncio.sleep(0.1)
 

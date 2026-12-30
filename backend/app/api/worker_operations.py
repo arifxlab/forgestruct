@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.authorization import require_platform_operator
 from backend.app.core.config import get_settings
+from backend.app.core.exceptions import PublicHTTPException
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import (
     ProcessingOperationActor,
@@ -203,7 +204,8 @@ async def _perform_action(
     except OperationNotFoundError:
         raise HTTPException(status_code=404, detail="Processing operation not found.") from None
     except OperationNotEligibleError as error:
-        raise HTTPException(status_code=409, detail=str(error)) from None
+        # Every message of this error is a fixed text for the operator.
+        raise PublicHTTPException(409, code="conflict", message=str(error)) from None
 
 
 @router.post("/{operation_id}/retry", response_model=OperationActionResponse)

@@ -1,5 +1,6 @@
 """Platform-operator visibility and recovery for durable processing operations."""
 
+import asyncio
 import random
 from dataclasses import dataclass
 from datetime import datetime, timedelta
@@ -10,6 +11,7 @@ from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.disk_capacity import has_free_space
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     FileAssetStatus,
@@ -25,8 +27,14 @@ from backend.app.services.processing_operation_events import (
     normalize_manual_reason,
     record_processing_operation_event,
 )
-from backend.app.services.processing_operation_failure import calculate_processing_retry_delay
-from backend.app.services.processing_worker_registry import worker_processes_health
+from backend.app.services.processing_operation_failure import (
+    STORAGE_CAPACITY_UNAVAILABLE,
+    calculate_processing_retry_delay,
+)
+from backend.app.services.processing_worker_registry import (
+    processing_workers_have_free_space,
+    worker_processes_health,
+)
 
 logger = get_logger(__name__)
 
@@ -386,6 +394,31 @@ async def recover_processing_operation(
     return result
 
 
+def _is_exhausted_by_full_storage(operation: ProcessingOperation) -> bool:
+    return (
+        operation.status == ProcessingOperationStatus.NEEDS_ATTENTION
+        and operation.last_error_code == STORAGE_CAPACITY_UNAVAILABLE
+    )
+
+
+async def _require_free_storage(session: AsyncSession, settings: Settings) -> None:
+    """Refuse while the storage volume, or a volume of any live worker, is below its reserve.
+
+    The volumes can fill up again right after this check. Then the attempts are used up as before
+    and the operation returns to needs_attention, with nothing lost.
+    """
+
+    reserves = [(settings.storage_local_path, settings.storage_min_free_bytes)]
+    if not await asyncio.to_thread(has_free_space, reserves):
+        raise OperationNotEligibleError("The storage volume still has too little free space.")
+    if not await processing_workers_have_free_space(
+        session, stale_after_seconds=settings.worker_stale_after_seconds
+    ):
+        raise OperationNotEligibleError(
+            "No processing worker is running, or one still reports too little free space."
+        )
+
+
 async def retry_failed_processing_operation(
     session: AsyncSession,
     operation_id: UUID,
@@ -394,7 +427,12 @@ async def retry_failed_processing_operation(
     reason: str,
     settings: Settings | None = None,
 ) -> OperationActionResult:
-    """Schedule an eligible failed operation using the worker's configured backoff."""
+    """Schedule an eligible failed operation using the worker's configured backoff.
+
+    An operation that used up its attempts because storage was full is also eligible, once storage
+    has free space. The attempts say nothing about the operation itself, so it starts again with
+    all of them. Its history keeps the number that it had used.
+    """
 
     if session.in_transaction():
         raise RuntimeError("Retry service requires ownership of the session transaction.")
@@ -402,18 +440,30 @@ async def retry_failed_processing_operation(
     effective_settings = settings or get_settings()
     async with session.begin():
         operation = await _locked_operation(session, operation_id)
-        if operation.status != ProcessingOperationStatus.FAILED:
+        is_exhausted_by_full_storage = _is_exhausted_by_full_storage(operation)
+        if is_exhausted_by_full_storage:
+            if operation.file_asset_id is None:
+                raise OperationNotEligibleError(
+                    "The job of this operation has ended. Start a new job instead."
+                )
+        elif operation.status != ProcessingOperationStatus.FAILED:
             raise OperationNotEligibleError("Only failed operations can be retried.")
-        if operation.attempt_count >= effective_settings.processing_worker_max_attempts:
+        elif operation.attempt_count >= effective_settings.processing_worker_max_attempts:
             raise OperationNotEligibleError("The operation has reached its retry limit.")
         asset_status = await _asset_status(session, operation)
         if not _asset_is_eligible(operation.operation_type, asset_status):
             raise OperationNotEligibleError("The operation is not eligible for its file state.")
+        if is_exhausted_by_full_storage:
+            await _require_free_storage(session, effective_settings)
         now = await session.scalar(select(func.clock_timestamp()))
         if now is None:
             raise RuntimeError("Database clock returned no timestamp while retrying an operation.")
         before = OperationStateBefore.of(operation)
-        delay = _retry_delay(effective_settings, operation.attempt_count)
+        delay = (
+            0.0
+            if is_exhausted_by_full_storage
+            else _retry_delay(effective_settings, operation.attempt_count)
+        )
         operation.status = ProcessingOperationStatus.RETRY_WAIT
         operation.next_attempt_at = now + timedelta(seconds=delay)
         operation.lease_generation += 1
@@ -426,6 +476,9 @@ async def retry_failed_processing_operation(
             reason=reason,
             occurred_at=now,
         )
+        if is_exhausted_by_full_storage:
+            # After the event, which records how many attempts were used.
+            operation.attempt_count = 0
         await session.flush()
         result = OperationActionResult(
             status=operation.status,

@@ -402,6 +402,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 "window_days",
                 "discarded_registration_objects",
                 "volumes",
+                "transfers",
                 "storage_reconciliation",
                 "registration_operations",
                 "operation_backlog",

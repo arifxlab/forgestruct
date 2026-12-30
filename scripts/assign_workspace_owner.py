@@ -10,7 +10,7 @@ from backend.app.models.enums import SecurityAuditAction, WorkspaceRole
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
-from backend.app.services.security_audit import record_administration
+from backend.app.services.security_audit import begin_administration, record_administration
 from sqlalchemy import func, select
 
 
@@ -22,6 +22,7 @@ async def assign_workspace_owner(
     normalized_email = normalize_email(email)
 
     async with AsyncSessionFactory() as session, session.begin():
+        run = await begin_administration(session, os.environ.get("ADMINISTRATION_ACTOR_EMAIL"))
         workspace = await session.scalar(
             select(Workspace).where(Workspace.id == workspace_id).with_for_update()
         )
@@ -39,7 +40,9 @@ async def assign_workspace_owner(
             user = User(email=normalized_email, password_hash=password_hash, is_active=True)
             session.add(user)
             await session.flush()
-            record_administration(session, SecurityAuditAction.USER_CREATED, target_user_id=user.id)
+            record_administration(
+                session, run, SecurityAuditAction.USER_CREATED, target_user_id=user.id
+            )
             created_user = True
 
         if not user.is_active:
@@ -56,6 +59,7 @@ async def assign_workspace_owner(
         if membership is None:
             record_administration(
                 session,
+                run,
                 SecurityAuditAction.WORKSPACE_MEMBER_ADDED,
                 workspace_id=workspace_id,
                 target_user_id=user.id,
@@ -71,6 +75,7 @@ async def assign_workspace_owner(
         elif membership.role != WorkspaceRole.OWNER:
             record_administration(
                 session,
+                run,
                 SecurityAuditAction.WORKSPACE_MEMBER_ROLE_CHANGED,
                 workspace_id=workspace_id,
                 target_user_id=user.id,

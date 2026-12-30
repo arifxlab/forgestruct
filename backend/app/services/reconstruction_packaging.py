@@ -8,6 +8,7 @@ import json
 import stat
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 from zipfile import ZIP_DEFLATED, BadZipFile, ZipFile, ZipInfo
 
@@ -17,6 +18,9 @@ from backend.app.services.reconstruction_generation import (
     MAX_ARCHIVE_ENTRIES,
     MAX_SOURCE_FILE_BYTES,
     MAX_SOURCE_TOTAL_BYTES,
+    archive_size,
+    digest_member,
+    open_archive,
     verify_generated_project_archive,
 )
 from backend.app.services.reconstruction_planning import (
@@ -241,25 +245,28 @@ def build_output_package(
 
 
 def verify_output_package_archive(
-    archive_bytes: bytes,
+    archive_bytes: bytes | Path,
     package_manifest: Mapping[str, object],
 ) -> None:
     """Verify canonical package metadata, safe paths, and all packaged file hashes."""
 
-    if not isinstance(archive_bytes, bytes) or len(archive_bytes) > MAX_ARCHIVE_BYTES:
+    if (
+        not isinstance(archive_bytes, bytes | Path)
+        or archive_size(archive_bytes) > MAX_ARCHIVE_BYTES
+    ):
         raise ReconstructionPackagingError("Output package is missing or oversized.")
     expected_files = package_manifest.get("files")
     if not isinstance(expected_files, Mapping) or len(expected_files) > MAX_ARCHIVE_ENTRIES:
         raise ReconstructionPackagingError("Output package manifest is malformed.")
     manifest_bytes = _canonical_json(package_manifest)
     try:
-        with ZipFile(io.BytesIO(archive_bytes), "r") as archive:
+        with open_archive(archive_bytes) as archive:
             members = archive.infolist()
             if len(members) > MAX_ARCHIVE_ENTRIES:
                 raise ReconstructionPackagingError(
                     "Output package contains too many archive entries."
                 )
-            files: dict[str, bytes] = {}
+            files: dict[str, tuple[int, str]] = {}
             seen: set[str] = set()
             total_size = 0
             for member in members:
@@ -281,13 +288,14 @@ def verify_output_package_archive(
                     raise ReconstructionPackagingError(
                         "Output package expands beyond the safety limit."
                     )
-                files[path] = archive.read(member)
+                files[path] = digest_member(archive, member)
     except ReconstructionPackagingError:
         raise
     except (BadZipFile, OSError, RuntimeError, ReconstructionPlanningError) as error:
         raise ReconstructionPackagingError("Output package archive is malformed.") from error
+    expected_manifest = (len(manifest_bytes), hashlib.sha256(manifest_bytes).hexdigest())
     embedded_manifest = files.pop(PACKAGE_MANIFEST_PATH, None)
-    if embedded_manifest != manifest_bytes or set(files) != set(expected_files):
+    if embedded_manifest != expected_manifest or set(files) != set(expected_files):
         raise ReconstructionPackagingError(
             "Output package manifest does not match archive contents."
         )
@@ -296,11 +304,5 @@ def verify_output_package_archive(
             raise ReconstructionPackagingError("Output package file entry is malformed.")
         digest = metadata.get("sha256")
         size = metadata.get("size_bytes")
-        content = files.get(path)
-        if (
-            not isinstance(digest, str)
-            or content is None
-            or len(content) != size
-            or hashlib.sha256(content).hexdigest() != digest
-        ):
+        if not isinstance(digest, str) or files.get(path) != (size, digest):
             raise ReconstructionPackagingError("Output package file integrity check failed.")

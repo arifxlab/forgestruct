@@ -52,6 +52,7 @@ class Settings(BaseSettings):
     api_rate_limit_write_per_minute: int = Field(default=300, gt=0, le=1000000)
     api_rate_limit_upload_per_minute: int = Field(default=600, gt=0, le=1000000)
     api_rate_limit_anonymous_per_minute: int = Field(default=300, gt=0, le=1000000)
+    api_rate_limit_process_count: int = Field(default=1, gt=0, le=1000)
     allowed_hosts: str = "*"
 
     # PostgreSQL

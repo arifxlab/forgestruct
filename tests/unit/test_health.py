@@ -246,6 +246,10 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
         },
         "discarded_registration_objects": 5,
         "volumes": {"storage": {"total_bytes": 1000, "free_bytes": 400, "reserve_bytes": 100}},
+        "transfers": {
+            "upload": {"active": 1, "limit": 12},
+            "download": {"active": 3, "limit": 12},
+        },
         "storage_reconciliation": {
             "last_run_age_seconds": 60.5,
             "open_findings": {"missing_object": 2, "cleanup_failed": 0},
@@ -306,6 +310,8 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
     assert 'forgestruct_volume_total_bytes{volume="storage"} 1000' in text
     assert 'forgestruct_volume_free_bytes{volume="storage"} 400' in text
     assert 'forgestruct_volume_reserve_bytes{volume="storage"} 100' in text
+    assert 'forgestruct_transfers_active{direction="download"} 3' in text
+    assert 'forgestruct_transfers_limit{direction="download"} 12' in text
     assert "forgestruct_storage_reconciliation_last_run_age_seconds 60.5" in text
     assert 'forgestruct_storage_findings_open{kind="missing_object"} 2' in text
     assert "private-worker-id" not in text
@@ -325,9 +331,10 @@ async def test_prometheus_metrics_endpoint_uses_operator_scoped_snapshot(
     monkeypatch.setattr(health, "metrics_snapshot", metrics_snapshot)
     monkeypatch.setattr(health, "_prometheus_metrics_text", metrics_text)
 
-    response = await health.prometheus_metrics_snapshot(operator)
+    request = SimpleNamespace()
+    response = await health.prometheus_metrics_snapshot(request, operator)
 
     assert response.media_type == "text/plain; version=0.0.4"
     assert response.body.decode("utf-8") == "# HELP forgestruct_example Example metric.\n"
-    metrics_snapshot.assert_awaited_once_with(operator)
+    metrics_snapshot.assert_awaited_once_with(request, operator)
     metrics_text.assert_called_once_with(snapshot)
