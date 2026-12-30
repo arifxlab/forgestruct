@@ -40,6 +40,18 @@ class Settings(BaseSettings):
     api_port: int = Field(default=8000, ge=1, le=65535)
     api_max_request_body_bytes: int = Field(default=1048576, gt=0, le=16777216)
     api_max_concurrent_uploads: int = Field(default=6, ge=1, le=64)
+    api_max_concurrent_uploads_per_user: int = Field(default=3, ge=1, le=64)
+    api_max_concurrent_downloads: int = Field(default=12, ge=1, le=256)
+    api_max_concurrent_downloads_per_user: int = Field(default=3, ge=1, le=256)
+    # A request body that stalls, or stays slower than this after the grace time, is refused.
+    api_body_idle_timeout_seconds: float = Field(default=30.0, gt=0, le=600, allow_inf_nan=False)
+    api_body_grace_seconds: float = Field(default=30.0, gt=0, le=600, allow_inf_nan=False)
+    api_body_min_bytes_per_second: int = Field(default=8192, ge=1, le=104857600)
+    # Requests per minute, for each signed-in user or, without a valid token, each source address.
+    api_rate_limit_read_per_minute: int = Field(default=1200, gt=0, le=1000000)
+    api_rate_limit_write_per_minute: int = Field(default=300, gt=0, le=1000000)
+    api_rate_limit_upload_per_minute: int = Field(default=600, gt=0, le=1000000)
+    api_rate_limit_anonymous_per_minute: int = Field(default=300, gt=0, le=1000000)
     allowed_hosts: str = "*"
 
     # PostgreSQL
@@ -225,6 +237,10 @@ class Settings(BaseSettings):
         gt=0,
         le=1099511627776,
     )
+
+    # Free space that no upload or stored result may use, on each volume and in /tmp
+    storage_min_free_bytes: int = Field(default=1073741824, gt=0, le=1125899906842624)
+    temporary_min_free_bytes: int = Field(default=16777216, gt=0, le=1099511627776)
 
     # Multi-file and directory acquisition
     batch_max_files: int = Field(default=DEFAULT_BATCH_MAX_FILES, gt=0, le=10000)

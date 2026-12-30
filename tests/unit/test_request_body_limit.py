@@ -1,11 +1,13 @@
+import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated
 from uuid import uuid4
 
 import pytest
 from backend.app.core.exceptions import register_exception_handlers
-from backend.app.core.request_body_limit import RequestBodyLimitMiddleware
+from backend.app.core.request_body_limit import BodyPace, RequestBodyLimitMiddleware
 from backend.app.core.request_context import RequestContextMiddleware
+from backend.app.core.request_paths import is_upload_request
 from fastapi import FastAPI, File, Request, UploadFile
 from fastapi.testclient import TestClient
 from httpx import ASGITransport, AsyncClient
@@ -123,7 +125,7 @@ def test_upload_allowance_ignores_the_proxy_root_path(
 ) -> None:
     scope = _upload_scope(path, root_path)
 
-    assert RequestBodyLimitMiddleware._is_upload_request(scope) is is_upload
+    assert is_upload_request(scope) is is_upload
 
 
 def test_allows_upload_above_the_general_limit_behind_a_root_path(
@@ -150,3 +152,55 @@ def test_general_limit_still_applies_behind_a_root_path(
 
     assert response.status_code == 413
     assert endpoint_calls == []
+
+
+async def _send_slowly(pace: BodyPace, chunks: list[tuple[float, bytes]]) -> int:
+    """Send each chunk after its delay, and return the response status."""
+
+    application = FastAPI()
+    register_exception_handlers(application)
+    application.add_middleware(
+        RequestBodyLimitMiddleware,
+        max_request_body_bytes=1024,
+        max_upload_size_bytes=2048,
+        pace=pace,
+    )
+
+    @application.post("/payload")
+    async def receive_payload(request: Request) -> dict[str, int]:
+        return {"size": len(await request.body())}
+
+    async def body() -> AsyncIterator[bytes]:
+        for delay, chunk in chunks:
+            await asyncio.sleep(delay)
+            yield chunk
+
+    transport = ASGITransport(app=application)
+    async with AsyncClient(transport=transport, base_url="http://test") as client:
+        return (await client.post("/payload", content=body())).status_code
+
+
+async def test_a_body_that_stalls_is_refused() -> None:
+    pace = BodyPace(idle_timeout_seconds=0.05, grace_seconds=60, min_bytes_per_second=1)
+
+    assert await _send_slowly(pace, [(0, b"a"), (1, b"b")]) == 408
+
+
+async def test_a_body_that_trickles_after_the_grace_time_is_refused() -> None:
+    pace = BodyPace(idle_timeout_seconds=5, grace_seconds=0.05, min_bytes_per_second=1000)
+
+    assert await _send_slowly(pace, [(0.03, b"a")] * 10) == 408
+
+
+async def test_a_slow_start_within_the_grace_time_is_accepted() -> None:
+    pace = BodyPace(idle_timeout_seconds=5, grace_seconds=5, min_bytes_per_second=1000)
+
+    assert await _send_slowly(pace, [(0.03, b"a")] * 3) == 200
+
+
+def test_pace_counts_the_average_since_the_start() -> None:
+    pace = BodyPace(idle_timeout_seconds=30, grace_seconds=30, min_bytes_per_second=8192)
+
+    assert pace.allows(0, 30)
+    assert pace.allows(8192 * 40, 40)
+    assert not pace.allows(8192 * 40 - 1, 40)

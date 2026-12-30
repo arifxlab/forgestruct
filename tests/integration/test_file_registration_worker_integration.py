@@ -225,6 +225,46 @@ async def test_worker_registers_staged_file_and_completes_operation(
 
 
 @pytest.mark.asyncio
+async def test_file_waits_for_storage_space_without_using_up_its_attempts(
+    db_session: AsyncSession,
+    tmp_path,
+) -> None:
+    content = b"accepted before the storage volume filled up"
+    project = await create_project(db_session)
+    worker, staging, storage = create_worker(db_session, tmp_path)
+    staged = await stage_with_intents(db_session, staging, str(uuid4()), content)
+    operation = await create_pending_operation(
+        db_session,
+        project,
+        staging_key=staged.staging_key,
+        storage_key=str(uuid4()),
+        content=content,
+    )
+
+    # No volume has this much room, so the storage backend sees a full one.
+    worker._storage = LocalStorageBackend(tmp_path / "storage", min_free_bytes=2**62)
+    for _ in range(get_settings().registration_worker_max_attempts + 1):
+        result = await worker.run_once()
+        await db_session.refresh(operation)
+
+        assert result.outcome == RegistrationWorkerOutcome.RETRY_WAIT
+        assert operation.status == FileRegistrationStatus.RETRY_WAIT
+        assert operation.last_error_code == "storage_capacity_unavailable"
+        assert operation.attempt_count == 0
+        assert not await storage.exists(operation.storage_key)
+        assert (await staging.inspect(staged.staging_key)).size_bytes == len(content)
+        operation.next_attempt_at = func.clock_timestamp()
+        await db_session.commit()
+
+    worker._storage = storage
+    result = await worker.run_once()
+    await db_session.refresh(operation)
+
+    assert result.outcome == RegistrationWorkerOutcome.COMPLETED
+    assert (await storage.inspect(operation.storage_key)).sha256 == operation.sha256
+
+
+@pytest.mark.asyncio
 async def test_worker_keeps_completed_registration_when_staging_cleanup_fails(
     db_session: AsyncSession,
     tmp_path,

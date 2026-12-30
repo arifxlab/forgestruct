@@ -405,13 +405,13 @@ async def test_project_deletion_purges_children_and_retries_partial_artifact_cle
         *package_keys,
     ]
 
-    purge_operation = await request_project_deletion(db_session, project_id)
+    purge_operation = await request_project_deletion(db_session, project_id, actor_user_id=uuid4())
     purge_operation_id = purge_operation.id
     await db_session.commit()
     await db_session.refresh(project)
     assert project.status == ProjectStatus.DELETING
     await db_session.commit()
-    repeated = await request_project_deletion(db_session, project_id)
+    repeated = await request_project_deletion(db_session, project_id, actor_user_id=uuid4())
     assert repeated.id == purge_operation_id
     purge_operation.status = ProcessingOperationStatus.PROCESSING
     purge_operation.attempt_count = 1

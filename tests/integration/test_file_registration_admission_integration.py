@@ -670,7 +670,7 @@ async def test_deleted_asset_keeps_quota_reserved_until_storage_purge(
         join_transaction_mode="create_savepoint",
     )
     try:
-        await request_file_deletion(deletion_session, asset.id)
+        await request_file_deletion(deletion_session, asset.id, actor_user_id=uuid4())
     finally:
         await deletion_session.close()
 

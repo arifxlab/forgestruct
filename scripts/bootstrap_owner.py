@@ -5,10 +5,11 @@ import os
 
 from backend.app.core.auth import hash_password, normalize_email
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
-from backend.app.models.enums import WorkspaceRole
+from backend.app.models.enums import SecurityAuditAction, WorkspaceRole
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.security_audit import record_administration
 
 
 async def bootstrap_owner() -> tuple[str, str]:
@@ -28,6 +29,18 @@ async def bootstrap_owner() -> tuple[str, str]:
             role=WorkspaceRole.OWNER,
         )
         session.add_all([user, workspace, membership])
+        await session.flush()
+        record_administration(session, SecurityAuditAction.USER_CREATED, target_user_id=user.id)
+        record_administration(
+            session, SecurityAuditAction.WORKSPACE_CREATED, workspace_id=workspace.id
+        )
+        record_administration(
+            session,
+            SecurityAuditAction.WORKSPACE_MEMBER_ADDED,
+            workspace_id=workspace.id,
+            target_user_id=user.id,
+            new_role=WorkspaceRole.OWNER,
+        )
 
     return email, workspace_name
 

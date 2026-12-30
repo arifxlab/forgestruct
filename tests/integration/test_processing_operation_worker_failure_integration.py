@@ -1,4 +1,5 @@
 import asyncio
+import errno
 import os
 import sys
 from collections.abc import AsyncGenerator
@@ -310,6 +311,44 @@ async def test_worker_retries_transient_extraction_failure_to_configured_limit(
         )
         assert final_operation.status == ProcessingOperationStatus.NEEDS_ATTENTION
         assert final_operation.attempt_count == 2
+    finally:
+        await cleanup_stored_pdf_operation(fixture)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+async def test_worker_retries_after_a_full_disk_and_completes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    storage_root = tmp_path / "permanent-storage"
+    fixture = await create_stored_pdf_operation(
+        build_pdf_with_marker("full disk"),
+        storage_root=storage_root,
+        staging_root=tmp_path / "staging",
+    )
+    worker = ProcessingOperationWorker(
+        AsyncSessionFactory,
+        processing_settings(storage_root),
+        worker_id="worker-full-disk-test",
+    )
+
+    async def fill_disk(*_args: object) -> None:
+        raise OSError(errno.ENOSPC, "No space left on device")
+
+    try:
+        with monkeypatch.context() as full_disk:
+            full_disk.setattr(LocalStorageBackend, "copy_to", fill_disk)
+            first_result = await worker.run_once()
+        assert first_result is not None
+        assert first_result.outcome == ProcessingExecutionOutcome.RETRY_WAIT
+        async with AsyncSessionFactory() as session, session.begin():
+            operation = await session.get_one(ProcessingOperation, fixture.operation_id)
+            assert operation.last_error_code == "STORAGE_CAPACITY_UNAVAILABLE"
+            operation.next_attempt_at = func.clock_timestamp()
+
+        second_result = await worker.run_once()
+        assert second_result is not None
+        assert second_result.outcome == ProcessingExecutionOutcome.COMPLETED
     finally:
         await cleanup_stored_pdf_operation(fixture)
 

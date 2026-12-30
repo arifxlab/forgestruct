@@ -59,6 +59,8 @@ async def test_orphan_cleanup_is_dry_run_and_protects_live_asset_references(
         storage_backend="local",
         storage_local_path=str(tmp_path / "storage"),
         staging_local_path=str(tmp_path / "staging"),
+        storage_min_free_bytes=0,
+        temporary_min_free_bytes=0,
     )
     Path(settings.storage_local_path).mkdir()
     storage_key = str(uuid4())
@@ -155,6 +157,8 @@ async def test_orphan_cleanup_recovers_staging_deletion_after_database_finalize_
         storage_backend="local",
         storage_local_path=str(tmp_path / "storage"),
         staging_local_path=str(tmp_path / "staging"),
+        storage_min_free_bytes=0,
+        temporary_min_free_bytes=0,
     )
     incoming_root = Path(settings.staging_local_path) / "incoming"
     ready_root = Path(settings.staging_local_path) / "ready"
@@ -229,6 +233,8 @@ async def test_orphan_cleanup_rechecks_references_after_dry_run_planning(
         storage_backend="local",
         storage_local_path=str(tmp_path / "storage"),
         staging_local_path=str(tmp_path / "staging"),
+        storage_min_free_bytes=0,
+        temporary_min_free_bytes=0,
     )
     Path(settings.storage_local_path).mkdir()
     object_key = str(uuid4())

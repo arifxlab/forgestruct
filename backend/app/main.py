@@ -28,6 +28,7 @@ from backend.app.api.registration_recovery import (
     platform_router as registration_operations_router,
 )
 from backend.app.api.registration_recovery import router as registration_recovery_router
+from backend.app.api.security_audit import router as security_audit_router
 from backend.app.api.storage_operations import router as storage_operations_router
 from backend.app.api.transformation_capabilities import router as transformation_capabilities_router
 from backend.app.api.transformations import router as transformations_router
@@ -40,9 +41,11 @@ from backend.app.api.xlsx_extraction import router as xlsx_extraction_router
 from backend.app.core.config import get_settings
 from backend.app.core.exceptions import register_exception_handlers
 from backend.app.core.lifespan import lifespan
-from backend.app.core.request_body_limit import RequestBodyLimitMiddleware
+from backend.app.core.rate_limit import ApiRateLimiter, ApiRateLimitMiddleware, RequestClass
+from backend.app.core.redis import rate_limit_redis_client
+from backend.app.core.request_body_limit import BodyPace, RequestBodyLimitMiddleware
 from backend.app.core.request_context import RequestContextMiddleware
-from backend.app.core.upload_admission import UploadSlots
+from backend.app.core.transfer_admission import DownloadAdmissionMiddleware, TransferSlots
 
 app = FastAPI(
     title="ForgeStruct API",
@@ -54,7 +57,10 @@ app = FastAPI(
 register_exception_handlers(app)
 
 settings = get_settings()
-app.state.upload_slots = UploadSlots(settings.api_max_concurrent_uploads)
+app.state.upload_slots = TransferSlots(
+    settings.api_max_concurrent_uploads,
+    per_user_limit=settings.api_max_concurrent_uploads_per_user,
+)
 if settings.app_env in {"staging", "production"}:
     app.add_middleware(
         TrustedHostMiddleware,
@@ -65,6 +71,30 @@ app.add_middleware(
     RequestBodyLimitMiddleware,
     max_request_body_bytes=settings.api_max_request_body_bytes,
     max_upload_size_bytes=settings.max_upload_size_bytes,
+    pace=BodyPace(
+        idle_timeout_seconds=settings.api_body_idle_timeout_seconds,
+        grace_seconds=settings.api_body_grace_seconds,
+        min_bytes_per_second=settings.api_body_min_bytes_per_second,
+    ),
+)
+app.add_middleware(
+    DownloadAdmissionMiddleware,
+    slots=TransferSlots(
+        settings.api_max_concurrent_downloads,
+        per_user_limit=settings.api_max_concurrent_downloads_per_user,
+    ),
+)
+app.add_middleware(
+    ApiRateLimitMiddleware,
+    limiter=ApiRateLimiter(
+        rate_limit_redis_client,
+        {
+            RequestClass.READ: settings.api_rate_limit_read_per_minute,
+            RequestClass.WRITE: settings.api_rate_limit_write_per_minute,
+            RequestClass.UPLOAD: settings.api_rate_limit_upload_per_minute,
+            RequestClass.ANONYMOUS: settings.api_rate_limit_anonymous_per_minute,
+        },
+    ),
 )
 app.add_middleware(RequestContextMiddleware)
 
@@ -85,6 +115,7 @@ app.include_router(
     prefix="/platform/file-registrations",
 )
 app.include_router(storage_operations_router, prefix="/platform/storage")
+app.include_router(security_audit_router, prefix="/platform/security")
 app.include_router(project_deletion_router)
 app.include_router(ai_analyses_router, prefix="/ai")
 app.include_router(project_files_router)

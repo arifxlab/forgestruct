@@ -137,6 +137,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
 
     admitted = await admit_ai_analysis(
         db_session,
+        actor_user_id=uuid4(),
         project_id=project_id,
         analysis_type=AIAnalysisKind.PROJECT_INTELLIGENCE,
         source_file_ids=[source_file_id, manifest_id],
@@ -145,6 +146,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     )
     duplicate = await admit_ai_analysis(
         db_session,
+        actor_user_id=uuid4(),
         project_id=project_id,
         analysis_type=AIAnalysisKind.PROJECT_INTELLIGENCE,
         source_file_ids=[source_file_id, manifest_id],
@@ -158,6 +160,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     with pytest.raises(AIAnalysisUsageLimitError):
         await admit_ai_analysis(
             db_session,
+            actor_user_id=uuid4(),
             project_id=project_id,
             analysis_type=AIAnalysisKind.FILE_INTELLIGENCE,
             source_file_ids=[source_file_id],
@@ -167,6 +170,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     with pytest.raises(AIAnalysisIdempotencyConflictError):
         await admit_ai_analysis(
             db_session,
+            actor_user_id=uuid4(),
             project_id=project_id,
             analysis_type=AIAnalysisKind.FILE_INTELLIGENCE,
             source_file_ids=[source_file_id],
@@ -293,6 +297,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     retry_settings = settings.model_copy(update={"ai_max_daily_requests_per_project": 3})
     rate_limited_admission = await admit_ai_analysis(
         db_session,
+        actor_user_id=uuid4(),
         project_id=project_id,
         analysis_type=AIAnalysisKind.FILE_INTELLIGENCE,
         source_file_ids=[manifest_id],
@@ -327,6 +332,7 @@ async def test_ai_analysis_admission_worker_completion_and_fencing(
     await db_session.commit()
     quota_admission = await admit_ai_analysis(
         db_session,
+        actor_user_id=uuid4(),
         project_id=project_id,
         analysis_type=AIAnalysisKind.FILE_INTELLIGENCE,
         source_file_ids=[manifest_id],

@@ -15,6 +15,9 @@ _request_id_context: ContextVar[str | None] = ContextVar(
 _log_context: ContextVar[dict[str, str] | None] = ContextVar(
     "forgestruct_log_context", default=None
 )
+_source_address_context: ContextVar[str | None] = ContextVar(
+    "forgestruct_source_address", default=None
+)
 
 logger = logging.getLogger("forgestruct.requests")
 
@@ -23,6 +26,12 @@ def get_request_id() -> str | None:
     """Return the correlation ID associated with the current request."""
 
     return _request_id_context.get()
+
+
+def get_source_address() -> str | None:
+    """Return the client address that the trusted proxy reported for this request."""
+
+    return _source_address_context.get()
 
 
 def get_log_context() -> dict[str, str]:
@@ -72,6 +81,8 @@ class RequestContextMiddleware:
         request_id = resolve_request_id(scope.get("headers", []))
         token = _request_id_context.set(request_id)
         log_context_token = _log_context.set({})
+        client = scope.get("client")
+        source_token = _source_address_context.set(client[0] if client else None)
 
         method = scope.get("method", "UNKNOWN")
         path = scope.get("path", "/")
@@ -140,3 +151,4 @@ class RequestContextMiddleware:
 
             _request_id_context.reset(token)
             _log_context.reset(log_context_token)
+            _source_address_context.reset(source_token)

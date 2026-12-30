@@ -5,14 +5,19 @@ import os
 
 from backend.app.core.auth import hash_password, normalize_email
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
+from backend.app.models.enums import SecurityAuditAction
 from backend.app.models.user import User
+from backend.app.services.security_audit import record_administration
 
 
 async def create_user() -> str:
     email = normalize_email(os.environ["CREATE_USER_EMAIL"])
     password_hash = await asyncio.to_thread(hash_password, os.environ["CREATE_USER_PASSWORD"])
     async with AsyncSessionFactory() as session, session.begin():
-        session.add(User(email=email, password_hash=password_hash))
+        user = User(email=email, password_hash=password_hash)
+        session.add(user)
+        await session.flush()
+        record_administration(session, SecurityAuditAction.USER_CREATED, target_user_id=user.id)
     return email
 
 

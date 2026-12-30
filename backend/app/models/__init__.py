@@ -33,6 +33,7 @@ from backend.app.models.reconstruction import (
     ReconstructionStageCheckpoint,
 )
 from backend.app.models.registration_event import RegistrationEvent
+from backend.app.models.security_audit_event import SecurityAuditEvent
 from backend.app.models.storage_reconciliation import (
     StorageObjectFinding,
     StorageReconciliationRun,
@@ -55,6 +56,7 @@ __all__ = [
     "AIAnalysis",
     "FileAsset",
     "FileRegistrationOperation",
+    "SecurityAuditEvent",
     "DocxExtraction",
     "DocxExtractionBlock",
     "IngestionBatch",

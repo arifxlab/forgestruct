@@ -6,10 +6,14 @@ from fastapi.exceptions import RequestValidationError
 from starlette.exceptions import HTTPException as StarletteHTTPException
 from starlette.responses import JSONResponse
 
+from backend.app.core.disk_capacity import is_disk_full_error
 from backend.app.core.error_responses import build_error_response
 from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.request_context import get_request_id
+from backend.app.core.security_events import log_refused_status
 from backend.app.schemas.errors import ErrorDetail
+from backend.app.staging.exceptions import StagingError
+from backend.app.storage.local import StorageError
 
 logger = logging.getLogger("forgestruct.exceptions")
 
@@ -24,6 +28,20 @@ class PublicHTTPException(StarletteHTTPException):
     def __init__(self, status_code: int, *, code: str, message: str) -> None:
         super().__init__(status_code=status_code, detail=message)
         self.code = code
+
+
+def insufficient_storage(error: BaseException) -> PublicHTTPException:
+    """Report a full volume as 507, and log it once for the operator."""
+
+    logger.error(
+        "A volume has too little free space",
+        extra={"event": "storage_capacity_exhausted", **describe_exception(error)},
+    )
+    return PublicHTTPException(
+        507,
+        code="insufficient_storage",
+        message="The server has too little free storage for this request.",
+    )
 
 
 def _safe_http_error_message(status_code: int) -> str:
@@ -43,6 +61,8 @@ def register_exception_handlers(app: FastAPI) -> None:
         request: Request,
         exc: StarletteHTTPException,
     ) -> JSONResponse:
+        log_refused_status(exc.status_code, method=request.method, path=request.url.path)
+
         if isinstance(exc, PublicHTTPException):
             return build_error_response(
                 status_code=exc.status_code,
@@ -57,6 +77,7 @@ def register_exception_handlers(app: FastAPI) -> None:
             403: "forbidden",
             404: "resource_not_found",
             405: "method_not_allowed",
+            408: "request_timeout",
             409: "conflict",
             413: "payload_too_large",
             415: "unsupported_media_type",
@@ -96,6 +117,20 @@ def register_exception_handlers(app: FastAPI) -> None:
             message="The submitted request contains invalid data.",
             request_id=get_request_id(),
             details=details,
+        )
+
+    @app.exception_handler(OSError)
+    @app.exception_handler(StagingError)
+    @app.exception_handler(StorageError)
+    async def handle_storage_exception(request: Request, exc: Exception) -> JSONResponse:
+        if not is_disk_full_error(exc):
+            raise exc
+        failure = insufficient_storage(exc)
+        return build_error_response(
+            status_code=failure.status_code,
+            code=failure.code,
+            message=failure.detail,
+            request_id=get_request_id(),
         )
 
     @app.exception_handler(Exception)

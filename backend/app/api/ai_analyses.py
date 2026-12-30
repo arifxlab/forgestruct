@@ -94,6 +94,7 @@ async def submit_ai_analysis(
     project_id: UUID,
     request: AIAnalysisAdmissionRequest,
     _writer_role: Annotated[WorkspaceRole, Depends(require_project_writer)],
+    user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
     settings: Annotated[Settings, Depends(get_settings)],
     idempotency_key: Annotated[
@@ -109,6 +110,7 @@ async def submit_ai_analysis(
             source_file_ids=request.source_file_ids,
             idempotency_key=idempotency_key or uuid4().hex,
             settings=settings,
+            actor_user_id=user.id,
         )
     except AIAnalysisUnavailableError:
         raise HTTPException(

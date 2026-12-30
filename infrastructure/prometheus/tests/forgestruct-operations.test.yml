@@ -266,3 +266,57 @@ tests:
               summary: A processing operation ran out of attempts.
               description: >-
                 A processing operation used its last attempt in the past 24 hours and waits for a person.
+
+  - name: "a volume at its reserve fires after two minutes and clears when space is freed"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_volume_free_bytes{volume="storage"}'
+        values: '1073741825 1073741824x3 2147483648x2'
+      - series: 'forgestruct_volume_reserve_bytes{volume="storage"}'
+        values: '1073741824x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ForgeStructVolumeFull
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ForgeStructVolumeFull
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              volume: storage
+            exp_annotations:
+              summary: The storage volume has reached its reserve.
+              description: >-
+                Only 1GiB are free on the storage volume. New writes are refused until space is freed or added.
+      - eval_time: 5m
+        alertname: ForgeStructVolumeFull
+        exp_alerts: []
+
+  - name: "a volume with less than a tenth free warns after 15 minutes, except the temporary one"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_volume_free_bytes{volume="staging"}'
+        values: '5x16 10x5'
+      - series: 'forgestruct_volume_total_bytes{volume="staging"}'
+        values: '100x21'
+      - series: 'forgestruct_volume_free_bytes{volume="temporary"}'
+        values: '5x21'
+      - series: 'forgestruct_volume_total_bytes{volume="temporary"}'
+        values: '100x21'
+    alert_rule_test:
+      - eval_time: 14m
+        alertname: ForgeStructVolumeAlmostFull
+        exp_alerts: []
+      - eval_time: 15m
+        alertname: ForgeStructVolumeAlmostFull
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              volume: staging
+            exp_annotations:
+              summary: The staging volume is almost full.
+              description: >-
+                5% of the staging volume is free.
+      - eval_time: 18m
+        alertname: ForgeStructVolumeAlmostFull
+        exp_alerts: []

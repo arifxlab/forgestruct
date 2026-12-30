@@ -1,6 +1,7 @@
 import asyncio
 import os
 import stat
+import tempfile
 from dataclasses import asdict
 from datetime import timedelta
 from pathlib import Path
@@ -14,7 +15,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.authorization import require_platform_operator
-from backend.app.core.config import get_settings
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.disk_capacity import measure_volume
 from backend.app.core.logging import get_logger
 from backend.app.core.redis import redis_client
 from backend.app.db.session import AsyncSessionFactory, engine
@@ -190,6 +192,24 @@ def _check_storage(settings: Any) -> None:
             raise OSError("Configured storage directory is unavailable.") from error
         if not stat.S_ISDIR(path_stat.st_mode) or not os.access(path, os.R_OK | os.W_OK | os.X_OK):
             raise OSError("Configured storage directory is unavailable.")
+
+
+def _measure_volumes(settings: Settings) -> dict[str, dict[str, int]]:
+    """Measure the volumes that this API process writes to, leaving out an unreadable one."""
+
+    volumes = {}
+    for name, path, reserve_bytes in (
+        ("staging", settings.staging_local_path, settings.storage_min_free_bytes),
+        ("storage", settings.storage_local_path, settings.storage_min_free_bytes),
+        ("temporary", tempfile.gettempdir(), settings.temporary_min_free_bytes),
+    ):
+        try:
+            space = measure_volume(path)
+        except OSError as error:
+            _log_dependency_failure(f"{name}_volume", error)
+            continue
+        volumes[name] = {**asdict(space), "reserve_bytes": reserve_bytes}
+    return volumes
 
 
 def _duration_metrics(rows: tuple[float | None, int]) -> dict[str, float | int | None]:
@@ -432,6 +452,20 @@ def _prometheus_metrics_text(snapshot: dict[str, Any]) -> str:
         "Stored objects of discarded registrations that are not yet confirmed deleted.",
         [({}, int(snapshot["discarded_registration_objects"]))],
     )
+    for field, help_text in (
+        ("total_bytes", "Size of a volume that the API writes to."),
+        ("free_bytes", "Free space of a volume that the API writes to."),
+        ("reserve_bytes", "Free space below which writes to the volume are refused."),
+    ):
+        _append_prometheus_metric(
+            lines,
+            f"forgestruct_volume_{field}",
+            help_text,
+            [
+                ({"volume": volume}, measured[field])
+                for volume, measured in sorted(snapshot["volumes"].items())
+            ],
+        )
     reconciliation = snapshot["storage_reconciliation"]
     run_age = reconciliation["last_run_age_seconds"]
     _append_prometheus_metric(
@@ -534,6 +568,7 @@ async def metrics_snapshot(
                 "oldest_pending_age_seconds": staging_cleanup.oldest_age_seconds,
             },
             "discarded_registration_objects": discarded_objects,
+            "volumes": await asyncio.to_thread(_measure_volumes, settings),
             "storage_reconciliation": {
                 "last_run_age_seconds": reconciliation.last_run_age_seconds,
                 "open_findings": reconciliation.open_findings,

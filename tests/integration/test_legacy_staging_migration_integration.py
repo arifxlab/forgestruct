@@ -10,6 +10,7 @@ from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
 from dataclasses import dataclass, field
 from datetime import timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import httpx
@@ -17,6 +18,7 @@ import pytest
 import pytest_asyncio
 from alembic import command
 from alembic.config import Config
+from backend.app.core.auth import get_current_user
 from backend.app.core.authorization import require_file_asset_writer
 from backend.app.core.config import Settings, get_settings
 from backend.app.db.session import get_db_session
@@ -326,6 +328,7 @@ class LegacyDatabase:
 
         original_overrides = app.dependency_overrides.copy()
         app.dependency_overrides[get_db_session] = session
+        app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=uuid4())
         app.dependency_overrides[require_file_asset_writer] = lambda: WorkspaceRole.ADMIN
         try:
             async with httpx.AsyncClient(
@@ -717,7 +720,7 @@ async def test_concurrent_deletions_of_an_old_file_share_one_purge_and_one_inten
 
     async def delete() -> UUID:
         async with legacy.sessions() as session:
-            return (await request_file_deletion(session, asset_id)).id
+            return (await request_file_deletion(session, asset_id, actor_user_id=uuid4())).id
 
     async with asyncio.timeout(60):
         purge_ids = await asyncio.gather(*(delete() for _ in range(8)))
@@ -772,7 +775,7 @@ async def test_failed_deletion_of_an_old_file_changes_nothing_and_can_be_retried
         )
     async with legacy.sessions() as session:
         with pytest.raises(IntegrityError, match="injected_failure"):
-            await request_file_deletion(session, asset_id)
+            await request_file_deletion(session, asset_id, actor_user_id=uuid4())
     assert set(await legacy.staging_intents(operation_id)) == {"staging_ready"}
     assert await legacy.storage.exists(str(operation_id))
     async with legacy.engine.begin() as connection:
@@ -812,6 +815,12 @@ async def test_old_file_deletion_survives_repeated_migration(legacy: LegacyDatab
 
     assert (await legacy.delete_file(first_asset)).status_code == 202
     accepted = await legacy.staging_intents(first_operation)
+    # The deletion is on the audit trail, which a downgrade never drops. This is the documented way.
+    with pytest.raises(RuntimeError, match="Refusing to drop recorded security audit events"):
+        await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL, downgrade=True)
+    async with legacy.engine.begin() as connection:
+        await connection.execute(text("ALTER TABLE security_audit_events DISABLE TRIGGER USER"))
+        await connection.execute(text("DELETE FROM security_audit_events"))
     await legacy.migrate(BEFORE_LEGACY_STAGING_BACKFILL, downgrade=True)
     await legacy.migrate("head")
     await legacy.migrate("head")
@@ -934,7 +943,7 @@ async def test_current_registrations_keep_strict_deletion_coverage(legacy: Legac
         )
     async with legacy.sessions() as session:
         with pytest.raises(FileDeletionIntentCoverageError):
-            await request_file_deletion(session, damaged_asset)
+            await request_file_deletion(session, damaged_asset, actor_user_id=uuid4())
     assert set(await legacy.staging_intents(damaged_key)) == {"staging_ready"}
 
 
@@ -943,7 +952,7 @@ async def test_project_with_an_old_file_can_be_deleted(legacy: LegacyDatabase) -
     operation_id, asset_id = await legacy.add_stored_file(leftover_incoming=True)
     await legacy.migrate("head")
     async with legacy.sessions() as session:
-        await request_project_deletion(session, legacy.project_id)
+        await request_project_deletion(session, legacy.project_id, actor_user_id=uuid4())
     project_claim = await legacy.claim(ProcessingOperationType.PROJECT_PURGE)
 
     with pytest.raises(ProjectPurgePendingError):
@@ -1071,7 +1080,7 @@ async def test_concurrent_deletion_and_staging_recovery_stay_consistent(
 
     async def delete(asset_id: UUID) -> UUID:
         async with legacy.sessions() as session:
-            return (await request_file_deletion(session, asset_id)).id
+            return (await request_file_deletion(session, asset_id, actor_user_id=uuid4())).id
 
     async with asyncio.timeout(60):
         deletions = asyncio.gather(*(delete(asset_id) for _, asset_id in files for _ in range(2)))
@@ -1299,7 +1308,7 @@ async def test_deletion_that_adds_the_missing_record_takes_the_quota_lock(
 
     async def delete() -> None:
         async with legacy.sessions() as session:
-            await request_file_deletion(session, asset_id)
+            await request_file_deletion(session, asset_id, actor_user_id=uuid4())
 
     async with legacy.engine.connect() as holder:
         transaction = await holder.begin()
@@ -1369,7 +1378,7 @@ async def test_recovery_and_deletion_of_the_same_files_do_not_deadlock(
 
     async def delete(asset_id: UUID) -> None:
         async with legacy.sessions() as session:
-            await request_file_deletion(session, asset_id)
+            await request_file_deletion(session, asset_id, actor_user_id=uuid4())
 
     async with asyncio.timeout(60):
         recoveries = asyncio.gather(*(legacy.recover() for _ in range(3)))
@@ -1519,7 +1528,7 @@ async def test_project_deletion_removes_the_leftover_of_an_unfinished_old_regist
     legacy.leave_incoming_link(operation_id)
     await legacy.migrate("head")
     async with legacy.sessions() as session:
-        await request_project_deletion(session, legacy.project_id)
+        await request_project_deletion(session, legacy.project_id, actor_user_id=uuid4())
     claim = await legacy.claim(ProcessingOperationType.PROJECT_PURGE)
 
     await purge_project(claim, legacy.sessions, legacy.settings)
@@ -1607,7 +1616,7 @@ async def test_project_deletion_removes_batches_events_and_quarantined_content(
             {"id": operation_id, "project_id": legacy.project_id},
         )
     async with legacy.sessions() as session:
-        await request_project_deletion(session, legacy.project_id)
+        await request_project_deletion(session, legacy.project_id, actor_user_id=uuid4())
     claim = await legacy.claim(ProcessingOperationType.PROJECT_PURGE)
 
     await purge_project(claim, legacy.sessions, legacy.settings)

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import TypeVar
 from uuid import UUID
 
+from backend.app.core.disk_capacity import require_free_space
 from backend.app.core.logging import get_logger
 from backend.app.filesystem_gates import (
     FileSystemGate,
@@ -32,7 +33,8 @@ _T = TypeVar("_T")
 class LocalDurableStaging:
     """Durable local filesystem implementation of the staging protocol."""
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(self, root: str | Path, *, min_free_bytes: int = 0) -> None:
+        self._min_free_bytes = min_free_bytes
         self._root = Path(root).expanduser().resolve()
         self._incoming = self._root / "incoming"
         self._ready = self._root / "ready"
@@ -134,6 +136,7 @@ class LocalDurableStaging:
         flags |= getattr(os, "O_BINARY", 0)
 
         try:
+            require_free_space(self._root, needed_bytes=0, reserve_bytes=self._min_free_bytes)
             descriptor = os.open(incoming_path, flags, 0o600)
         except FileExistsError as exc:
             raise StagingObjectAlreadyExistsError(

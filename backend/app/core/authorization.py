@@ -11,6 +11,7 @@ from backend.app.core.auth import (
     release_auth_connection,
 )
 from backend.app.core.request_context import set_log_context
+from backend.app.core.security_events import log_security_event
 from backend.app.models.enums import FileAssetStatus, ProjectStatus, WorkspaceRole
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
@@ -24,6 +25,13 @@ def _not_found() -> HTTPException:
         status_code=status.HTTP_404_NOT_FOUND,
         detail="Resource not found.",
     )
+
+
+def _not_visible() -> HTTPException:
+    """Answer like a missing resource, but record that this user may not see it, if it exists."""
+
+    log_security_event("authorization_denied", outcome="not_visible")
+    return _not_found()
 
 
 def _forbidden() -> HTTPException:
@@ -65,7 +73,7 @@ async def _project_role(
     ).one_or_none()
     await release_auth_connection(session)
     if row is None:
-        raise _not_found()
+        raise _not_visible()
     workspace_id, role, project_status = row
     set_log_context(workspace_id=str(workspace_id), project_id=str(project_id))
     return workspace_id, role, project_status
@@ -112,7 +120,7 @@ async def require_project_manager(
     ).one_or_none()
     await release_auth_connection(session)
     if row is None:
-        raise _not_found()
+        raise _not_visible()
     workspace_id, role = row
     set_log_context(workspace_id=str(workspace_id), project_id=str(project_id))
     if role not in {WorkspaceRole.OWNER, WorkspaceRole.ADMIN}:
@@ -133,7 +141,7 @@ async def require_workspace_reader(
     )
     await release_auth_connection(session)
     if role is None:
-        raise _not_found()
+        raise _not_visible()
     set_log_context(workspace_id=str(workspace_id))
     _check_read(role)
     return role
@@ -160,7 +168,7 @@ async def _asset_role(
     ).one_or_none()
     await release_auth_connection(session)
     if row is None:
-        raise _not_found()
+        raise _not_visible()
     project_id, workspace_id, role, asset_status, project_status = row
     set_log_context(
         workspace_id=str(workspace_id),
@@ -240,7 +248,7 @@ async def require_processing_operation_reader(
     ).one_or_none()
     await release_auth_connection(session)
     if row is None:
-        raise _not_found()
+        raise _not_visible()
     file_asset_id, project_id, workspace_id, role = row
     set_log_context(
         workspace_id=str(workspace_id),
@@ -265,7 +273,7 @@ async def require_workspace_manager(
     )
     await release_auth_connection(session)
     if role is None:
-        raise _not_found()
+        raise _not_visible()
     set_log_context(workspace_id=str(workspace_id))
     if role not in {WorkspaceRole.OWNER, WorkspaceRole.ADMIN}:
         raise _forbidden()

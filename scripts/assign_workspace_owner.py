@@ -6,10 +6,11 @@ from uuid import UUID
 
 from backend.app.core.auth import hash_password, normalize_email
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
-from backend.app.models.enums import WorkspaceRole
+from backend.app.models.enums import SecurityAuditAction, WorkspaceRole
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.security_audit import record_administration
 from sqlalchemy import func, select
 
 
@@ -38,6 +39,7 @@ async def assign_workspace_owner(
             user = User(email=normalized_email, password_hash=password_hash, is_active=True)
             session.add(user)
             await session.flush()
+            record_administration(session, SecurityAuditAction.USER_CREATED, target_user_id=user.id)
             created_user = True
 
         if not user.is_active:
@@ -52,6 +54,13 @@ async def assign_workspace_owner(
             .with_for_update()
         )
         if membership is None:
+            record_administration(
+                session,
+                SecurityAuditAction.WORKSPACE_MEMBER_ADDED,
+                workspace_id=workspace_id,
+                target_user_id=user.id,
+                new_role=WorkspaceRole.OWNER,
+            )
             session.add(
                 WorkspaceMembership(
                     workspace_id=workspace_id,
@@ -59,7 +68,15 @@ async def assign_workspace_owner(
                     role=WorkspaceRole.OWNER,
                 )
             )
-        else:
+        elif membership.role != WorkspaceRole.OWNER:
+            record_administration(
+                session,
+                SecurityAuditAction.WORKSPACE_MEMBER_ROLE_CHANGED,
+                workspace_id=workspace_id,
+                target_user_id=user.id,
+                previous_role=membership.role,
+                new_role=WorkspaceRole.OWNER,
+            )
             membership.role = WorkspaceRole.OWNER
 
     return normalized_email, created_user

@@ -185,6 +185,8 @@ def test_storage_probe_rejects_missing_configured_directory_without_creating_it(
         storage_backend="local",
         storage_local_path=missing_storage,
         staging_local_path=existing_staging,
+        storage_min_free_bytes=0,
+        temporary_min_free_bytes=0,
     )
 
     with pytest.raises(OSError, match="Configured storage directory is unavailable"):
@@ -243,6 +245,7 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
             "oldest_pending_age_seconds": 712.5,
         },
         "discarded_registration_objects": 5,
+        "volumes": {"storage": {"total_bytes": 1000, "free_bytes": 400, "reserve_bytes": 100}},
         "storage_reconciliation": {
             "last_run_age_seconds": 60.5,
             "open_findings": {"missing_object": 2, "cleanup_failed": 0},
@@ -300,6 +303,9 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
     assert "forgestruct_registration_staging_cleanup_pending 3" in text
     assert "forgestruct_registration_staging_cleanup_oldest_age_seconds 712.5" in text
     assert "forgestruct_discarded_registration_objects_pending 5" in text
+    assert 'forgestruct_volume_total_bytes{volume="storage"} 1000' in text
+    assert 'forgestruct_volume_free_bytes{volume="storage"} 400' in text
+    assert 'forgestruct_volume_reserve_bytes{volume="storage"} 100' in text
     assert "forgestruct_storage_reconciliation_last_run_age_seconds 60.5" in text
     assert 'forgestruct_storage_findings_open{kind="missing_object"} 2' in text
     assert "private-worker-id" not in text

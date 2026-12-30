@@ -2,10 +2,12 @@ import hashlib
 from collections.abc import AsyncGenerator
 from io import BytesIO
 from pathlib import Path
+from types import SimpleNamespace
 from uuid import UUID, uuid4
 
 import pytest
 from backend.app.api.file_registration import get_staging_backend
+from backend.app.core.auth import get_current_user
 from backend.app.core.authorization import (
     require_file_asset_reader,
     require_file_asset_writer,
@@ -120,6 +122,7 @@ async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
             yield session
 
     app.dependency_overrides[get_db_session] = override_db_session
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=uuid4())
     app.dependency_overrides[require_file_asset_reader] = lambda: None
     app.dependency_overrides[require_file_asset_writer] = lambda: None
     app.dependency_overrides[require_project_reader] = lambda: None
@@ -364,6 +367,7 @@ async def test_pdf_upload_registration_extraction_and_purge_api_lifecycle(
 
     finally:
         app.dependency_overrides.pop(get_db_session, None)
+        app.dependency_overrides.pop(get_current_user, None)
         app.dependency_overrides.pop(require_file_asset_reader, None)
         app.dependency_overrides.pop(require_file_asset_writer, None)
         app.dependency_overrides.pop(require_project_reader, None)

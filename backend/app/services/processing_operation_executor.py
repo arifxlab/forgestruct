@@ -19,6 +19,7 @@ from backend.app.ai.analysis import (
 )
 from backend.app.ai.providers.base import AIProviderError
 from backend.app.core.config import Settings
+from backend.app.core.disk_capacity import is_disk_full_error
 from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
@@ -260,6 +261,12 @@ def _classify_failure(
             ProcessingFailureDisposition.RETRYABLE,
             "PROJECT_STORAGE_USAGE_UNVERIFIED",
             "Project storage usage could not be verified and will be retried.",
+        )
+    if is_disk_full_error(error):
+        return (
+            ProcessingFailureDisposition.RETRYABLE,
+            "STORAGE_CAPACITY_UNAVAILABLE",
+            "The server has too little free storage. The operation will be retried.",
         )
     if isinstance(error, TransformationProcessOverloadedError):
         return (

@@ -75,6 +75,12 @@ def isolated_environment(
         TEST_CELERY_RESULT_BACKEND=redis_url(5),
         FORGESTRUCT_DISPOSABLE_DATABASE_URL=database_url(LIFECYCLE_DATABASE),
         MIGRATION_TEST_ADMIN_URL=database_url("postgres"),
+        # Test clients share one address and few users, and send far more than any person. The limit
+        # itself still runs on every request; its tests use limiters of their own.
+        API_RATE_LIMIT_READ_PER_MINUTE="1000000",
+        API_RATE_LIMIT_WRITE_PER_MINUTE="1000000",
+        API_RATE_LIMIT_UPLOAD_PER_MINUTE="1000000",
+        API_RATE_LIMIT_ANONYMOUS_PER_MINUTE="1000000",
     )
     return environment
 

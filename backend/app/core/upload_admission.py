@@ -1,8 +1,9 @@
 """Admission control that runs before an upload's body is read."""
 
-import asyncio
-from collections.abc import AsyncIterator, Callable, Coroutine
-from contextlib import AsyncExitStack, asynccontextmanager
+from collections.abc import Callable, Coroutine
+from contextlib import AsyncExitStack
+from pathlib import Path
+from tempfile import gettempdir
 from typing import Annotated, Any
 
 from fastapi import Depends, HTTPException, Request, Response, status
@@ -11,41 +12,39 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.routing import APIRoute
 
 from backend.app.core.authorization import require_project_writer
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.disk_capacity import is_disk_full_error, require_free_space
+from backend.app.core.exceptions import insufficient_storage
+from backend.app.core.rate_limit import identify_request
+from backend.app.core.transfer_admission import (
+    RETRY_AFTER_SECONDS,
+    TransferSlots,
+    TransferSlotsBusyError,
+)
+from backend.app.filesystem_gates import run_blocking_to_completion
 from backend.app.models.enums import WorkspaceRole
-
-_RETRY_AFTER_SECONDS = 30
-
-
-class UploadSlots:
-    """Bound how many uploads this process spools to temporary storage at once."""
-
-    def __init__(self, limit: int, *, wait_seconds: float = 15) -> None:
-        self._slots = asyncio.Semaphore(limit)
-        self._wait_seconds = wait_seconds
-
-    @asynccontextmanager
-    async def hold(self) -> AsyncIterator[None]:
-        """Hold one slot, waiting briefly for a busy one before refusing the upload."""
-
-        try:
-            async with asyncio.timeout(self._wait_seconds):
-                await self._slots.acquire()
-        except TimeoutError:
-            raise HTTPException(
-                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
-                detail="Too many uploads are in progress.",
-                headers={"Retry-After": str(_RETRY_AFTER_SECONDS)},
-            ) from None
-        try:
-            yield
-        finally:
-            self._slots.release()
 
 
 async def _authorize_upload(
+    settings: Annotated[Settings, Depends(get_settings)],
     _role: Annotated[WorkspaceRole, Depends(require_project_writer)],
 ) -> None:
-    """Declare what an upload must satisfy before its body is read."""
+    """Declare what an upload must satisfy before its body is read. Only solved, never called."""
+
+
+def _require_upload_space(settings: Settings, declared_bytes: int) -> None:
+    """Refuse an upload that the spool or the staging volume has no room for."""
+
+    require_free_space(
+        gettempdir(),
+        needed_bytes=declared_bytes,
+        reserve_bytes=settings.temporary_min_free_bytes,
+    )
+    require_free_space(
+        Path(settings.staging_local_path),
+        needed_bytes=declared_bytes,
+        reserve_bytes=settings.storage_min_free_bytes,
+    )
 
 
 class ProjectUploadRoute(APIRoute):
@@ -72,8 +71,28 @@ class ProjectUploadRoute(APIRoute):
             if solved.errors:
                 raise RequestValidationError(solved.errors)
 
-            slots: UploadSlots = request.app.state.upload_slots
-            async with slots.hold():
-                return await handle_upload(request)
+            slots: TransferSlots = request.app.state.upload_slots
+            settings: Settings = solved.values["settings"]
+            # The body limit has already refused a malformed or oversized length. A client that
+            # declares none may send as much as the limit allows.
+            declared = request.headers.get("content-length")
+            declared_bytes = int(declared) if declared else settings.max_upload_size_bytes
+            try:
+                async with slots.hold(identify_request(request.scope).key):
+                    await run_blocking_to_completion(
+                        _require_upload_space, settings, declared_bytes
+                    )
+                    return await handle_upload(request)
+            except TransferSlotsBusyError:
+                raise HTTPException(
+                    status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                    detail="Too many uploads are in progress.",
+                    headers={"Retry-After": str(RETRY_AFTER_SECONDS)},
+                ) from None
+            except Exception as error:
+                # FastAPI reports any failure to spool the body as 400, also a full disk.
+                if is_disk_full_error(error):
+                    raise insufficient_storage(error) from error
+                raise
 
         return authorize_then_handle

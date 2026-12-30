@@ -864,7 +864,7 @@ async def _request_child_asset_purges(
 ) -> None:
     for asset_id in sorted(asset_ids):
         async with session_factory() as session:
-            await request_file_deletion(session, asset_id)
+            await request_file_deletion(session, asset_id, actor_user_id=None)
 
 
 async def _project_intents(

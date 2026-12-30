@@ -10,6 +10,7 @@ from backend.app.models.enums import (
     MalwareScanStatus,
     ProcessingOperationStatus,
     ProcessingOperationType,
+    SecurityAuditAction,
     StorageWriteIntentObjectKind,
     StorageWriteIntentState,
 )
@@ -19,6 +20,7 @@ from backend.app.models.mixins import FileInspectionMixin
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.xlsx_csv_transformation import XlsxCsvTransformation
+from backend.app.services.security_audit import record_user_action
 from backend.app.services.staging_quota import lock_staging_accounting
 
 _PURGE_OPERATION_KEY = "file-purge-v1"
@@ -278,8 +280,14 @@ async def _verify_intent_coverage(
 async def request_file_deletion(
     session: AsyncSession,
     file_asset_id: UUID,
+    *,
+    actor_user_id: UUID | None,
 ) -> ProcessingOperation:
-    """Atomically tombstone a file and its live generated outputs."""
+    """Atomically tombstone a file and its live generated outputs.
+
+    The actor is None only when a project purge removes the files of a project. The audit trail
+    already holds the request that deleted that project.
+    """
 
     if session.in_transaction():
         raise FileDeletionTransactionError("File deletion requires ownership of the transaction.")
@@ -333,6 +341,14 @@ async def request_file_deletion(
                     status=ProcessingOperationStatus.PENDING,
                 )
                 session.add(operation)
+                if actor_user_id is not None:
+                    record_user_action(
+                        session,
+                        SecurityAuditAction.FILE_DELETION_REQUESTED,
+                        actor_user_id=actor_user_id,
+                        project_id=root.project_id,
+                        file_asset_id=root.id,
+                    )
                 await session.flush()
 
                 processing_operations = list(
