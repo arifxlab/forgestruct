@@ -12,6 +12,7 @@ import backend.app.models.file_registration_operation  # noqa: F401
 import backend.app.models.ingestion_batch  # noqa: F401
 import backend.app.models.pdf_extraction  # noqa: F401
 import backend.app.models.processing_operation  # noqa: F401
+import backend.app.models.processing_operation_event  # noqa: F401
 import backend.app.models.processing_worker  # noqa: F401
 import backend.app.models.project  # noqa: F401
 import backend.app.models.reconstruction  # noqa: F401

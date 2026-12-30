@@ -1,5 +1,7 @@
 # M7 Asynchronous Processing Closeout
 
+> This is the record of the earlier M7 reliability work. [`M7_EXIT_CRITERIA.md`](M7_EXIT_CRITERIA.md) holds the current criteria. Since then, the metrics also cover unfinished operations older than 30 days, retries and recoveries are audited, and alert rules exist.
+
 M7 strengthens the existing PostgreSQL-backed registration and processing workers without adding a task broker or service boundary. PostgreSQL remains the source of truth for operation status, attempt history, retry schedules, leases, fencing generations, and worker-process liveness.
 
 ## Implemented

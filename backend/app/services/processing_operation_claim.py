@@ -12,6 +12,7 @@ from backend.app.models.enums import (
     FileAssetStatus,
     ModernizationOutcome,
     ModernizationRunStatus,
+    ProcessingOperationEventAction,
     ProcessingOperationStatus,
     ProcessingOperationType,
     ProjectStatus,
@@ -22,6 +23,10 @@ from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import ModernizationRun, ReconstructionJob
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.processing_operation_events import (
+    OperationStateBefore,
+    record_processing_operation_event,
+)
 
 logger = get_logger(__name__)
 
@@ -61,6 +66,33 @@ def _validate_claim_input(
         raise ProcessingClaimConfigurationError("Maximum attempts must be greater than zero.")
 
     return normalized_worker_id
+
+
+def _record_automatic_recovery(
+    session: AsyncSession,
+    operation: ProcessingOperation,
+    *,
+    before: OperationStateBefore,
+    occurred_at: datetime,
+) -> None:
+    exhausted = operation.status == ProcessingOperationStatus.NEEDS_ATTENTION
+    record_processing_operation_event(
+        session,
+        operation,
+        action=(
+            ProcessingOperationEventAction.ATTEMPTS_EXHAUSTED
+            if exhausted
+            else ProcessingOperationEventAction.LEASE_RECLAIMED
+        ),
+        before=before,
+        actor_user_id=None,
+        reason=(
+            "No attempts were left when a worker tried to claim the operation."
+            if exhausted
+            else "The lease expired before its worker finished."
+        ),
+        occurred_at=occurred_at,
+    )
 
 
 async def claim_next_processing_operation(
@@ -271,6 +303,7 @@ async def claim_next_processing_operation(
                     excluded_operation_ids.add(candidate.id)
                     continue
 
+                before = OperationStateBefore.of(operation)
                 recovered_expired_lease = operation.status == ProcessingOperationStatus.PROCESSING
                 if recovered_expired_lease:
                     operation.recovery_count += 1
@@ -305,6 +338,9 @@ async def claim_next_processing_operation(
                             "error_code": "PROCESSING_ATTEMPTS_EXHAUSTED",
                         },
                     )
+                    _record_automatic_recovery(
+                        session, operation, before=before, occurred_at=database_now
+                    )
                     await session.flush()
                     continue
 
@@ -321,6 +357,10 @@ async def claim_next_processing_operation(
                 run.attempt_count = operation.attempt_count
                 run.last_error_code = None
                 run.last_error = None
+                if recovered_expired_lease:
+                    _record_automatic_recovery(
+                        session, operation, before=before, occurred_at=database_now
+                    )
                 await session.flush()
 
                 if recovered_expired_lease:
@@ -391,6 +431,7 @@ async def claim_next_processing_operation(
                     "Database clock returned no timestamp while claiming an operation."
                 )
 
+            before = OperationStateBefore.of(operation)
             recovered_expired_lease = operation.status == ProcessingOperationStatus.PROCESSING
             if recovered_expired_lease:
                 operation.recovery_count += 1
@@ -420,6 +461,9 @@ async def claim_next_processing_operation(
                         "error_code": "PROCESSING_ATTEMPTS_EXHAUSTED",
                     },
                 )
+                _record_automatic_recovery(
+                    session, operation, before=before, occurred_at=database_now
+                )
                 await session.flush()
                 continue
 
@@ -432,6 +476,10 @@ async def claim_next_processing_operation(
             operation.next_attempt_at = None
             operation.last_attempt_started_at = database_now
             operation.last_attempt_finished_at = None
+            if recovered_expired_lease:
+                _record_automatic_recovery(
+                    session, operation, before=before, occurred_at=database_now
+                )
             await session.flush()
 
             if recovered_expired_lease:

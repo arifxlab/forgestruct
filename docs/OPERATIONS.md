@@ -107,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current verified Alembic head is `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). It follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current Alembic head is `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale; read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade. It follows `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Logical storage quotas
 
@@ -361,10 +361,50 @@ Apply Alembic migrations before starting API or worker processes; workers do not
 
 - `GET /health/live` is liveness only and does not query external dependencies.
 - `GET /health/ready` checks PostgreSQL, Redis, and local permanent/staging storage with bounded timeouts. Its response reports only `available`/`unavailable` statuses; it does not return connection details or secrets. A configured non-local permanent storage backend is reported unavailable because no such backend is implemented.
-- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, oldest pending/retry age, average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
-- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. A scraper must authenticate with a protected operator credential, and this operational endpoint should also be restricted at network ingress.
+- `GET /health/metrics` requires the explicit platform-operator capability; workspace roles alone are insufficient. It exposes system-wide aggregates, not tenant data: registration/processing counts by status, retry counts, the complete backlog of each queue (`operation_backlog`), average recorded attempt duration and sample count, expired processing leases, the pending registration staging-cleanup count and oldest age, and worker-process readiness/staleness by type with recent heartbeat ages.
+- `GET /health/metrics/prometheus` requires the same platform-operator capability and returns Prometheus text exposition format `0.0.4` for the complete backlog, operation aggregates, the registration staging-cleanup backlog, and worker active/stale/state counts. Unlike the JSON diagnostics, it omits per-worker heartbeat ages. The output uses only operation type, status, worker type, and worker state labels; it never includes worker IDs or tenant identifiers. Restrict this endpoint at the network ingress as well. Do not give a scraper an operator token: it could also retry and recover operations. [`M11_PRODUCTION_READINESS.md`](M11_PRODUCTION_READINESS.md#metrics-collection-and-alert-delivery) describes the credential a deployment needs.
 
-Metrics are calculated on request from operations created in a fixed rolling 30-day window, using indexed `created_at` columns; older operation history is excluded. Status counts and retry totals cover operations created in that window. Oldest pending/retry age is measured from the oldest qualifying creation timestamp; duration averages include only rows with both attempt timestamps, and crashed/recovered attempts are excluded. Expired processing leases are counted only for operations created in the window. Prometheus values are gauges over this rolling window, not monotonically increasing counters; worker gauges report the current bounded registry snapshot. The application does not configure scrape targets, retain external time series, or provide alert rules; production monitoring and alerting remain operator responsibilities. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
+Metrics are calculated on request, and every value is a gauge. There are two kinds:
+
+- **Throughput** covers operations created in the last 30 days: status counts, retry totals, and attempt durations. The names end in `_30d`. Duration averages include only rows with both attempt timestamps, so crashed and recovered attempts are excluded.
+- **Unfinished work** covers every operation, however old. An age is absent when no operation is in that state.
+
+| Prometheus metric | Meaning |
+|---|---|
+| `forgestruct_operations_active{operation_type,status}` | Pending, processing, and retry-wait operations |
+| `forgestruct_oldest_pending_operation_age_seconds` | Time since the oldest pending or retry-wait operation was created |
+| `forgestruct_oldest_claimable_operation_age_seconds` | Longest time an operation has been ready to claim: pending, or with a retry that is due |
+| `forgestruct_operation_retries_due`, `forgestruct_oldest_due_retry_age_seconds` | Retries whose time has come, and how long the oldest has waited since |
+| `forgestruct_oldest_active_attempt_age_seconds` | Time since the oldest unfinished attempt started |
+| `forgestruct_operation_expired_leases` | Processing operations whose lease expired and was not reclaimed yet. It replaces `forgestruct_processing_expired_leases_30d`. |
+| `forgestruct_active_attempts_without_live_worker` | Attempts with a valid lease whose worker has no fresh heartbeat |
+| `forgestruct_operations_needs_attention`, `forgestruct_operations_exhausted` | Operations that wait for a person, and those of them without attempts left |
+| `forgestruct_newest_exhausted_operation_age_seconds` | Time since an operation last ran out of attempts |
+| `forgestruct_worker_processes_active{worker_type}` | Workers with a fresh `ready` heartbeat |
+
+`operation_type` is `registration` or `processing`. The JSON fields `oldest_pending_age_seconds` and `expired_processing_leases` also cover every operation now.
+
+### Alert rules
+
+[`forgestruct-operations.rules.yml`](../infrastructure/prometheus/rules/forgestruct-operations.rules.yml) contains the alerts. The application does not run Prometheus or deliver alerts; a deployment loads this file (M11).
+
+| Alert | Fires when | Why this threshold | What to do |
+|---|---|---|---|
+| `ForgeStructOperationMetricsMissing` (critical) | No metrics for 5 minutes | Several failed scrapes in a row. Without metrics, no other alert can fire. | Check the API, the scrape credential, and PostgreSQL. |
+| `ForgeStructWorkerTypeUnavailable` (critical) | No ready worker of a type for 2 minutes | A heartbeat is stale after 45 seconds, and a restart takes less than 2 minutes. | Check the worker process and its logs, then restart it. |
+| `ForgeStructBacklogOverdue` | An operation has been ready for more than 15 minutes, for 10 minutes | Workers poll every 2 seconds. The 10 minutes ignore an old operation that was requeued and is claimed normally. | Check whether workers are busy, stuck, or too few. |
+| `ForgeStructActiveAttemptStale` | An attempt has run for more than 30 minutes, for 5 minutes | The longest default time limit is 5 minutes. Raise the threshold if you raise a limit, such as the malware scan's, above 30 minutes. | Find the operation on the operations page, then look at its worker's logs. |
+| `ForgeStructActiveAttemptWithoutLiveWorker` | An attempt with a valid lease has no live worker for 5 minutes | A lease lasts 2 minutes, so the worker still renews it although its heartbeat stopped. | Check the worker. Do not requeue the operation: its worker may still finish it. |
+| `ForgeStructLeasesExpired` | A lease has been expired for 15 minutes | Workers normally reclaim expired leases within seconds. | Check that workers are running and claiming. An operator can recover the operation. |
+| `ForgeStructOperationsExhausted` | An operation ran out of attempts in the last 24 hours | Such an operation stays that way, so an alert on the total would never clear. | Read its error code on the operations page and fix the cause. |
+
+Test the rules after changing them. The `backend` CI job runs the same tests:
+
+```powershell
+docker run --rm --entrypoint promtool -v "${PWD}/infrastructure/prometheus:/prometheus-rules:ro" prom/prometheus:v3.13.7 test rules /prometheus-rules/tests/forgestruct-operations.test.yml
+```
+
+Worker gauges report the current bounded registry snapshot. Attempt timestamps use database time. Older attempts before Sprint 9 have no duration sample.
 
 ## Logs and request diagnostics
 
@@ -376,7 +416,11 @@ The formatter does not emit raw log messages, interpolation arguments, exception
 
 Use the platform-operator dashboard and `/health/metrics` (JSON) or `/health/metrics/prometheus` (scrape format) to see queue counts, due retry backlog, oldest due retry age, expired processing leases, worker readiness, stale heartbeats, and recent safe failures. The operator endpoints `GET /platform/processing-operations`, `GET /platform/processing-operations/{operation_id}`, and `GET /platform/processing-operations/dashboard` provide bounded inspection; the detail response includes lease generation, recovery count, last recovery time, and sanitized failure information. Ordinary workspace users cannot access these platform-wide routes.
 
-`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
+`POST /platform/processing-operations/{operation_id}/retry` schedules only `failed` operations that remain under the attempt limit and whose file state is eligible. `POST /platform/processing-operations/{operation_id}/recover` accepts only an expired `processing` lease with an eligible file state; it fences the old owner, records recovery, and schedules retry or transitions exhausted work to `needs_attention`. Both actions use PostgreSQL row locks and database time, return `409` when current state is ineligible, and leave storage objects/write intents intact. An ordinary retry does not reset attempt history. Both actions require a JSON body with a `reason` of 1 to 500 characters. A missing, blank, or longer reason returns `422` and changes nothing. [Blank reasons](M7_EXIT_CRITERIA.md#blank-reasons) lists the characters that do not count as text.
+
+`GET /platform/processing-operations/events` lists the recorded retries and recoveries, newest first, and accepts `operation_id` and `project_id` filters. Each event stores the actor, the reason, the error code, and the status and lease before and after. `retry_requested` and `recovery_requested` come from an operator. `lease_reclaimed` and `attempts_exhausted` come from a worker and have no user. The history is written in the transaction that changes the operation, cannot be changed or deleted, and remains after the operation, file, project, or user is gone. Reasons are kept permanently, so do not put personal data in them.
+
+For registration-specific failures, use the registration operation status and existing registration recovery behavior; the platform-processing action endpoints do not mutate registration operations.
 
 Registration and processing attempt counts, lease state, `next_attempt_at`, safe `last_error_code`, and lease generation remain in PostgreSQL. Do not manually clear leases, edit generations, or remove possibly valid objects to recover work. `needs_attention` requires an operator decision; there is no action that bypasses the normal fenced worker publication path.
 
@@ -502,6 +546,28 @@ Downgrading revision `a11c5c7e902d` removes XLSX result tables and restores the 
 Downgrading revision `4d91c73a8ef2` removes the project-scoped XLSX-to-CSV idempotency column and restores globally unique idempotency keys. Its preflight refuses the downgrade if any idempotency key is used by more than one project, because global uniqueness could not be restored; the refused downgrade leaves transformation records and generated assets intact. Do not remove transformation or output-asset records merely to make this rollback pass without an approved data-retention procedure.
 
 Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Stop API and worker processes before applying this downgrade; it does not delete durable operation rows, retry schedules, storage objects, or storage write intents.
+
+Downgrading revision `b6e2c94d1f70` removes the history of retries and recoveries. Stop API and worker processes before applying this downgrade: this version writes to that table, so its recoveries and lease reclaims fail once the table is gone. As a safeguard, the downgrade first takes an exclusive lock on the table, which waits for events that are being written, and then refuses to run if any event exists. Export the events and drop the table deliberately only under an approved retention procedure. The upgrade only adds the table and changes no existing row.
+
+Revision `d3a81f5c2e47` replaces the database rule that an operator event needs a reason with one that does not depend on the database locale. A database that already ran `b6e2c94d1f70` needs only the normal `alembic upgrade head`; do not downgrade it first. The upgrade keeps every event, but it locks the event table; see the rollout notes below. If operator events with a blank reason exist, it prints a notice and leaves the constraint `NOT VALID`. New events are still checked, and backups and restores work. Do not edit or delete the old events to validate it. Downgrading this revision changes nothing except the recorded revision: the events and the rule stay, and the previous version works with them.
+
+### Rolling out revision `d3a81f5c2e47`
+
+Plan a maintenance window for this upgrade on a production database:
+
+- **Lock.** It takes an `ACCESS EXCLUSIVE` lock on `processing_operation_events`, which blocks every read and write of that table. It first waits for transactions that already use the table, and new ones queue behind it.
+- **Duration of the lock.** The lock is held until the migration transaction commits. `alembic upgrade head` runs all pending revisions in one transaction, so later revisions in the same run extend it.
+- **Scans.** The upgrade looks for operator events without a usable reason, and if there are none, it validates the constraint. Each step can scan the whole table while the lock is held.
+- **What waits.** Manual retries and recoveries, workers that reclaim an expired lease or find an operation without attempts left, and requests for the event history.
+
+The time depends on the size of the table, the storage, and the other transactions. It has not been measured on production-sized data, so do not assume that it is short. Before the rollout, check the size, and time the upgrade on a restored copy of the production database:
+
+```sql
+SELECT count(*), pg_size_pretty(pg_total_relation_size('processing_operation_events'))
+FROM processing_operation_events;
+```
+
+Choose the window from that measurement. Stopping the API and the workers during the upgrade avoids blocked requests and claims.
 
 ## Durable storage-intent cutover and inventory
 

@@ -1,0 +1,268 @@
+# Run from the repository root:
+#   docker run --rm --entrypoint promtool -v "$PWD/infrastructure/prometheus:/prometheus-rules:ro" \
+#     prom/prometheus:v3.13.7 test rules /prometheus-rules/tests/forgestruct-operations.test.yml
+rule_files:
+  - ../rules/forgestruct-operations.rules.yml
+
+evaluation_interval: 1m
+
+tests:
+  - name: "a worker type without a ready worker fires after 2 minutes and recovers"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_worker_processes_active{worker_type="processing"}'
+        values: '1 0 0 0 0 1 1'
+      - series: 'forgestruct_worker_processes_active{worker_type="registration"}'
+        values: '1x6'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+              worker_type: processing
+            exp_annotations:
+              summary: No processing worker is available.
+              description: >-
+                No processing worker has sent a fresh ready heartbeat for 2 minutes. New work of this type waits.
+      - eval_time: 5m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts: []
+
+  - name: "a restart shorter than 2 minutes does not fire"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_worker_processes_active{worker_type="processing"}'
+        values: '1 0 0 1 1 1'
+    alert_rule_test:
+      - eval_time: 2m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts: []
+      - eval_time: 3m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts: []
+      - eval_time: 4m
+        alertname: ForgeStructWorkerTypeUnavailable
+        exp_alerts: []
+
+  - name: "missing metrics fire after 5 minutes and recover"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_operations_active{operation_type="processing",status="pending"}'
+        values: '0 stale _x7 0 0'
+      - series: 'forgestruct_worker_processes_active{worker_type="processing"}'
+        values: '1x10'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ForgeStructOperationMetricsMissing
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ForgeStructOperationMetricsMissing
+        exp_alerts:
+          - exp_labels:
+              severity: critical
+            exp_annotations:
+              summary: ForgeStruct operation metrics are missing.
+              description: >-
+                No operation or worker metrics arrived for 5 minutes. The other ForgeStruct alerts cannot fire until they return.
+      - eval_time: 9m
+        alertname: ForgeStructOperationMetricsMissing
+        exp_alerts: []
+
+  - name: "overdue backlog: the threshold itself does not fire"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_oldest_claimable_operation_age_seconds{operation_type="processing"}'
+        values: '900x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts: []
+
+  - name: "overdue backlog: fires after the hold time and recovers"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_oldest_claimable_operation_age_seconds{operation_type="processing"}'
+        values: '900 901x11 900x3'
+    alert_rule_test:
+      - eval_time: 10m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts: []
+      - eval_time: 11m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: Ready processing operations are not being claimed.
+              description: >-
+                The oldest ready processing operation has waited 15m 1s.
+      - eval_time: 13m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts: []
+
+  - name: "overdue backlog: recovers when nothing is ready any more"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_oldest_claimable_operation_age_seconds{operation_type="processing"}'
+        values: '5000x12 stale'
+    alert_rule_test:
+      - eval_time: 12m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: Ready processing operations are not being claimed.
+              description: >-
+                The oldest ready processing operation has waited 1h 23m 20s.
+      - eval_time: 13m
+        alertname: ForgeStructBacklogOverdue
+        exp_alerts: []
+
+  - name: "stale active attempt: the threshold itself does not fire"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_oldest_active_attempt_age_seconds{operation_type="processing"}'
+        values: '1800x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgeStructActiveAttemptStale
+        exp_alerts: []
+
+  - name: "stale active attempt: fires after the hold time and recovers"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_oldest_active_attempt_age_seconds{operation_type="processing"}'
+        values: '1800 1801x6 1800x3'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ForgeStructActiveAttemptStale
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ForgeStructActiveAttemptStale
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: A processing attempt has run for too long.
+              description: >-
+                The oldest unfinished processing attempt started 30m 1s ago.
+      - eval_time: 8m
+        alertname: ForgeStructActiveAttemptStale
+        exp_alerts: []
+
+  - name: "attempt without a live worker: the threshold itself does not fire"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_active_attempts_without_live_worker{operation_type="processing"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgeStructActiveAttemptWithoutLiveWorker
+        exp_alerts: []
+
+  - name: "attempt without a live worker: fires after the hold time and recovers"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_active_attempts_without_live_worker{operation_type="processing"}'
+        values: '0 1x6 0x3'
+    alert_rule_test:
+      - eval_time: 5m
+        alertname: ForgeStructActiveAttemptWithoutLiveWorker
+        exp_alerts: []
+      - eval_time: 6m
+        alertname: ForgeStructActiveAttemptWithoutLiveWorker
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: A processing attempt is held by a worker without a heartbeat.
+              description: >-
+                1 processing attempts have a valid lease, but their worker stopped sending heartbeats. Do not requeue them because of this alert: only an expired lease makes that safe.
+      - eval_time: 8m
+        alertname: ForgeStructActiveAttemptWithoutLiveWorker
+        exp_alerts: []
+
+  - name: "expired leases: the threshold itself does not fire"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_operation_expired_leases{operation_type="processing"}'
+        values: '0x30'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: ForgeStructLeasesExpired
+        exp_alerts: []
+
+  - name: "expired leases: fires after the hold time and recovers"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_operation_expired_leases{operation_type="processing"}'
+        values: '0 2x16 0x3'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: ForgeStructLeasesExpired
+        exp_alerts: []
+      - eval_time: 16m
+        alertname: ForgeStructLeasesExpired
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: Expired processing leases are not being reclaimed.
+              description: >-
+                2 processing operations have had an expired lease for 15 minutes. Workers normally reclaim them within seconds.
+      - eval_time: 18m
+        alertname: ForgeStructLeasesExpired
+        exp_alerts: []
+
+  - name: "an exhausted operation fires at once, clears after 24 hours, and fires again for the next one"
+    interval: 1m
+    input_series:
+      - series: 'forgestruct_newest_exhausted_operation_age_seconds{operation_type="processing"}'
+        values: '_ 5 86399 86400 90000 5'
+    alert_rule_test:
+      - eval_time: 0m
+        alertname: ForgeStructOperationsExhausted
+        exp_alerts: []
+      - eval_time: 1m
+        alertname: ForgeStructOperationsExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: A processing operation ran out of attempts.
+              description: >-
+                A processing operation used its last attempt in the past 24 hours and waits for a person.
+      - eval_time: 2m
+        alertname: ForgeStructOperationsExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: A processing operation ran out of attempts.
+              description: >-
+                A processing operation used its last attempt in the past 24 hours and waits for a person.
+      - eval_time: 3m
+        alertname: ForgeStructOperationsExhausted
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: ForgeStructOperationsExhausted
+        exp_alerts:
+          - exp_labels:
+              severity: warning
+              operation_type: processing
+            exp_annotations:
+              summary: A processing operation ran out of attempts.
+              description: >-
+                A processing operation used its last attempt in the past 24 hours and waits for a person.

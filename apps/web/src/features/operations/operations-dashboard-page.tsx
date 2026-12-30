@@ -82,6 +82,7 @@ export function OperationsDashboardPage() {
   const [offset, setOffset] = useState(0);
   const [selectedId, setSelectedId] = useState("");
   const [actionError, setActionError] = useState<unknown>(null);
+  const [reason, setReason] = useState("");
   const enabled = user?.is_platform_operator === true;
   const dashboard = useQuery({
     queryKey: ["worker-operations-dashboard"],
@@ -104,6 +105,12 @@ export function OperationsDashboardPage() {
     enabled: enabled && Boolean(selectedId),
     refetchInterval: 15_000,
   });
+  const events = useQuery({
+    queryKey: ["worker-operation-events", selectedId],
+    queryFn: () => workerOperationsApi.events(selectedId),
+    enabled: enabled && Boolean(selectedId),
+    refetchInterval: 15_000,
+  });
   const operationTypeOptions = [...new Set([
     ...operationTypes,
     ...(operations.data?.items ?? []).map((operation) => operation.operation_type),
@@ -116,15 +123,17 @@ export function OperationsDashboardPage() {
         : "Schedule this failed operation for a backoff-delayed retry?";
       if (!window.confirm(description)) return Promise.reject(new Error("Action cancelled."));
       return kind === "recover"
-        ? workerOperationsApi.recover(operation.id)
-        : workerOperationsApi.retry(operation.id);
+        ? workerOperationsApi.recover(operation.id, reason)
+        : workerOperationsApi.retry(operation.id, reason);
     },
     onSuccess: async () => {
       setActionError(null);
+      setReason("");
       await Promise.all([
         queryClient.invalidateQueries({ queryKey: ["worker-operations-dashboard"] }),
         queryClient.invalidateQueries({ queryKey: ["worker-operations"] }),
         queryClient.invalidateQueries({ queryKey: ["worker-operation", selectedId] }),
+        queryClient.invalidateQueries({ queryKey: ["worker-operation-events", selectedId] }),
       ]);
     },
     onError: (error) => {
@@ -138,7 +147,12 @@ export function OperationsDashboardPage() {
   if (details.error instanceof ApiError && details.error.status === 403) return <PermissionDenied />;
 
   async function refresh() {
-    await Promise.all([dashboard.refetch(), operations.refetch(), ...(selectedId ? [details.refetch()] : [])]);
+    await Promise.all([dashboard.refetch(), operations.refetch(), ...(selectedId ? [details.refetch(), events.refetch()] : [])]);
+  }
+
+  function select(operationId: string) {
+    setReason("");
+    setSelectedId(operationId);
   }
 
   function runAction(operation: WorkerOperation, kind: "retry" | "recover") {
@@ -223,7 +237,7 @@ export function OperationsDashboardPage() {
                           <button
                             aria-label={`View operation ${failure.id}`}
                             className="text-left font-medium text-foreground underline-offset-4 hover:underline"
-                            onClick={() => setSelectedId(failure.id)}
+                            onClick={() => select(failure.id)}
                             type="button"
                           >
                             {label(failure.operation_type)} · {failure.id}
@@ -282,7 +296,7 @@ export function OperationsDashboardPage() {
                       <td className="p-2 capitalize">{label(operation.status)}</td>
                       <td className="p-2">{operation.attempt_count}</td>
                       <td className="p-2">{new Date(operation.updated_at).toLocaleString()}</td>
-                      <td className="p-2"><Button onClick={() => setSelectedId(operation.id)} type="button" variant="outline">View</Button></td>
+                      <td className="p-2"><Button onClick={() => select(operation.id)} type="button" variant="outline">View</Button></td>
                     </tr>
                   ))}
                 </tbody>
@@ -339,18 +353,52 @@ export function OperationsDashboardPage() {
                 Manual intervention is required. Retry is not available for this state.
               </p>
             )}
+            {details.data.file_asset_id && (details.data.status === "failed" || isExpired(details.data)) && (
+              <label className="block space-y-2 text-sm font-medium">
+                <span>Reason (required, kept in the history)</span>
+                <input
+                  className="block min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 font-normal"
+                  maxLength={500}
+                  onChange={(event) => setReason(event.target.value)}
+                  required
+                  value={reason}
+                />
+              </label>
+            )}
             {details.data.status === "failed" && details.data.file_asset_id && (
-              <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
+              <Button disabled={action.isPending || !reason.trim()} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
                 {action.isPending ? "Scheduling…" : "Retry failed operation"}
               </Button>
             )}
             {details.data.file_asset_id && isExpired(details.data) && (
-              <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "recover")} type="button">
+              <Button disabled={action.isPending || !reason.trim()} onClick={() => runAction(details.data as WorkerOperation, "recover")} type="button">
                 {action.isPending ? "Recovering…" : "Recover expired operation"}
               </Button>
             )}
             {actionError !== null && <ErrorState error={actionError} />}
             {action.data?.operation_id === details.data.id && <p className="rounded-md bg-muted p-3 text-sm text-foreground" role="status">{action.data.outcome === "retry_scheduled" ? "The backend accepted the retry schedule." : "The backend moved the operation to needs attention."}</p>}
+            {events.isError && (
+              <p className="text-sm text-muted-foreground">The retry and recovery history could not be loaded.</p>
+            )}
+            {events.data && events.data.items.length > 0 && (
+              <section aria-labelledby="operation-history-heading" className="space-y-2">
+                <h3 className="text-sm font-semibold" id="operation-history-heading">Retry and recovery history</h3>
+                <ul className="space-y-2 text-sm">
+                  {events.data.items.map((event) => (
+                    <li className="rounded-md border border-border p-3" key={event.id}>
+                      <p className="capitalize">{label(event.action)}</p>
+                      <p className="text-xs text-muted-foreground">
+                        {new Date(event.created_at).toLocaleString()} · {event.actor_user_id ? `User ${event.actor_user_id}` : "ForgeStruct (automatic)"} · {label(event.previous_status)} to {label(event.new_status)}
+                      </p>
+                      {event.reason && <p className="mt-1 break-words">{event.reason}</p>}
+                    </li>
+                  ))}
+                </ul>
+                {events.data.total > events.data.items.length && (
+                  <p className="text-xs text-muted-foreground">Showing the newest {events.data.items.length} of {events.data.total} events.</p>
+                )}
+              </section>
+            )}
           </CardContent>
         </Card>
       )}

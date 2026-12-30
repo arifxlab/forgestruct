@@ -215,6 +215,15 @@ Application logs are structured JSON to stdout; Nginx access/error logs go to co
 
 Common triage: `web` unhealthy → validate Nginx config, TLS mount (HTTPS mode), and port binding; API unready → inspect PostgreSQL/Redis/storage health and API logs; worker unhealthy → inspect the worker's logs, database connectivity, and worker table heartbeat; repeated task failures → check operation error code and input constraints; missing outputs → inspect operation state and run storage inventory in read-only mode first.
 
+### Metrics collection and alert delivery
+
+M7 provides the metrics and the tested alert rules in `infrastructure/prometheus/`. A deployment still needs the following, and none of it exists yet:
+
+- **A scrape-only credential.** `GET /api/health/metrics/prometheus` accepts only a platform operator's access token. That token expires, and it can also retry and recover operations, so do not give it to a collector. Add a separate credential that is accepted only by this endpoint, is read from a secret file, can be rotated without a restart of the collector, and is stored only as a hash or compared in constant time.
+- **Network restriction.** Allow the endpoint only from the collector's address at the ingress.
+- **Prometheus itself**, with a scrape interval of one minute or less, the rules file, and enough retention for incident reviews.
+- **Alert delivery** and an owner for each severity. Test it end to end by stopping a worker.
+
 ## 11. Restart, shutdown, and recovery
 
 ```powershell

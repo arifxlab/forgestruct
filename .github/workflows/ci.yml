@@ -31,6 +31,12 @@ jobs:
       - run: uv run ruff check .
       - run: uv run ruff format --check backend tests scripts
       - run: uv run mypy backend scripts --explicit-package-bases
+      - name: Test Prometheus alert rules
+        run: >-
+          docker run --rm --entrypoint promtool
+          -v "$PWD/infrastructure/prometheus:/prometheus-rules:ro"
+          prom/prometheus:v3.13.7@sha256:51c6c8c4b7866c76507995b1a16559e32ea8e96a75f77aba60d681ff40a973b9
+          test rules /prometheus-rules/tests/forgestruct-operations.test.yml
       - name: Prepare backend test report directory
         run: mkdir -p artifacts/test-reports/backend
       # Starts PostgreSQL and Redis for this run, migrates, and checks for schema drift first.

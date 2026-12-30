@@ -52,6 +52,8 @@ export interface ProcessingWorkerHealth {
 export type WorkerOperationPage = components["schemas"]["OperationPage"];
 export type WorkerOperationAction = components["schemas"]["OperationActionResponse"];
 
+export type WorkerOperationEventPage = components["schemas"]["OperationEventPage"];
+
 export interface WorkerOperationFilters {
   status?: WorkerOperationStatus;
   operation_type?: WorkerOperationType;
@@ -72,10 +74,18 @@ export const workerOperationsApi = {
   details(operationId: string): Promise<WorkerOperation> {
     return apiGet(`${basePath}/${encodeURIComponent(operationId)}`);
   },
-  retry(operationId: string): Promise<WorkerOperationAction> {
-    return apiPost(`${basePath}/${encodeURIComponent(operationId)}/retry`);
+  events(operationId: string): Promise<WorkerOperationEventPage> {
+    const query = new URLSearchParams({ operation_id: operationId });
+    return apiGet(`${basePath}/events?${query.toString()}`);
   },
-  recover(operationId: string): Promise<WorkerOperationAction> {
-    return apiPost(`${basePath}/${encodeURIComponent(operationId)}/recover`);
+  retry(operationId: string, reason: string): Promise<WorkerOperationAction> {
+    return apiPost(`${basePath}/${encodeURIComponent(operationId)}/retry`, {
+      reason: reason.trim(),
+    });
+  },
+  recover(operationId: string, reason: string): Promise<WorkerOperationAction> {
+    return apiPost(`${basePath}/${encodeURIComponent(operationId)}/recover`, {
+      reason: reason.trim(),
+    });
   },
 };

@@ -403,6 +403,7 @@ async def test_authentication_roles_and_cross_tenant_resource_isolation() -> Non
                 "discarded_registration_objects",
                 "storage_reconciliation",
                 "registration_operations",
+                "operation_backlog",
                 "processing_operations",
                 "expired_processing_leases",
                 "registration_staging_cleanup",

@@ -1,0 +1,90 @@
+# Alert definitions for the durable operation queues and their workers.
+#
+# M7 owns these rules and what they mean. Running Prometheus, its scrape credential, alert
+# delivery and metric retention belong to M11. Thresholds and responses: docs/OPERATIONS.md.
+# Tests: infrastructure/prometheus/tests/forgestruct-operations.test.yml.
+groups:
+  - name: forgestruct-operations
+    rules:
+      # Without this rule, a failing scrape would silence every other rule.
+      - alert: ForgeStructOperationMetricsMissing
+        expr: absent(forgestruct_operations_active) or absent(forgestruct_worker_processes_active)
+        for: 5m
+        labels:
+          severity: critical
+        annotations:
+          summary: ForgeStruct operation metrics are missing.
+          description: >-
+            No operation or worker metrics arrived for 5 minutes. The other ForgeStruct alerts
+            cannot fire until they return.
+
+      - alert: ForgeStructWorkerTypeUnavailable
+        expr: forgestruct_worker_processes_active == 0
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: No {{ $labels.worker_type }} worker is available.
+          description: >-
+            No {{ $labels.worker_type }} worker has sent a fresh ready heartbeat for 2 minutes.
+            New work of this type waits.
+
+      # The age of a manually requeued operation counts from its creation, so one that is claimed
+      # normally may cross the threshold for a moment. The 10 minutes keep that from firing.
+      - alert: ForgeStructBacklogOverdue
+        expr: forgestruct_oldest_claimable_operation_age_seconds > 900
+        for: 10m
+        labels:
+          severity: warning
+        annotations:
+          summary: Ready {{ $labels.operation_type }} operations are not being claimed.
+          description: >-
+            The oldest ready {{ $labels.operation_type }} operation has waited
+            {{ $value | humanizeDuration }}.
+
+      # An attempt can keep renewing its lease and still make no progress.
+      - alert: ForgeStructActiveAttemptStale
+        expr: forgestruct_oldest_active_attempt_age_seconds > 1800
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A {{ $labels.operation_type }} attempt has run for too long.
+          description: >-
+            The oldest unfinished {{ $labels.operation_type }} attempt started
+            {{ $value | humanizeDuration }} ago.
+
+      - alert: ForgeStructActiveAttemptWithoutLiveWorker
+        expr: forgestruct_active_attempts_without_live_worker > 0
+        for: 5m
+        labels:
+          severity: warning
+        annotations:
+          summary: A {{ $labels.operation_type }} attempt is held by a worker without a heartbeat.
+          description: >-
+            {{ $value }} {{ $labels.operation_type }} attempts have a valid lease, but their worker
+            stopped sending heartbeats. Do not requeue them because of this alert: only an expired
+            lease makes that safe.
+
+      - alert: ForgeStructLeasesExpired
+        expr: forgestruct_operation_expired_leases > 0
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: Expired {{ $labels.operation_type }} leases are not being reclaimed.
+          description: >-
+            {{ $value }} {{ $labels.operation_type }} operations have had an expired lease for 15
+            minutes. Workers normally reclaim them within seconds.
+
+      # An exhausted operation stays exhausted, so an alert on the total would never clear. This
+      # one fires for 24 hours after the latest; the total stays in forgestruct_operations_exhausted.
+      - alert: ForgeStructOperationsExhausted
+        expr: forgestruct_newest_exhausted_operation_age_seconds < 86400
+        labels:
+          severity: warning
+        annotations:
+          summary: A {{ $labels.operation_type }} operation ran out of attempts.
+          description: >-
+            A {{ $labels.operation_type }} operation used its last attempt in the past 24 hours and
+            waits for a person.

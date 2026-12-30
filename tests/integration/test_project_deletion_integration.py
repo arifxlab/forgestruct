@@ -55,17 +55,10 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 
-async def _make_generated_revision(
+async def make_generation_ready_job(
     db_session: AsyncSession,
     tmp_path: Path,
-) -> tuple[
-    Project,
-    ReconstructionJob,
-    FileAsset,
-    GeneratedProjectRevision,
-    LocalStorageBackend,
-    Settings,
-]:
+) -> tuple[Project, ReconstructionJob, FileAsset, LocalStorageBackend, Settings]:
     settings = get_settings().model_copy(
         update={
             "storage_local_path": str(tmp_path / "storage"),
@@ -184,6 +177,21 @@ async def _make_generated_revision(
         attempt_number=behavior_checkpoint.attempt_count,
     )
     await run_reconstruction_planning(db_session, job_id=job.id)
+    return project, job, asset, storage, settings
+
+
+async def _make_generated_revision(
+    db_session: AsyncSession,
+    tmp_path: Path,
+) -> tuple[
+    Project,
+    ReconstructionJob,
+    FileAsset,
+    GeneratedProjectRevision,
+    LocalStorageBackend,
+    Settings,
+]:
+    project, job, asset, storage, settings = await make_generation_ready_job(db_session, tmp_path)
     factory = async_sessionmaker(
         bind=db_session.bind,
         expire_on_commit=False,

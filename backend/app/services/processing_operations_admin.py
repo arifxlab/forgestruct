@@ -13,12 +13,18 @@ from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import (
     FileAssetStatus,
+    ProcessingOperationEventAction,
     ProcessingOperationStatus,
     ProcessingOperationType,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
+from backend.app.services.processing_operation_events import (
+    OperationStateBefore,
+    normalize_manual_reason,
+    record_processing_operation_event,
+)
 from backend.app.services.processing_operation_failure import calculate_processing_retry_delay
 from backend.app.services.processing_worker_registry import worker_processes_health
 
@@ -292,12 +298,15 @@ async def recover_processing_operation(
     session: AsyncSession,
     operation_id: UUID,
     *,
+    actor_user_id: UUID,
+    reason: str,
     settings: Settings | None = None,
 ) -> OperationActionResult:
     """Fence and schedule an expired operation after revalidating its database state."""
 
     if session.in_transaction():
         raise RuntimeError("Recovery service requires ownership of the session transaction.")
+    reason = normalize_manual_reason(reason)
     effective_settings = settings or get_settings()
     async with session.begin():
         operation = await _locked_operation(session, operation_id)
@@ -327,6 +336,7 @@ async def recover_processing_operation(
             )
             raise OperationNotEligibleError("The operation is not eligible for its file state.")
 
+        before = OperationStateBefore.of(operation)
         operation.lease_generation += 1
         operation.lease_owner = None
         operation.lease_expires_at = None
@@ -346,6 +356,15 @@ async def recover_processing_operation(
             operation.status = ProcessingOperationStatus.RETRY_WAIT
             operation.next_attempt_at = now + timedelta(seconds=delay)
             outcome = "retry_scheduled"
+        record_processing_operation_event(
+            session,
+            operation,
+            action=ProcessingOperationEventAction.RECOVERY_REQUESTED,
+            before=before,
+            actor_user_id=actor_user_id,
+            reason=reason,
+            occurred_at=now,
+        )
         await session.flush()
         result = OperationActionResult(
             status=operation.status,
@@ -371,12 +390,15 @@ async def retry_failed_processing_operation(
     session: AsyncSession,
     operation_id: UUID,
     *,
+    actor_user_id: UUID,
+    reason: str,
     settings: Settings | None = None,
 ) -> OperationActionResult:
     """Schedule an eligible failed operation using the worker's configured backoff."""
 
     if session.in_transaction():
         raise RuntimeError("Retry service requires ownership of the session transaction.")
+    reason = normalize_manual_reason(reason)
     effective_settings = settings or get_settings()
     async with session.begin():
         operation = await _locked_operation(session, operation_id)
@@ -390,10 +412,20 @@ async def retry_failed_processing_operation(
         now = await session.scalar(select(func.clock_timestamp()))
         if now is None:
             raise RuntimeError("Database clock returned no timestamp while retrying an operation.")
+        before = OperationStateBefore.of(operation)
         delay = _retry_delay(effective_settings, operation.attempt_count)
         operation.status = ProcessingOperationStatus.RETRY_WAIT
         operation.next_attempt_at = now + timedelta(seconds=delay)
         operation.lease_generation += 1
+        record_processing_operation_event(
+            session,
+            operation,
+            action=ProcessingOperationEventAction.RETRY_REQUESTED,
+            before=before,
+            actor_user_id=actor_user_id,
+            reason=reason,
+            occurred_at=now,
+        )
         await session.flush()
         result = OperationActionResult(
             status=operation.status,

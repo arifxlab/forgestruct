@@ -209,6 +209,34 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
             "oldest_pending_age_seconds": None,
             "last_attempt_duration": {"sample_count": 0, "average_seconds": None},
         },
+        "operation_backlog": {
+            "registration": {
+                "active_by_status": {"pending": 2, "processing": 0, "retry_wait": 0},
+                "oldest_pending_age_seconds": 6.5,
+                "oldest_claimable_age_seconds": 6.5,
+                "due_retry_count": 0,
+                "oldest_due_retry_age_seconds": None,
+                "oldest_active_attempt_age_seconds": None,
+                "expired_lease_count": 0,
+                "attempts_without_live_worker_count": 0,
+                "needs_attention_count": 0,
+                "exhausted_count": 0,
+                "newest_exhausted_age_seconds": None,
+            },
+            "processing": {
+                "active_by_status": {"pending": 1, "processing": 3, "retry_wait": 4},
+                "oldest_pending_age_seconds": 7776000.5,
+                "oldest_claimable_age_seconds": 5184000.5,
+                "due_retry_count": 2,
+                "oldest_due_retry_age_seconds": 5184000.5,
+                "oldest_active_attempt_age_seconds": 4000.0,
+                "expired_lease_count": 1,
+                "attempts_without_live_worker_count": 1,
+                "needs_attention_count": 6,
+                "exhausted_count": 5,
+                "newest_exhausted_age_seconds": 30.0,
+            },
+        },
         "expired_processing_leases": 1,
         "registration_staging_cleanup": {
             "pending_count": 3,
@@ -246,7 +274,29 @@ def test_prometheus_metrics_renderer_emits_bounded_rolling_series() -> None:
         in text
     )
     assert 'forgestruct_worker_processes_active{worker_type="processing"} 2' in text
-    assert "forgestruct_processing_expired_leases_30d 1" in text
+    lines = text.splitlines()
+    for sample in (
+        'forgestruct_operations_active{operation_type="processing",status="pending"} 1',
+        'forgestruct_operations_active{operation_type="processing",status="processing"} 3',
+        'forgestruct_operations_active{operation_type="processing",status="retry_wait"} 4',
+        'forgestruct_operations_active{operation_type="registration",status="retry_wait"} 0',
+        'forgestruct_oldest_pending_operation_age_seconds{operation_type="processing"} 7776000.5',
+        'forgestruct_oldest_claimable_operation_age_seconds{operation_type="processing"} 5184000.5',
+        'forgestruct_operation_retries_due{operation_type="processing"} 2',
+        'forgestruct_oldest_due_retry_age_seconds{operation_type="processing"} 5184000.5',
+        'forgestruct_oldest_active_attempt_age_seconds{operation_type="processing"} 4000.0',
+        'forgestruct_operation_expired_leases{operation_type="processing"} 1',
+        'forgestruct_operation_expired_leases{operation_type="registration"} 0',
+        'forgestruct_active_attempts_without_live_worker{operation_type="processing"} 1',
+        'forgestruct_operations_needs_attention{operation_type="processing"} 6',
+        'forgestruct_operations_exhausted{operation_type="processing"} 5',
+        'forgestruct_newest_exhausted_operation_age_seconds{operation_type="processing"} 30.0',
+    ):
+        assert sample in lines
+    # An age is absent, not zero, when no operation is in that state.
+    assert 'forgestruct_oldest_due_retry_age_seconds{operation_type="registration"}' not in text
+    # Expired leases are no longer limited to operations created in the last 30 days.
+    assert "forgestruct_processing_expired_leases_30d" not in text
     assert "forgestruct_registration_staging_cleanup_pending 3" in text
     assert "forgestruct_registration_staging_cleanup_oldest_age_seconds 712.5" in text
     assert "forgestruct_discarded_registration_objects_pending 5" in text

@@ -124,7 +124,13 @@ async def test_recovery_fences_stale_worker_and_is_idempotent() -> None:
     )
     try:
         async with AsyncSessionFactory() as session:
-            result = await recover_processing_operation(session, operation_id, settings=settings)
+            result = await recover_processing_operation(
+                session,
+                operation_id,
+                actor_user_id=uuid4(),
+                reason="checked by an operator",
+                settings=settings,
+            )
         assert result.status == ProcessingOperationStatus.RETRY_WAIT
         assert result.lease_generation == 4
         assert result.next_attempt_at is not None
@@ -148,7 +154,13 @@ async def test_recovery_fences_stale_worker_and_is_idempotent() -> None:
                 await renew_processing_lease(session, stale_claim, lease_seconds=60)
         async with AsyncSessionFactory() as session:
             with pytest.raises(OperationNotEligibleError):
-                await recover_processing_operation(session, operation_id, settings=settings)
+                await recover_processing_operation(
+                    session,
+                    operation_id,
+                    actor_user_id=uuid4(),
+                    reason="checked by an operator",
+                    settings=settings,
+                )
         async with AsyncSessionFactory() as session:
             stored = await session.get(ProcessingOperation, operation_id)
             assert stored is not None
@@ -170,7 +182,13 @@ async def test_concurrent_recovery_schedules_exactly_one_retry() -> None:
     async def recover_once() -> str:
         async with AsyncSessionFactory() as session:
             try:
-                await recover_processing_operation(session, operation_id, settings=settings)
+                await recover_processing_operation(
+                    session,
+                    operation_id,
+                    actor_user_id=uuid4(),
+                    reason="checked by an operator",
+                    settings=settings,
+                )
                 return "recovered"
             except OperationNotEligibleError:
                 return "skipped"
@@ -194,7 +212,13 @@ async def test_expired_operation_at_attempt_limit_moves_to_attention() -> None:
     settings = get_settings().model_copy(update={"processing_worker_max_attempts": 2})
     try:
         async with AsyncSessionFactory() as session:
-            result = await recover_processing_operation(session, operation_id, settings=settings)
+            result = await recover_processing_operation(
+                session,
+                operation_id,
+                actor_user_id=uuid4(),
+                reason="checked by an operator",
+                settings=settings,
+            )
         assert result.status == ProcessingOperationStatus.NEEDS_ATTENTION
         async with AsyncSessionFactory() as session:
             stored = await session.get(ProcessingOperation, operation_id)
@@ -227,6 +251,8 @@ async def test_failed_retry_respects_attempt_limit_and_backoff() -> None:
             result = await retry_failed_processing_operation(
                 session,
                 eligible_ids[3],
+                actor_user_id=uuid4(),
+                reason="checked by an operator",
                 settings=settings,
             )
         assert result.status == ProcessingOperationStatus.RETRY_WAIT
@@ -236,6 +262,8 @@ async def test_failed_retry_respects_attempt_limit_and_backoff() -> None:
                 await retry_failed_processing_operation(
                     session,
                     exhausted_ids[3],
+                    actor_user_id=uuid4(),
+                    reason="checked by an operator",
                     settings=settings,
                 )
     finally:
@@ -282,7 +310,9 @@ async def test_recovering_purge_keeps_the_file_tombstone() -> None:
             purge.lease_expires_at = datetime.now(UTC) - timedelta(minutes=5)
             await session.commit()
         async with AsyncSessionFactory() as session:
-            result = await recover_processing_operation(session, operation_id)
+            result = await recover_processing_operation(
+                session, operation_id, actor_user_id=uuid4(), reason="checked by an operator"
+            )
             assert result.status == ProcessingOperationStatus.RETRY_WAIT
         async with AsyncSessionFactory() as session:
             retained_asset = await session.get(FileAsset, ids[2])
@@ -447,11 +477,13 @@ async def test_operator_api_authorization_filters_and_pagination() -> None:
 
             attention_retry = await client.post(
                 f"/platform/processing-operations/{attention_id}/retry",
+                json={"reason": "checked by an operator"},
                 headers={"Authorization": f"Bearer {regular_token}"},
             )
             assert attention_retry.status_code == 403
             attention_retry = await client.post(
                 f"/platform/processing-operations/{attention_id}/retry",
+                json={"reason": "checked by an operator"},
                 headers={"Authorization": f"Bearer {operator_token}"},
             )
             assert attention_retry.status_code == 409
