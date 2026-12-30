@@ -438,8 +438,9 @@ async def _generation_processing_claim_is_current(
     return current_operation_id is not None
 
 
-_PUBLISHING_STAGE_OPERATIONS = {
+_STAGE_OPERATIONS = {
     ReconstructionStage.GENERATION: ProcessingOperationType.RECONSTRUCTION_GENERATION,
+    ReconstructionStage.VALIDATION: ProcessingOperationType.RECONSTRUCTION_VALIDATION,
     ReconstructionStage.PACKAGING: ProcessingOperationType.RECONSTRUCTION_PACKAGING,
 }
 
@@ -454,6 +455,7 @@ async def require_current_reconstruction_attempt(
     """Lock the job and prove that this attempt still owns its publishing stage.
 
     The caller's transaction keeps the locks, so no newer attempt can take over before it commits.
+    That covers database changes in the same transaction and nothing that happens after it.
     """
 
     job = await _locked_job(session, job_id)
@@ -465,12 +467,31 @@ async def require_current_reconstruction_attempt(
         or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
         or checkpoint.attempt_count != attempt_number
         or not await _generation_processing_claim_is_current(
-            session, job_id, checkpoint, _PUBLISHING_STAGE_OPERATIONS[stage]
+            session, job_id, checkpoint, _STAGE_OPERATIONS[stage]
         )
     ):
         raise ReconstructionStageTransitionError(
             "This worker no longer owns the reconstruction stage."
         )
+
+
+async def _require_current_stage_lease(
+    session: AsyncSession,
+    job_id: UUID,
+    stage: ReconstructionStage,
+    checkpoint: ReconstructionStageCheckpoint,
+) -> None:
+    """Refuse a failure record from a worker whose lease expired or was taken over.
+
+    The attempt number is not enough: a newer worker owns the operation from its claim, but the
+    attempt number advances only when that worker first binds the stage.
+    """
+
+    operation_type = _STAGE_OPERATIONS.get(stage)
+    if operation_type is not None and not await _generation_processing_claim_is_current(
+        session, job_id, checkpoint, operation_type
+    ):
+        raise ReconstructionStageTransitionError("The stage processing lease is stale.")
 
 
 async def bind_reconstruction_analysis_processing_claim(
@@ -1768,6 +1789,7 @@ async def fail_reconstruction_stage(
             ProcessingOperationType.RECONSTRUCTION_ANALYSIS,
         ):
             raise ReconstructionStageTransitionError("The analysis processing lease is stale.")
+        await _require_current_stage_lease(session, job_id, stage, checkpoint)
         now = datetime.now(UTC)
         session.add(
             ReconstructionStageAttempt(
@@ -1813,6 +1835,7 @@ async def fail_reconstruction_job_after_stage(
             raise ReconstructionStageTransitionError(
                 "Only a failed terminal stage attempt can fail its reconstruction job."
             )
+        await _require_current_stage_lease(session, job_id, stage, checkpoint)
         await close_reconstruction_processing_operations(
             session,
             job_id,

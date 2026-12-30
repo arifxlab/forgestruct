@@ -182,7 +182,8 @@ async def _cleanup_unpublished_intent(
             fence=fence,
         )
 
-    # Not fenced: once the object is gone, the intent must say so whoever deleted it.
+    # Not fenced: once the object is gone, its intent must say so whoever deleted it. This changes
+    # only the intent of that one obsolete object, never the job, stage, operation or publication.
     async def after_delete() -> None:
         await _set_storage_intent_for_cleanup(
             session_factory,
@@ -205,9 +206,11 @@ async def _cleanup_old_unpublished_intents(
 ) -> None:
     """Delete what earlier attempts of this job stored but never published.
 
-    Each deletion proves again, under the object's gate, that this attempt still owns the stage.
-    A worker that was paused here while a newer attempt took over would otherwise mistake the
-    newer attempt's objects for old ones.
+    Each deletion first proves that this attempt still owns the stage. A worker that was paused
+    here while a newer attempt took over would otherwise mistake that attempt's objects for old
+    ones. The proof's database locks end before the object is deleted, so they do not protect the
+    deletion itself. A takeover in between is harmless for another reason: storage keys belong to
+    one attempt, so an object that was obsolete when the proof passed can never become current.
     """
 
     async with session_factory() as session:
