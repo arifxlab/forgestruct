@@ -14,6 +14,18 @@ from backend.app.models.enums import (
 )
 from backend.app.models.mixins import UUIDPrimaryKeyMixin
 
+# A reason made only of these characters is blank. They are listed instead of left to a character
+# class, because what PostgreSQL calls a space depends on the locale of the database. The list is
+# every character with the Unicode property White_Space, and the four ASCII separators U+001C to
+# U+001F, which together are what Python's str.isspace() accepts.
+REASON_WHITESPACE = (
+    "\t\n\x0b\x0c\r\x1c\x1d\x1e\x1f \x85\xa0\u1680"
+    "\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a"
+    "\u2028\u2029\u202f\u205f\u3000"
+)
+
+_SQL_REASON_WHITESPACE = "".join(f"\\u{ord(character):04x}" for character in REASON_WHITESPACE)
+
 
 class ProcessingOperationEvent(UUIDPrimaryKeyMixin, Base):
     """One retry or recovery of a processing operation, by an operator or by a worker.
@@ -35,7 +47,8 @@ class ProcessingOperationEvent(UUIDPrimaryKeyMixin, Base):
             name="action_matches_actor",
         ),
         CheckConstraint(
-            "actor_type <> 'operator' OR (reason IS NOT NULL AND reason ~ '[^[:space:]]')",
+            "actor_type <> 'operator' OR (reason IS NOT NULL AND "
+            f"octet_length(btrim(reason, E'{_SQL_REASON_WHITESPACE}')) > 0)",
             name="operator_reason_present",
         ),
         Index("ix_processing_operation_events_operation_created", "operation_id", "created_at"),

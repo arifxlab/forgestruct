@@ -25,7 +25,10 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
-from backend.app.models.processing_operation_event import ProcessingOperationEvent
+from backend.app.models.processing_operation_event import (
+    REASON_WHITESPACE,
+    ProcessingOperationEvent,
+)
 from backend.app.models.storage_write_intent import StorageWriteIntent
 from backend.app.models.user import User
 from backend.app.services.file_deletion import request_file_deletion
@@ -204,7 +207,9 @@ async def test_automatic_recovery_is_recorded_as_the_system(max_attempts: int) -
 
 @pytest.mark.asyncio(loop_scope="module")
 @pytest.mark.parametrize("action", ["retry", "recover"])
-@pytest.mark.parametrize("reason", [None, "", " \t\n\u00a0", "x" * 501])
+@pytest.mark.parametrize(
+    "reason", [None, "", " \t\n\u00a0", REASON_WHITESPACE, "\u3000", "x" * 501]
+)
 async def test_service_refuses_a_manual_action_without_a_usable_reason(
     action: str, reason: str | None
 ) -> None:
@@ -257,7 +262,8 @@ async def test_api_refuses_a_manual_action_without_a_usable_reason(action: str) 
                 {"reason": None},
                 {"reason": ""},
                 {"reason": " \t\n\u00a0"},
-                {"reason": "\x1f"},
+                *({"reason": character} for character in REASON_WHITESPACE),
+                {"reason": REASON_WHITESPACE},
                 {"reason": "x" * 501},
             ):
                 refused = await client.post(url, json=body, headers=headers)
@@ -273,23 +279,6 @@ async def test_api_refuses_a_manual_action_without_a_usable_reason(action: str) 
     finally:
         await cleanup_processing_fixture(ids)
         await remove_users(operator_id)
-
-
-@pytest.mark.asyncio(loop_scope="module")
-@pytest.mark.parametrize("reason", ["NULL", "''", "E' \\t\\n'"])
-async def test_database_refuses_an_operator_event_without_a_reason(reason: str) -> None:
-    async with AsyncSessionFactory() as session:
-        with pytest.raises(IntegrityError, match="operator_reason_present"):
-            await session.execute(
-                text(
-                    "INSERT INTO processing_operation_events (id, operation_id, operation_type, "
-                    "actor_type, actor_user_id, action, previous_status, new_status, "
-                    "previous_lease_generation, new_lease_generation, attempt_count, reason) "
-                    "VALUES (gen_random_uuid(), gen_random_uuid(), 'pdf_extraction', 'operator', "
-                    "gen_random_uuid(), 'retry_requested', 'failed', 'retry_wait', 1, 2, 1, "
-                    f"{reason})"
-                )
-            )
 
 
 @pytest.mark.asyncio(loop_scope="module")

@@ -15,7 +15,10 @@ from backend.app.models.enums import (
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
-from backend.app.models.processing_operation_event import ProcessingOperationEvent
+from backend.app.models.processing_operation_event import (
+    REASON_WHITESPACE,
+    ProcessingOperationEvent,
+)
 
 MAX_REASON_LENGTH = 500
 
@@ -25,9 +28,12 @@ class OperationReasonError(ValueError):
 
 
 def normalize_manual_reason(reason: str | None) -> str:
-    """Return the trimmed reason of a manual action, or refuse it."""
+    """Return the trimmed reason of a manual action, or refuse it.
 
-    normalized = (reason or "").strip()
+    The database refuses the same blank reasons, by the same list of characters.
+    """
+
+    normalized = (reason or "").strip(REASON_WHITESPACE)
     if not normalized:
         raise OperationReasonError("A manual retry or recovery needs a reason.")
     if len(normalized) > MAX_REASON_LENGTH:

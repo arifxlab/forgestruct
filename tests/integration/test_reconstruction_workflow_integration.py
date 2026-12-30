@@ -139,7 +139,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-CURRENT_SCHEMA_HEAD = "b6e2c94d1f70"
+CURRENT_SCHEMA_HEAD = "d3a81f5c2e47"
 
 
 def load_reconstruction_migration() -> ModuleType:
