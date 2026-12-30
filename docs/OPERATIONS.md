@@ -107,7 +107,32 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current Alembic head is `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale; read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade. It follows `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current Alembic head is `e8b47d2c6a19`, which adds the append-only [security audit trail](#security-audit-trail). It only creates one empty table, so it does not lock existing data. It follows `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale; read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade that includes it. Before that comes `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+
+## Request, transfer, and disk limits
+
+These limits keep one client from using up the service. `.env.example` lists each setting with its default.
+
+| Limit | Settings | Answer when it is reached |
+|---|---|---|
+| Requests per minute of a user, or of a source address without a valid token | `API_RATE_LIMIT_READ_PER_MINUTE`, `API_RATE_LIMIT_WRITE_PER_MINUTE`, `API_RATE_LIMIT_UPLOAD_PER_MINUTE`, `API_RATE_LIMIT_ANONYMOUS_PER_MINUTE` | `429` with `Retry-After` |
+| Simultaneous uploads and downloads of an API process and of one user | `API_MAX_CONCURRENT_UPLOADS`, `API_MAX_CONCURRENT_UPLOADS_PER_USER`, `API_MAX_CONCURRENT_DOWNLOADS`, `API_MAX_CONCURRENT_DOWNLOADS_PER_USER` | Waits up to 15 seconds, then `503` with `Retry-After` |
+| Request bodies that stall or are too slow | `API_BODY_IDLE_TIMEOUT_SECONDS`, `API_BODY_GRACE_SECONDS`, `API_BODY_MIN_BYTES_PER_SECOND` | `408` |
+| Free space on the storage and staging volumes, and in `/tmp` | `STORAGE_MIN_FREE_BYTES`, `TEMPORARY_MIN_FREE_BYTES` | `507` for uploads; workers wait or retry |
+
+- **Rate limits** are shared through Redis. The API needs the address of the client, which the supplied Nginx sets. Another proxy must overwrite `X-Forwarded-For` too, or all clients share one limit or can choose their own. If Redis fails, the log contains `api_rate_limit_degraded`, and each API process counts on its own until `api_rate_limit_restored`. `GET /health/live` is never limited. A metrics scraper counts as a user.
+- **A minimum speed** of 8 KiB/s refuses very slow connections. Lower `API_BODY_MIN_BYTES_PER_SECOND` if your users have them.
+- **Free space** is checked before a write. This is not a quota, because concurrent writes can pass the check together. Give each volume a fixed size if you need a hard limit.
+
+### When a volume is full
+
+`ForgeStructVolumeFull` fires, uploads get `507`, and the log contains `storage_capacity_exhausted`. Downloads and deletions still work.
+
+1. Compare `forgestruct_volume_free_bytes` with `forgestruct_volume_reserve_bytes` to find the volume.
+2. Free space or enlarge the volume. Do not delete files from the storage or staging directory by hand; delete files or projects through the application, and let the workers purge them.
+3. Registrations with the code `storage_capacity_unavailable` continue on their own. Processing operations with `STORAGE_CAPACITY_UNAVAILABLE` are retried. Those that ran out of attempts wait in `needs_attention`.
+
+The disk of PostgreSQL is not measured by the application. Monitor it separately.
 
 ## Logical storage quotas
 
@@ -382,6 +407,8 @@ Metrics are calculated on request, and every value is a gauge. There are two kin
 | `forgestruct_newest_exhausted_operation_age_seconds` | Time since an operation last ran out of attempts |
 | `forgestruct_worker_processes_active{worker_type}` | Workers with a fresh `ready` heartbeat |
 
+| `forgestruct_volume_total_bytes{volume}`, `forgestruct_volume_free_bytes{volume}`, `forgestruct_volume_reserve_bytes{volume}` | Size, free space, and reserve of the `storage`, `staging`, and `temporary` volume of the API process that answers |
+
 `operation_type` is `registration` or `processing`. The JSON fields `oldest_pending_age_seconds` and `expired_processing_leases` also cover every operation now.
 
 ### Alert rules
@@ -397,6 +424,8 @@ Metrics are calculated on request, and every value is a gauge. There are two kin
 | `ForgeStructActiveAttemptWithoutLiveWorker` | An attempt with a valid lease has no live worker for 5 minutes | A lease lasts 2 minutes, so the worker still renews it although its heartbeat stopped. | Check the worker. Do not requeue the operation: its worker may still finish it. |
 | `ForgeStructLeasesExpired` | A lease has been expired for 15 minutes | Workers normally reclaim expired leases within seconds. | Check that workers are running and claiming. An operator can recover the operation. |
 | `ForgeStructOperationsExhausted` | An operation ran out of attempts in the last 24 hours | Such an operation stays that way, so an alert on the total would never clear. | Read its error code on the operations page and fix the cause. |
+| `ForgeStructVolumeFull` (critical) | Free space is at or below the reserve for 2 minutes | From this point on, uploads are refused. | See [When a volume is full](#when-a-volume-is-full). |
+| `ForgeStructVolumeAlmostFull` | A storage or staging volume has less than 10% free for 15 minutes | It leaves time to act before uploads are refused. | Free space or enlarge the volume. |
 
 Test the rules after changing them. The `backend` CI job runs the same tests:
 
@@ -411,6 +440,21 @@ Worker gauges report the current bounded registry snapshot. Attempt timestamps u
 HTTP responses include an `X-Request-ID`. A valid incoming UUID request ID is preserved; malformed IDs are replaced with a generated UUID. Application JSON logs use allowlisted fields and safe event codes. Operational identifiers can include `request_id`, `workspace_id`, `project_id`, `file_asset_id`, `operation_id`, and `worker_id`; failure events may include a fixed `error_code` and retry outcome/time.
 
 The formatter does not emit raw log messages, interpolation arguments, exception text/tracebacks, arbitrary `extra` values, passwords, bearer tokens, document text, or file metadata. This safety applies to the configured application JSON handler; deployments must not attach an alternate handler that serializes raw `LogRecord` objects.
+
+The logger `forgestruct.security` reports refused requests: `authentication_failed` (401), `authorization_denied` (403, and 404 for a resource of another workspace), and `request_throttled` (429, once for each client and minute). They contain the request ID, the method and path, the source address, and the user ID if the token is valid. A failed login contains a keyed digest of the account instead of its email address. Decide how long to keep this log, because it contains IP addresses.
+
+## Security audit trail
+
+`GET /platform/security/audit-events` lists the recorded changes, newest first. It needs the platform-operator capability and accepts the filters `action`, `workspace_id`, and `actor_user_id`, with `limit` and `offset`.
+
+Recorded are membership changes, requested deletions of files and projects, requested AI analyses, and users, workspaces, and platform operators created by the administration scripts. Each event is written in the transaction of the change. If it cannot be written, the change fails. Reading files and refused attempts are not recorded here.
+
+The database refuses to update, delete, or truncate the events, and they outlive the user, file, project, and workspace they name. There is no retention limit. The downgrade of `e8b47d2c6a19` refuses to run while events exist. If you must downgrade under an approved retention procedure, stop the API and the workers, export the events, empty the table as its owner, and downgrade:
+
+```sql
+ALTER TABLE security_audit_events DISABLE TRIGGER USER;
+DELETE FROM security_audit_events;
+```
 
 ## Retry and stuck-operation investigation
 
@@ -522,13 +566,11 @@ M12.5 exposes no public validation route and does not schedule a production vali
 ## Known limitations
 
 - No self-service account registration, password recovery, MFA, OAuth/OIDC, API-key authentication, or fine-grained per-operation permissions.
-- Membership management is workspace-wide; there is no invitation lifecycle or audit-history table.
-- Metrics are synchronous aggregate database queries over a 30-day indexed rolling window. The Prometheus-compatible endpoint does not configure production scraping, time-series retention, or alerting; protect both formats from public high-rate traffic with ingress controls.
+- Membership management is workspace-wide; there is no invitation lifecycle. Changes are in the [security audit trail](#security-audit-trail).
+- Metrics are synchronous aggregate database queries over a 30-day indexed rolling window. The Prometheus-compatible endpoint does not configure production scraping, time-series retention, or alert delivery.
 - Local storage is the only implemented storage backend; readiness correctly fails for unsupported permanent backends.
 - Storage reconciliation reports missing files but does not restore them, and it supports the local backend only.
-- PDF parsing does not have a hard memory cap or OS sandbox. The timeout does not guarantee a strict CPU-time limit.
-- DOCX parsing runs in bounded threads, but timeout cannot forcibly stop a running parser and does not provide hard memory/CPU isolation.
-- XLSX parsing runs in a separate bounded thread pool, but read-only mode and application limits do not provide hard memory/CPU isolation; shared strings and workbook metadata remain in memory.
+- Parsers run in child processes with limits on time, memory, CPU, and output, and on Linux also in a Landlock and seccomp sandbox. Nobody has reviewed whether a parser could escape its container.
 - Authorization covers the API routes currently present; future tenant routes must add an appropriate reusable dependency and regression test.
 
 ## Migration rollback warning

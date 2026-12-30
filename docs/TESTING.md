@@ -159,6 +159,7 @@ Arguments go to pytest, for example `uv run python -m scripts.run_backend_tests 
 | Validation runtime (5) and Compose broker (1) integration tests | Docker or the validation executor image is missing, or no broker container is configured | `Dedicated Docker/broker acceptance`, which fails on any skip |
 | Database and file-volume restore drill (1) | `FORGESTRUCT_BACKUP_SET_RESTORE_TEST` is not `1` | `Coordinated database and file-storage restore drill` |
 | Parser sandbox and CPU-limit unit tests (10) | The host is not Linux | `backend` |
+| Full-volume unit tests (2) | `FORGESTRUCT_TEST_SMALL_VOLUME` does not name a small, empty, disposable file system | `backend`, which mounts a 16 MiB tmpfs |
 | Symbolic-link storage and staging unit tests | Windows does not allow the user to create symbolic links; enable Developer Mode to run them | `backend` |
 
 On Linux, `scripts/check_backend_junit_skips.py` fails the `backend` job for any skip outside the first two rows.
@@ -747,7 +748,17 @@ The service integration tests cover all persisted extraction formats, phrase and
 
 Frontend tests in `apps/web` cover input/form submission, safe snippet rendering, loading/empty/error states, format filtering, pagination, query cancellation, and extraction links. Run `npm test` and `npm run build` there, then verify the generated OpenAPI contract with `npm run check:api`.
 
-## 23. M11 Deployment and Recovery Verification
+## 23. M10 Load and Reliability
+
+```powershell
+uv run python -m scripts.load_test --report load-report.json
+```
+
+This needs Docker and takes about two minutes. It uses its own PostgreSQL, Redis, API, and worker processes, and exits with an error if a check fails. [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md#load-test) describes the phases and their thresholds. The CI job `Load and reliability` runs the same command and keeps the report.
+
+To run the full-volume tests on Linux, mount a small tmpfs and set `FORGESTRUCT_TEST_SMALL_VOLUME` to its path. The tests refuse a file system larger than 64 MiB, because they fill it.
+
+## 24. M11 Deployment and Recovery Verification
 
 Run the following from the repository root after preparing production secrets/hosts in `.env`. Use a distinct Compose project name and non-default loopback ports for disposable verification so named volumes cannot collide with another deployment:
 

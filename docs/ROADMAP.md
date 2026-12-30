@@ -460,12 +460,16 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Added persistent-object byte accounting, project and aggregate persistent quotas, a global staging reservation cap, fail-closed handling for unknown sizes, and an operator reconciliation path.
 - PR #22 main CI run `51646714002` passed all seven jobs, including the full backend suite, staging reservation concurrency, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
+- Added shared rate limits, limits for slow and concurrent transfers, free-space checks for the storage, staging, and temporary volumes, an append-only security audit trail, security events, volume metrics and alerts, and a repeatable load and failure test.
+
+[`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md) defines the measurable exit criteria, their verdicts and tests, and the boundary with M11.
+
 ### Known limitations
 
-- CSV extraction uses a bounded child process with finite parser/resource limits; Linux sandbox enforcement passed PR #33 CI.
-- Persistent-object quotas cover database-known assets and intents; staging quota covers incoming/ready reservations. Multipart/temp spooling and physical host-volume limits are not enforced.
-- No global API rate limiter. Malware scanning and scheduled storage reconciliation were added by M2.
-- No representative performance/load benchmark, formal penetration test, or container-escape certification was run.
+- The free-space checks are not a hard quota. A fixed size for each volume belongs to M11.
+- The load test uses small synthetic files on one machine. It is not a capacity figure for production.
+- No penetration test or container-escape review has been carried out. Both need an independent assessor.
+- Malware scanning and scheduled storage reconciliation were added by M2.
 
 ## 16. M11 — Production Readiness and Release
 

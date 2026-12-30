@@ -223,6 +223,8 @@ XLSX formulas are retained as text but never evaluated. A cached result, when pr
 - Queue monitoring.
 - Cancellation and cleanup policies.
 
+**Current implementation:** [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md) lists the implementation and tests of each control: request bodies (1), rate limits (2), concurrent transfers (3), disk space (4), quotas (5), and parser limits (6). These controls protect one deployment from its own clients. They do not absorb traffic that saturates the network or the proxy; that is the task of the ingress.
+
 ### 5.6 Cross-Project Data Access
 
 **Threat:** A user accesses another user's files, reports, artifacts, or processing jobs.
@@ -570,6 +572,17 @@ Logs must not contain:
 
 Operational logs and audit records should have appropriate access and retention policies.
 
+### Where each event is recorded
+
+| Event | Record |
+|---|---|
+| Failed authentication, denied access, throttled request | Application log: `authentication_failed`, `authorization_denied`, `request_throttled` |
+| File rejection, quarantine, rescan, and discard | `registration_events` in PostgreSQL |
+| Retry and recovery of processing | `processing_operation_events` in PostgreSQL |
+| Membership changes, file and project deletion, AI analysis, new users, workspaces, and platform operators | `security_audit_events` in PostgreSQL |
+
+The three tables are written in the transaction that makes the change. `security_audit_events` refuses updates and deletions, holds identifiers and roles but no names, email addresses, or content, and can be read only by platform operators. A transformation has no approval step of its own: requesting one needs write access, and it never changes its source file.
+
 ## 11. Security Testing
 
 Security testing must include:
@@ -589,6 +602,8 @@ Security testing must include:
 - Desktop permission tests.
 
 Security checks should be included in CI where practical.
+
+CI runs the regression tests and scans the Python and npm dependencies. GitHub secret scanning with push protection is enabled in the repository settings. Nobody has carried out a penetration test or a container-escape review; automated tests do not replace them.
 
 ## 12. Security Incident Handling
 
@@ -669,10 +684,10 @@ tenant route authorization, safe 404 behavior, structured logging, Linux
 PDF/Office parser and transformation sandboxes, and persistent/staging logical
 quotas have CI evidence. TXT parsing now uses a bounded child process and the
 shared Linux sandbox; its probes passed PR #31 main CI. CSV parsing now uses a
-bounded child and shared sandbox; its Linux probes passed PR #33 main CI run `51809299275`. Production enforcement, physical
-volume quotas, container-escape resistance, formal penetration testing, password
-recovery, MFA, external identity providers, and production audit/retention
-controls remain unverified or unimplemented.
+bounded child and shared sandbox; its Linux probes passed PR #33 main CI run `51809299275`. Production enforcement, hard
+volume sizes, container-escape resistance, formal penetration testing, password
+recovery, MFA, external identity providers, and production log and audit
+retention remain unverified or unimplemented.
 
 This threat model will evolve as the authentication model, additional storage providers, adapter runtime, and deployment architecture become concrete.
 

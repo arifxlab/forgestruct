@@ -827,3 +827,19 @@ The supported self-hosted topology is a Docker Compose modular monolith. A singl
 PostgreSQL and Redis attach to an internal data network plus a separate loopback-access bridge; their optional host ports bind only to `127.0.0.1`. FastAPI and the workers use named persistent volumes for permanent storage and durable staging; a shared writable lock volume supports the existing cross-process filesystem gates, while temporary parser work remains ephemeral. The API is dual-homed to the private data network and the proxy edge network. The processing worker also joins the edge network for optional outbound AI-provider requests; it has no published host port. Only the web container publishes public-facing host ports.
 
 Compose migrations are an explicit one-shot release step (`docker compose run --rm migrate`) after PostgreSQL readiness and before application services start. Liveness is process-only, readiness checks PostgreSQL, Redis, and configured storage, and `/health/workers` reports database-backed availability for each worker type independently. Production configuration requires explicit signing secrets and host allowlisting; development-only secret prefixes and wildcard production hosts are rejected. Local HTTP is the default; HTTPS is enabled only with the documented certificate-mounted Nginx override.
+
+## 22. Admission and Audit Boundaries
+
+Each request passes these ASGI layers before a route handles it, from the outside in:
+
+1. The request context assigns the request ID and logs the result.
+2. The rate limit names the client by the signature of its token, or else by its source address, and counts it in Redis. It makes no database query. Without Redis, the process counts on its own.
+3. Download admission limits simultaneous downloads.
+4. The body limit bounds the size of a body and its minimum speed.
+5. The host allowlist refuses unknown hosts.
+
+The upload route then checks authentication, the role, the upload slots, and the free space before it reads the body.
+
+Free space is checked where the write happens: in the upload route, the staging backend, and the storage backend. All three raise the same kind of error, which the API reports as `507`. The registration worker defers such a file, and the processing worker schedules a retry. PostgreSQL therefore still holds all accepted work while a volume is full.
+
+A service that makes a security-sensitive change adds its audit event to the same transaction, so the change and its record are committed together or not at all. Refused attempts change nothing and go to the application log.
