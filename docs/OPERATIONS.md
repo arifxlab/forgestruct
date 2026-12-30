@@ -107,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current verified Alembic head is `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). It follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current Alembic head is `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale; read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade. It follows `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Logical storage quotas
 
@@ -549,7 +549,25 @@ Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Sto
 
 Downgrading revision `b6e2c94d1f70` removes the history of retries and recoveries. Stop API and worker processes before applying this downgrade: this version writes to that table, so its recoveries and lease reclaims fail once the table is gone. As a safeguard, the downgrade first takes an exclusive lock on the table, which waits for events that are being written, and then refuses to run if any event exists. Export the events and drop the table deliberately only under an approved retention procedure. The upgrade only adds the table and changes no existing row.
 
-Revision `d3a81f5c2e47` replaces the database rule that an operator event needs a reason with one that does not depend on the database locale. A database that already ran `b6e2c94d1f70` needs only the normal `alembic upgrade head`; do not downgrade it first. The upgrade locks the event table briefly and keeps every event. If operator events with a blank reason exist, it prints a notice and leaves the constraint `NOT VALID`. New events are still checked, and backups and restores work. Do not edit or delete the old events to validate it. Downgrading this revision changes nothing except the recorded revision: the events and the rule stay, and the previous version works with them.
+Revision `d3a81f5c2e47` replaces the database rule that an operator event needs a reason with one that does not depend on the database locale. A database that already ran `b6e2c94d1f70` needs only the normal `alembic upgrade head`; do not downgrade it first. The upgrade keeps every event, but it locks the event table; see the rollout notes below. If operator events with a blank reason exist, it prints a notice and leaves the constraint `NOT VALID`. New events are still checked, and backups and restores work. Do not edit or delete the old events to validate it. Downgrading this revision changes nothing except the recorded revision: the events and the rule stay, and the previous version works with them.
+
+### Rolling out revision `d3a81f5c2e47`
+
+Plan a maintenance window for this upgrade on a production database:
+
+- **Lock.** It takes an `ACCESS EXCLUSIVE` lock on `processing_operation_events`, which blocks every read and write of that table. It first waits for transactions that already use the table, and new ones queue behind it.
+- **Duration of the lock.** The lock is held until the migration transaction commits. `alembic upgrade head` runs all pending revisions in one transaction, so later revisions in the same run extend it.
+- **Scans.** The upgrade looks for operator events without a usable reason, and if there are none, it validates the constraint. Each step can scan the whole table while the lock is held.
+- **What waits.** Manual retries and recoveries, workers that reclaim an expired lease or find an operation without attempts left, and requests for the event history.
+
+The time depends on the size of the table, the storage, and the other transactions. It has not been measured on production-sized data, so do not assume that it is short. Before the rollout, check the size, and time the upgrade on a restored copy of the production database:
+
+```sql
+SELECT count(*), pg_size_pretty(pg_total_relation_size('processing_operation_events'))
+FROM processing_operation_events;
+```
+
+Choose the window from that measurement. Stopping the API and the workers during the upgrade avoids blocked requests and claims.
 
 ## Durable storage-intent cutover and inventory
 
