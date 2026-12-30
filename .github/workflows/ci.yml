@@ -883,6 +883,11 @@ jobs:
           npm --prefix apps/web test
           npm --prefix apps/web run build
           npm --prefix apps/web run check:api
+      - name: Mount a small volume for the full-disk tests
+        run: |
+          sudo mkdir -p /mnt/forgestruct-small
+          sudo mount -t tmpfs -o size=16m,mode=0777 tmpfs /mnt/forgestruct-small
+          echo "FORGESTRUCT_TEST_SMALL_VOLUME=/mnt/forgestruct-small" >> "$GITHUB_ENV"
       - name: Run the backend suite beside the development services
         env:
           # A conflicting inherited value must not redirect the migrations or tests.

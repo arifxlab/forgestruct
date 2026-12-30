@@ -159,10 +159,10 @@ Arguments go to pytest, for example `uv run python -m scripts.run_backend_tests 
 | Validation runtime (5) and Compose broker (1) integration tests | Docker or the validation executor image is missing, or no broker container is configured | `Dedicated Docker/broker acceptance`, which fails on any skip |
 | Database and file-volume restore drill (1) | `FORGESTRUCT_BACKUP_SET_RESTORE_TEST` is not `1` | `Coordinated database and file-storage restore drill` |
 | Parser sandbox and CPU-limit unit tests (10) | The host is not Linux | `backend` |
-| Full-volume unit tests (2) | `FORGESTRUCT_TEST_SMALL_VOLUME` does not name a small, empty, disposable file system | `backend`, which mounts a 16 MiB tmpfs |
+| Full-volume unit tests (2) | `FORGESTRUCT_TEST_SMALL_VOLUME` does not name a small, empty, disposable file system | `backend` and `Clean checkout setup (Linux)`, which mount a 16 MiB tmpfs |
 | Symbolic-link storage and staging unit tests | Windows does not allow the user to create symbolic links; enable Developer Mode to run them | `backend` |
 
-On Linux, `scripts/check_backend_junit_skips.py` fails the `backend` job for any skip outside the first two rows.
+`scripts/check_backend_junit_skips.py` fails the `backend` and `Clean checkout setup (Linux)` jobs for any skip outside the first two rows.
 
 ## 5. Code Quality Checks
 
