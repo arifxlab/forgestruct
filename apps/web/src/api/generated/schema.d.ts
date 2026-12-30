@@ -2489,7 +2489,7 @@ export interface components {
         /** OperationActionRequest */
         OperationActionRequest: {
             /** Reason */
-            reason?: string | null;
+            reason: string;
         };
         /** OperationActionResponse */
         OperationActionResponse: {
@@ -6691,9 +6691,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["OperationActionRequest"] | null;
+                "application/json": components["schemas"]["OperationActionRequest"];
             };
         };
         responses: {
@@ -6726,9 +6726,9 @@ export interface operations {
             };
             cookie?: never;
         };
-        requestBody?: {
+        requestBody: {
             content: {
-                "application/json": components["schemas"]["OperationActionRequest"] | null;
+                "application/json": components["schemas"]["OperationActionRequest"];
             };
         };
         responses: {

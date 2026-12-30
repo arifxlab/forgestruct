@@ -31,6 +31,7 @@ from backend.app.models.user import User
 from backend.app.services.file_deletion import request_file_deletion
 from backend.app.services.file_purge import purge_file_asset
 from backend.app.services.processing_operation_claim import claim_next_processing_operation
+from backend.app.services.processing_operation_events import OperationReasonError
 from backend.app.services.processing_operations_admin import (
     OperationNotEligibleError,
     recover_processing_operation,
@@ -148,7 +149,11 @@ async def test_manual_recovery_records_the_fenced_lease(
     try:
         async with AsyncSessionFactory() as session:
             await recover_processing_operation(
-                session, ids[3], actor_user_id=actor, settings=settings_with(max_attempts)
+                session,
+                ids[3],
+                actor_user_id=actor,
+                reason="checked by an operator",
+                settings=settings_with(max_attempts),
             )
 
         (event,) = await events_of(ids[3])
@@ -159,7 +164,7 @@ async def test_manual_recovery_records_the_fenced_lease(
         assert event.new_status == new_status
         assert event.previous_lease_owner == "admin-integration-worker"
         assert (event.previous_lease_generation, event.new_lease_generation) == (3, 4)
-        assert event.reason is None
+        assert event.reason == "checked by an operator"
     finally:
         await cleanup_processing_fixture(ids)
 
@@ -198,12 +203,104 @@ async def test_automatic_recovery_is_recorded_as_the_system(max_attempts: int) -
 
 
 @pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("action", ["retry", "recover"])
+@pytest.mark.parametrize("reason", [None, "", " \t\n\u00a0", "x" * 501])
+async def test_service_refuses_a_manual_action_without_a_usable_reason(
+    action: str, reason: str | None
+) -> None:
+    ids = await create_processing_fixture(
+        **(
+            {"status": ProcessingOperationStatus.FAILED, "attempt_count": 1}
+            if action == "retry"
+            else {}
+        )
+    )
+    perform = (
+        retry_failed_processing_operation if action == "retry" else recover_processing_operation
+    )
+    before = await operation_state(ids[3])
+    try:
+        async with AsyncSessionFactory() as session:
+            with pytest.raises(OperationReasonError):
+                await perform(
+                    session,
+                    ids[3],
+                    actor_user_id=uuid4(),
+                    reason=reason,  # type: ignore[arg-type]
+                    settings=settings_with(3),
+                )
+        assert await operation_state(ids[3]) == before
+        assert await events_of(ids[3]) == []
+    finally:
+        await cleanup_processing_fixture(ids)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("action", ["retry", "recover"])
+async def test_api_refuses_a_manual_action_without_a_usable_reason(action: str) -> None:
+    operator_id = await add_user(is_operator=True)
+    ids = await create_processing_fixture(
+        **(
+            {"status": ProcessingOperationStatus.FAILED, "attempt_count": 1}
+            if action == "retry"
+            else {}
+        )
+    )
+    before = await operation_state(ids[3])
+    url = f"{BASE}/{ids[3]}/{action}"
+    try:
+        async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+            headers = authorization(operator_id)
+            assert (await client.post(url, headers=headers)).status_code == 422
+            for body in (
+                {},
+                {"reason": None},
+                {"reason": ""},
+                {"reason": " \t\n\u00a0"},
+                {"reason": "\x1f"},
+                {"reason": "x" * 501},
+            ):
+                refused = await client.post(url, json=body, headers=headers)
+                assert refused.status_code == 422, body
+            assert await operation_state(ids[3]) == before
+            assert await events_of(ids[3]) == []
+
+            accepted = await client.post(url, json={"reason": "x" * 500}, headers=headers)
+            assert accepted.status_code == 200
+        (event,) = await events_of(ids[3])
+        assert event.reason == "x" * 500
+        assert event.actor_user_id == operator_id
+    finally:
+        await cleanup_processing_fixture(ids)
+        await remove_users(operator_id)
+
+
+@pytest.mark.asyncio(loop_scope="module")
+@pytest.mark.parametrize("reason", ["NULL", "''", "E' \\t\\n'"])
+async def test_database_refuses_an_operator_event_without_a_reason(reason: str) -> None:
+    async with AsyncSessionFactory() as session:
+        with pytest.raises(IntegrityError, match="operator_reason_present"):
+            await session.execute(
+                text(
+                    "INSERT INTO processing_operation_events (id, operation_id, operation_type, "
+                    "actor_type, actor_user_id, action, previous_status, new_status, "
+                    "previous_lease_generation, new_lease_generation, attempt_count, reason) "
+                    "VALUES (gen_random_uuid(), gen_random_uuid(), 'pdf_extraction', 'operator', "
+                    "gen_random_uuid(), 'retry_requested', 'failed', 'retry_wait', 1, 2, 1, "
+                    f"{reason})"
+                )
+            )
+
+
+@pytest.mark.asyncio(loop_scope="module")
 async def test_ordinary_claim_and_refused_actions_leave_no_event() -> None:
     ids = await create_processing_fixture(status=ProcessingOperationStatus.PENDING, attempt_count=0)
     try:
         async with AsyncSessionFactory() as session:
             with pytest.raises(OperationNotEligibleError):
-                await retry_failed_processing_operation(session, ids[3], actor_user_id=uuid4())
+                await retry_failed_processing_operation(
+                    session, ids[3], actor_user_id=uuid4(), reason="checked by an operator"
+                )
         async with AsyncSessionFactory() as session:
             claim = await claim_next_processing_operation(
                 session, worker_id="first-worker", lease_seconds=60, settings=settings_with(3)
@@ -211,7 +308,9 @@ async def test_ordinary_claim_and_refused_actions_leave_no_event() -> None:
         assert claim is not None and claim.operation_id == ids[3]
         async with AsyncSessionFactory() as session:
             with pytest.raises(OperationNotEligibleError):
-                await recover_processing_operation(session, ids[3], actor_user_id=uuid4())
+                await recover_processing_operation(
+                    session, ids[3], actor_user_id=uuid4(), reason="checked by an operator"
+                )
         assert await events_of(ids[3]) == []
     finally:
         await cleanup_processing_fixture(ids)
@@ -239,7 +338,9 @@ async def test_failed_transaction_keeps_neither_the_change_nor_the_event(
 
             monkeypatch.setattr(session, "flush", flush_then_fail)
             with pytest.raises(RuntimeError, match="connection lost"):
-                await recover_processing_operation(session, ids[3], actor_user_id=uuid4())
+                await recover_processing_operation(
+                    session, ids[3], actor_user_id=uuid4(), reason="checked by an operator"
+                )
 
         assert await operation_state(ids[3]) == before
         assert await events_of(ids[3]) == []
@@ -259,6 +360,7 @@ async def test_operation_does_not_change_when_its_event_cannot_be_written() -> N
                     session,
                     ids[3],
                     actor_user_id=None,  # type: ignore[arg-type]
+                    reason="checked by an operator",
                 )
         assert await operation_state(ids[3]) == before
         assert await events_of(ids[3]) == []
@@ -275,7 +377,11 @@ async def test_concurrent_recoveries_leave_one_event() -> None:
         async with AsyncSessionFactory() as session:
             try:
                 await recover_processing_operation(
-                    session, ids[3], actor_user_id=actor, settings=settings_with(3)
+                    session,
+                    ids[3],
+                    actor_user_id=actor,
+                    reason="checked by an operator",
+                    settings=settings_with(3),
                 )
             except OperationNotEligibleError:
                 return None
@@ -419,7 +525,11 @@ async def test_api_attributes_actions_to_the_signed_in_operator() -> None:
                 headers=headers,
             )
             assert retried.status_code == 200
-            recovered = await client.post(f"{BASE}/{expired[3]}/recover", headers=headers)
+            recovered = await client.post(
+                f"{BASE}/{expired[3]}/recover",
+                json={"reason": "  worker host was replaced\n"},
+                headers=headers,
+            )
             assert recovered.status_code == 200
 
             listed = await client.get(
@@ -434,7 +544,7 @@ async def test_api_attributes_actions_to_the_signed_in_operator() -> None:
             assert event["reason"] == "confirmed by support"
             (recovery,) = await events_of(expired[3])
             assert recovery.actor_user_id == operator_id
-            assert recovery.reason is None
+            assert recovery.reason == "worker host was replaced"
 
             first = await client.get(f"{BASE}/events", params={"limit": 1}, headers=headers)
             assert [item["operation_id"] for item in first.json()["items"]] == [str(expired[3])]
@@ -455,6 +565,15 @@ def migrate(sync_connection: Connection, direction: str, revision: str) -> None:
     getattr(command, direction)(config, revision)
 
 
+INSERT_SYSTEM_EVENT = text(
+    "INSERT INTO processing_operation_events (id, operation_id, operation_type, "
+    "actor_type, action, previous_status, new_status, previous_lease_generation, "
+    "new_lease_generation, attempt_count) VALUES (gen_random_uuid(), "
+    "gen_random_uuid(), 'file_purge', 'system', 'lease_reclaimed', 'processing', "
+    "'processing', 1, 2, 2)"
+)
+
+
 @pytest.mark.asyncio
 async def test_downgrade_refuses_to_drop_recorded_events(
     reconstruction_session: AsyncSession,  # noqa: F811
@@ -464,15 +583,45 @@ async def test_downgrade_refuses_to_drop_recorded_events(
     async with engine.begin() as connection:
         await connection.run_sync(migrate, "downgrade", "a7d3f05b91ce")
         await connection.run_sync(migrate, "upgrade", "b6e2c94d1f70")
-        await connection.execute(
-            text(
-                "INSERT INTO processing_operation_events (id, operation_id, operation_type, "
-                "actor_type, action, previous_status, new_status, previous_lease_generation, "
-                "new_lease_generation, attempt_count) VALUES (gen_random_uuid(), "
-                "gen_random_uuid(), 'file_purge', 'system', 'lease_reclaimed', 'processing', "
-                "'processing', 1, 2, 2)"
-            )
-        )
+        await connection.execute(INSERT_SYSTEM_EVENT)
     async with engine.connect() as connection:
         with pytest.raises(RuntimeError, match="Refusing to drop"):
             await connection.run_sync(migrate, "downgrade", "a7d3f05b91ce")
+
+
+@pytest.mark.asyncio
+async def test_downgrade_waits_for_an_event_that_is_being_written(
+    reconstruction_session: AsyncSession,  # noqa: F811
+) -> None:
+    engine = reconstruction_session.bind
+    assert isinstance(engine, AsyncEngine)
+    async with engine.begin() as connection:
+        await connection.run_sync(migrate, "downgrade", "a7d3f05b91ce")
+        await connection.run_sync(migrate, "upgrade", "b6e2c94d1f70")
+
+    async def downgrade() -> None:
+        async with engine.begin() as connection:
+            await connection.run_sync(migrate, "downgrade", "a7d3f05b91ce")
+
+    async with engine.connect() as writer:
+        await writer.execute(INSERT_SYSTEM_EVENT)
+        downgrading = asyncio.ensure_future(downgrade())
+        try:
+            async with asyncio.timeout(60), engine.connect() as observer:
+                while not await observer.scalar(
+                    text(
+                        "SELECT EXISTS (SELECT 1 FROM pg_locks WHERE NOT granted "
+                        "AND relation = 'processing_operation_events'::regclass)"
+                    )
+                ):
+                    assert not downgrading.done()
+                    await asyncio.sleep(0.05)
+            await writer.commit()
+            with pytest.raises(RuntimeError, match="Refusing to drop"):
+                await downgrading
+        finally:
+            downgrading.cancel()
+
+    async with engine.connect() as connection:
+        kept = await connection.scalar(text("SELECT count(*) FROM processing_operation_events"))
+    assert kept == 1

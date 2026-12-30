@@ -19,6 +19,22 @@ from backend.app.models.processing_operation_event import ProcessingOperationEve
 
 MAX_REASON_LENGTH = 500
 
+
+class OperationReasonError(ValueError):
+    """Raised when a manual action has no usable reason."""
+
+
+def normalize_manual_reason(reason: str | None) -> str:
+    """Return the trimmed reason of a manual action, or refuse it."""
+
+    normalized = (reason or "").strip()
+    if not normalized:
+        raise OperationReasonError("A manual retry or recovery needs a reason.")
+    if len(normalized) > MAX_REASON_LENGTH:
+        raise OperationReasonError(f"The reason is longer than {MAX_REASON_LENGTH} characters.")
+    return normalized
+
+
 _OPERATOR_ACTIONS = frozenset(
     {
         ProcessingOperationEventAction.RETRY_REQUESTED,
@@ -47,12 +63,12 @@ def record_processing_operation_event(
     action: ProcessingOperationEventAction,
     before: OperationStateBefore,
     actor_user_id: UUID | None,
-    reason: str | None,
+    reason: str,
     occurred_at: datetime,
 ) -> None:
     """Add the event to the transaction that changes the operation, so both commit or neither."""
 
-    normalized_reason = (reason or "").strip()[:MAX_REASON_LENGTH] or None
+    is_operator_action = action in _OPERATOR_ACTIONS
     session.add(
         ProcessingOperationEvent(
             operation_id=operation.id,
@@ -67,7 +83,7 @@ def record_processing_operation_event(
             file_asset_id=operation.file_asset_id,
             actor_type=(
                 ProcessingOperationActor.OPERATOR
-                if action in _OPERATOR_ACTIONS
+                if is_operator_action
                 else ProcessingOperationActor.SYSTEM
             ),
             actor_user_id=actor_user_id,
@@ -79,7 +95,11 @@ def record_processing_operation_event(
             previous_lease_owner=before.lease_owner,
             attempt_count=operation.attempt_count,
             error_code=operation.last_error_code,
-            reason=normalized_reason,
+            reason=(
+                normalize_manual_reason(reason)
+                if is_operator_action
+                else reason[:MAX_REASON_LENGTH]
+            ),
             created_at=occurred_at,
         )
     )

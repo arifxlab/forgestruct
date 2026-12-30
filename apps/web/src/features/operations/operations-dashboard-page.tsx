@@ -355,22 +355,23 @@ export function OperationsDashboardPage() {
             )}
             {details.data.file_asset_id && (details.data.status === "failed" || isExpired(details.data)) && (
               <label className="block space-y-2 text-sm font-medium">
-                <span>Reason (optional, kept in the history)</span>
+                <span>Reason (required, kept in the history)</span>
                 <input
                   className="block min-h-10 w-full rounded-md border border-input bg-background px-3 py-2 font-normal"
                   maxLength={500}
                   onChange={(event) => setReason(event.target.value)}
+                  required
                   value={reason}
                 />
               </label>
             )}
             {details.data.status === "failed" && details.data.file_asset_id && (
-              <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
+              <Button disabled={action.isPending || !reason.trim()} onClick={() => runAction(details.data as WorkerOperation, "retry")} type="button">
                 {action.isPending ? "Scheduling…" : "Retry failed operation"}
               </Button>
             )}
             {details.data.file_asset_id && isExpired(details.data) && (
-              <Button disabled={action.isPending} onClick={() => runAction(details.data as WorkerOperation, "recover")} type="button">
+              <Button disabled={action.isPending || !reason.trim()} onClick={() => runAction(details.data as WorkerOperation, "recover")} type="button">
                 {action.isPending ? "Recovering…" : "Recover expired operation"}
               </Button>
             )}

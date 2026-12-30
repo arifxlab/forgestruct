@@ -139,6 +139,7 @@ describe("worker operations dashboard", () => {
     fireEvent.click(await screen.findByRole("button", { name: "View" }));
     expect(await screen.findByText("Failure code: EXTRACTION_FAILED")).toBeVisible();
     expect(screen.queryByText("The document could not be processed.")).not.toBeInTheDocument();
+    fireEvent.change(screen.getByLabelText(/^Reason/), { target: { value: "Parser fixed" } });
     fireEvent.click(screen.getByRole("button", { name: "Retry failed operation" }));
     expect(await screen.findByText("The backend accepted the retry schedule.")).toBeVisible();
     expect(vi.mocked(window.confirm)).toHaveBeenCalledOnce();
@@ -385,7 +386,8 @@ describe("worker operations dashboard", () => {
     renderDashboard();
 
     fireEvent.click(await screen.findByRole("button", { name: "View" }));
-    fireEvent.click(await screen.findByRole("button", { name: "Recover expired operation" }));
+    fireEvent.change(await screen.findByLabelText(/^Reason/), { target: { value: "Worker host was replaced" } });
+    fireEvent.click(screen.getByRole("button", { name: "Recover expired operation" }));
     expect(await screen.findByText("The request could not be completed.")).toBeVisible();
     expect(vi.mocked(window.confirm)).toHaveBeenCalledOnce();
     expect(requests.some((request) => request.includes("POST /api/platform/processing-operations/operation-1/recover"))).toBe(true);
@@ -450,8 +452,13 @@ describe("worker operations dashboard", () => {
     expect(screen.getByText(/User operator-7/)).toBeVisible();
     expect(screen.getByText(/ForgeStruct \(automatic\)/)).toBeVisible();
 
-    const reason = screen.getByLabelText("Reason (optional, kept in the history)");
+    const reason = screen.getByLabelText("Reason (required, kept in the history)");
+    const retry = screen.getByRole("button", { name: "Retry failed operation" });
+    expect(reason).toBeRequired();
     expect(reason).toHaveAttribute("maxlength", "500");
+    expect(retry).toBeDisabled();
+    fireEvent.change(reason, { target: { value: "   " } });
+    expect(retry).toBeDisabled();
     fireEvent.change(reason, { target: { value: "Parser fixed" } });
     fireEvent.click(screen.getByRole("button", { name: "Retry failed operation" }));
     expect(await screen.findByText("The backend accepted the retry schedule.")).toBeVisible();

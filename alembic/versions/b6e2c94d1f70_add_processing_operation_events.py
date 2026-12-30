@@ -60,9 +60,7 @@ def upgrade() -> None:
         ),
         sa.Column("project_id", sa.Uuid(), nullable=True),
         sa.Column("file_asset_id", sa.Uuid(), nullable=True),
-        sa.Column(
-            "actor_type", _enum(("operator", "system"), "event_actor_type"), nullable=False
-        ),
+        sa.Column("actor_type", _enum(("operator", "system"), "event_actor_type"), nullable=False),
         sa.Column("actor_user_id", sa.Uuid(), nullable=True),
         sa.Column(
             "action",
@@ -96,6 +94,10 @@ def upgrade() -> None:
             "(actor_type = 'operator') = (action IN ('retry_requested', 'recovery_requested'))",
             name="action_matches_actor",
         ),
+        sa.CheckConstraint(
+            "actor_type <> 'operator' OR (reason IS NOT NULL AND reason ~ '[^[:space:]]')",
+            name="operator_reason_present",
+        ),
         sa.PrimaryKeyConstraint("id"),
     )
     op.create_index(f"ix_{_TABLE}_operation_created", _TABLE, ["operation_id", "created_at"])
@@ -118,6 +120,8 @@ def upgrade() -> None:
 
 
 def downgrade() -> None:
+    # Taken before the check, so that no event can be committed between the check and the drop.
+    op.execute(f"LOCK TABLE {_TABLE} IN ACCESS EXCLUSIVE MODE")
     if op.get_bind().scalar(sa.text(f"SELECT EXISTS (SELECT 1 FROM {_TABLE})")):
         raise RuntimeError(
             "Refusing to drop recorded processing operation events. Export them, then drop the "

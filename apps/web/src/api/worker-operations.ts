@@ -80,12 +80,12 @@ export const workerOperationsApi = {
   },
   retry(operationId: string, reason: string): Promise<WorkerOperationAction> {
     return apiPost(`${basePath}/${encodeURIComponent(operationId)}/retry`, {
-      reason: reason.trim() || null,
+      reason: reason.trim(),
     });
   },
   recover(operationId: string, reason: string): Promise<WorkerOperationAction> {
     return apiPost(`${basePath}/${encodeURIComponent(operationId)}/recover`, {
-      reason: reason.trim() || null,
+      reason: reason.trim(),
     });
   },
 };

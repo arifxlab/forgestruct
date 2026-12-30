@@ -34,6 +34,10 @@ class ProcessingOperationEvent(UUIDPrimaryKeyMixin, Base):
             "(actor_type = 'operator') = (action IN ('retry_requested', 'recovery_requested'))",
             name="action_matches_actor",
         ),
+        CheckConstraint(
+            "actor_type <> 'operator' OR (reason IS NOT NULL AND reason ~ '[^[:space:]]')",
+            name="operator_reason_present",
+        ),
         Index("ix_processing_operation_events_operation_created", "operation_id", "created_at"),
         Index("ix_processing_operation_events_project_created", "project_id", "created_at"),
         Index("ix_processing_operation_events_created_at", "created_at"),

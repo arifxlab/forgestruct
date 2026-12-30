@@ -4,7 +4,7 @@ from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import AfterValidator, BaseModel, ConfigDict, StringConstraints
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.core.authorization import require_platform_operator
@@ -20,6 +20,7 @@ from backend.app.models.user import User
 from backend.app.services.processing_operation_events import (
     MAX_REASON_LENGTH,
     list_processing_operation_events,
+    normalize_manual_reason,
 )
 from backend.app.services.processing_operations_admin import (
     OperationActionResult,
@@ -93,7 +94,11 @@ class OperationEventPage(BaseModel):
 
 
 class OperationActionRequest(BaseModel):
-    reason: str | None = Field(default=None, max_length=MAX_REASON_LENGTH)
+    reason: Annotated[
+        str,
+        StringConstraints(strip_whitespace=True, min_length=1, max_length=MAX_REASON_LENGTH),
+        AfterValidator(normalize_manual_reason),
+    ]
 
 
 class OperationActionResponse(BaseModel):
@@ -184,14 +189,14 @@ async def _perform_action(
     operation_id: UUID,
     session: AsyncSession,
     operator: User,
-    request: OperationActionRequest | None,
+    request: OperationActionRequest,
 ) -> OperationActionResponse:
     try:
         result = await action(
             session,
             operation_id,
             actor_user_id=operator.id,
-            reason=request.reason if request is not None else None,
+            reason=request.reason,
             settings=get_settings(),
         )
         return _action_response(operation_id, result)
@@ -204,9 +209,9 @@ async def _perform_action(
 @router.post("/{operation_id}/retry", response_model=OperationActionResponse)
 async def retry_operation(
     operation_id: UUID,
+    request: OperationActionRequest,
     operator: Annotated[User, Depends(require_platform_operator)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    request: OperationActionRequest | None = None,
 ) -> OperationActionResponse:
     return await _perform_action(
         retry_failed_processing_operation, operation_id, session, operator, request
@@ -216,9 +221,9 @@ async def retry_operation(
 @router.post("/{operation_id}/recover", response_model=OperationActionResponse)
 async def recover_operation(
     operation_id: UUID,
+    request: OperationActionRequest,
     operator: Annotated[User, Depends(require_platform_operator)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
-    request: OperationActionRequest | None = None,
 ) -> OperationActionResponse:
     return await _perform_action(
         recover_processing_operation, operation_id, session, operator, request

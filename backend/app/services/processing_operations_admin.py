@@ -22,6 +22,7 @@ from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.services.processing_operation_events import (
     OperationStateBefore,
+    normalize_manual_reason,
     record_processing_operation_event,
 )
 from backend.app.services.processing_operation_failure import calculate_processing_retry_delay
@@ -298,13 +299,14 @@ async def recover_processing_operation(
     operation_id: UUID,
     *,
     actor_user_id: UUID,
-    reason: str | None = None,
+    reason: str,
     settings: Settings | None = None,
 ) -> OperationActionResult:
     """Fence and schedule an expired operation after revalidating its database state."""
 
     if session.in_transaction():
         raise RuntimeError("Recovery service requires ownership of the session transaction.")
+    reason = normalize_manual_reason(reason)
     effective_settings = settings or get_settings()
     async with session.begin():
         operation = await _locked_operation(session, operation_id)
@@ -389,13 +391,14 @@ async def retry_failed_processing_operation(
     operation_id: UUID,
     *,
     actor_user_id: UUID,
-    reason: str | None = None,
+    reason: str,
     settings: Settings | None = None,
 ) -> OperationActionResult:
     """Schedule an eligible failed operation using the worker's configured backoff."""
 
     if session.in_transaction():
         raise RuntimeError("Retry service requires ownership of the session transaction.")
+    reason = normalize_manual_reason(reason)
     effective_settings = settings or get_settings()
     async with session.begin():
         operation = await _locked_operation(session, operation_id)
