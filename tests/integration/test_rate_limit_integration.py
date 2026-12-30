@@ -2,11 +2,16 @@
 
 import asyncio
 import os
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, Coroutine
+from typing import Any, cast
 from uuid import uuid4
 
+import pytest
 import pytest_asyncio
 from backend.app.core.rate_limit import ApiRateLimiter, RequestClass, RequestIdentity
+from backend.app.core.redis import rate_limit_redis_client
+from backend.app.main import app
+from fastapi.testclient import TestClient
 from redis.asyncio import Redis, from_url
 
 
@@ -49,3 +54,11 @@ async def test_every_count_expires(redis: Redis) -> None:
     await _limiter(redis, 5).retry_after(identity, RequestClass.ANONYMOUS)
 
     assert 0 < await redis.pttl(f"forgestruct:api-rate:anonymous:{identity.key}") <= 60_000
+
+
+@pytest.mark.parametrize("_run", ["first", "second"])
+def test_connections_do_not_outlive_the_event_loop_of_a_test(_run: str) -> None:
+    # The first run leaves a connection behind. The second one shuts the application down.
+    with TestClient(app):
+        pass
+    assert asyncio.run(cast(Coroutine[Any, Any, bool], rate_limit_redis_client.ping()))
