@@ -82,19 +82,17 @@ app.add_middleware(
     ),
 )
 app.add_middleware(DownloadAdmissionMiddleware, slots=app.state.download_slots)
-app.add_middleware(
-    ApiRateLimitMiddleware,
-    limiter=ApiRateLimiter(
-        rate_limit_redis_client,
-        {
-            RequestClass.READ: settings.api_rate_limit_read_per_minute,
-            RequestClass.WRITE: settings.api_rate_limit_write_per_minute,
-            RequestClass.UPLOAD: settings.api_rate_limit_upload_per_minute,
-            RequestClass.ANONYMOUS: settings.api_rate_limit_anonymous_per_minute,
-        },
-        process_count=settings.api_rate_limit_process_count,
-    ),
+app.state.api_rate_limiter = ApiRateLimiter(
+    rate_limit_redis_client,
+    {
+        RequestClass.READ: settings.api_rate_limit_read_per_minute,
+        RequestClass.WRITE: settings.api_rate_limit_write_per_minute,
+        RequestClass.UPLOAD: settings.api_rate_limit_upload_per_minute,
+        RequestClass.ANONYMOUS: settings.api_rate_limit_anonymous_per_minute,
+    },
+    process_count=settings.api_rate_limit_process_count,
 )
+app.add_middleware(ApiRateLimitMiddleware, limiter=app.state.api_rate_limiter)
 app.add_middleware(RequestContextMiddleware)
 
 app.include_router(

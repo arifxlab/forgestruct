@@ -14,7 +14,10 @@ _SAFE_EVENTS = frozenset(
     {
         "administration_actor_missing",
         "api_rate_limit_degraded",
+        "api_rate_limit_lease_failed",
         "api_rate_limit_restored",
+        "api_rate_limit_shared",
+        "api_rate_limit_split",
         "application_event",
         "application_shutdown",
         "application_startup",

@@ -460,7 +460,7 @@ Strengthen operational safety and reliability as supported workloads expand.
 - Added persistent-object byte accounting, project and aggregate persistent quotas, a global staging reservation cap, fail-closed handling for unknown sizes, and an operator reconciliation path.
 - PR #22 main CI run `51646714002` passed all seven jobs, including the full backend suite, staging reservation concurrency, parser/runtime acceptance, browser E2E, and coordinated restore. Exact CI/local evidence and limitations are in [`M10_SECURITY_RELIABILITY_SCALE.md`](M10_SECURITY_RELIABILITY_SCALE.md).
 
-- Extended the download limit to reconstruction archives and output packages, stopped the proxy from storing responses, bounded the rate limits during a Redis outage, and added an operator retry for operations that a full disk exhausted.
+- Extended the download limit to reconstruction archives and output packages, disabled response temporary-file spooling in Nginx, kept the rate limits over all processes during and after a Redis outage, and added an operator retry for operations that a full disk exhausted.
 - Added shared rate limits, limits for slow and concurrent transfers, free-space checks for the storage, staging, and temporary volumes, an append-only security audit trail, security events, volume metrics and alerts, and a repeatable load and failure test.
 
 [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md) defines the measurable exit criteria, their verdicts and tests, and the boundary with M11.

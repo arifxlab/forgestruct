@@ -833,8 +833,8 @@ Compose migrations are an explicit one-shot release step (`docker compose run --
 Each request passes these ASGI layers before a route handles it, from the outside in:
 
 1. The request context assigns the request ID and logs the result.
-2. The rate limit names the client by the signature of its token, or else by its source address, and counts it in Redis. It makes no database query. Without Redis, each process enforces its share of the limit from its own bounded counters, and refuses an identity that it cannot count.
-3. Download admission limits simultaneous downloads of files, transformation results, reconstruction archives, and output packages. The slot is held until the response ends. Nginx does not store responses, so this is when the client has read almost all of it.
+2. The rate limit names the client by the signature of its token, or else by its source address, and counts it in Redis. It makes no database query. Without Redis, each process enforces its share of the limit from its own bounded counters, and refuses an identity that it cannot count. [Leases in Redis](M10_EXIT_CRITERIA.md#rate-limits-without-redis) show when all processes count there again.
+3. Download admission limits simultaneous downloads of files, transformation results, reconstruction archives, and output packages. The slot is held until the response ends. Nginx response temporary-file spooling is disabled; bounded in-memory response buffering remains enabled. The response of the API therefore ends when the client has read all but what fits into the memory buffers.
 4. The body limit bounds the size of a body and its minimum speed.
 5. The host allowlist refuses unknown hosts.
 
