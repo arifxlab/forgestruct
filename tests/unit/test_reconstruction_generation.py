@@ -114,10 +114,9 @@ def test_multifile_project_preserves_styles_scripts_assets_and_hashes() -> None:
     assert result.files["public/source/scripts/site.js"] == source_files["scripts/site.js"]
     assert result.files["public/source/assets/logo.svg"] == source_files["assets/logo.svg"]
     assert result.files["public/assets/logo.svg"] == source_files["assets/logo.svg"]
-    assert (
-        b"SourcePageFrame"
-        in result.files[next(path for path in result.files if path.startswith("src/pages/index-"))]
-    )
+    page = result.files[next(path for path in result.files if path.startswith("src/pages/index-"))]
+    assert b"SourcePageFrame" not in page
+    assert b"/source/scripts/site.js" in page
     for path, digest in result.manifest["files"].items():
         assert hashlib.sha256(result.files[path]).hexdigest() == digest["sha256"]
     assert result.manifest["lineage"]["source_manifest_sha256"] == lineage.source_manifest_sha256
@@ -311,7 +310,7 @@ def test_output_package_is_deterministic_lineage_linked_and_integrity_checked() 
         SimpleNamespace(
             id=uuid4(),
             profile=profile,
-            profile_version="generated-project-profile-v1",
+            profile_version="generated-project-profile-v2",
             runtime_version="docker-runtime-test-v1",
             input_sha256=hashlib.sha256(profile.encode()).hexdigest(),
             status=ValidationExecutionStatus.SUCCEEDED.value,

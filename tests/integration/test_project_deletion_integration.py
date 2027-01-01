@@ -317,7 +317,7 @@ async def test_project_deletion_purges_children_and_retries_partial_artifact_cle
                 validation_attempt_number=1,
                 execution_id=uuid4(),
                 profile=profile,
-                profile_version="generated-project-profile-v1",
+                profile_version="generated-project-profile-v2",
                 runtime_version="docker-runtime-test-v1",
                 source_manifest_sha256=revision.source_manifest_sha256,
                 archive_sha256=revision.archive_sha256,

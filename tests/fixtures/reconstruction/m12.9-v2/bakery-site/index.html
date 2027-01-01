@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Home | Corner Bakery</title>
+  <link rel="icon" href="images/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="styles/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="index.html"><img src="images/logo.svg" alt="Corner Bakery" width="48" height="48"></a>
+    <button class="menu-button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav id="site-nav">
+      <ul>
+        <li><a href="index.html">Home</a></li>
+        <li><a href="pages/menu.html">Our bread</a></li>
+        <li><a href="pages/order.html">Order</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main>
+    <section class="hero" style="background-image: url('images/oven.svg')">
+      <h1>Fresh bread, every morning</h1>
+      <p>Baked on the corner since 1987.</p>
+      <p><a class="call" href="pages/order.html">Order for tomorrow</a></p>
+    </section>
+    <p>See <a href="#visit">how to visit us</a>.</p>
+    <section id="visit"><h2>Visit</h2><address>1 Market Street</address></section>
+  </main>
+  <footer><p>Open daily from 07:00 &ndash; 15:00 &copy; Corner Bakery</p></footer>
+  <script src="scripts/menu.js" defer></script>
+</body>
+</html>

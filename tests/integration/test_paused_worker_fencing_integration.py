@@ -263,7 +263,7 @@ async def pass_generated_validation(
                     exit_code=0,
                     input_sha256=hashlib.sha256(profile.value.encode()).hexdigest(),
                     source_manifest_sha256=revision.source_manifest_sha256,
-                    profile_version="generated-project-profile-v1",
+                    profile_version="generated-project-profile-v2",
                     runtime_version="docker-runtime-test-v1",
                     diagnostics=(),
                     cleanup_succeeded=True,

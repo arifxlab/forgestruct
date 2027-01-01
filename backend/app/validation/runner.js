@@ -16,9 +16,9 @@ const PROFILE_VERSIONS = Object.freeze({
   frontend_manifest: "fixed-static-profile-v1",
   javascript_syntax: "fixed-static-profile-v1",
   typescript_syntax: "fixed-static-profile-v1",
-  generated_project_security: "generated-project-profile-v1",
-  generated_project_typecheck: "generated-project-profile-v1",
-  generated_project_build: "generated-project-profile-v1",
+  generated_project_security: "generated-project-profile-v2",
+  generated_project_typecheck: "generated-project-profile-v2",
+  generated_project_build: "generated-project-profile-v2",
 });
 const PROFILE_SUFFIXES = Object.freeze({
   frontend_manifest: new Set(["package.json"]),
@@ -132,6 +132,7 @@ function generatedTypeDiagnostics(files, diagnostics) {
   }
   const typeRoot = path.join(TOOLCHAIN_ROOT, "@types");
   const program = ts.createProgram(sourceFiles, {
+    allowImportingTsExtensions: true,
     allowSyntheticDefaultImports: true,
     baseUrl: TOOLCHAIN_ROOT,
     esModuleInterop: true,
@@ -143,6 +144,7 @@ function generatedTypeDiagnostics(files, diagnostics) {
     noEmit: true,
     paths: {
       react: ["@types/react/index.d.ts"],
+      "react-dom": ["@types/react-dom/index.d.ts"],
       "react/*": ["@types/react/*"],
       "react-dom/*": ["@types/react-dom/*"],
     },
@@ -245,7 +247,7 @@ function generatedSecurityDiagnostics(files, diagnostics) {
       if (
         manifest === null ||
         Object.keys(manifest).sort().join("\0") !== keys.sort().join("\0") ||
-        manifest.name !== "faithful-reconstruction" ||
+        !["faithful-reconstruction", "modernized-reconstruction"].includes(manifest.name) ||
         manifest.private !== true ||
         manifest.version !== "0.0.0" ||
         manifest.type !== "module" ||
@@ -307,6 +309,10 @@ async function generatedBuildDiagnostics(diagnostics) {
             find: "react-dom/client",
             replacement: path.join(TOOLCHAIN_ROOT, "react-dom", "client.js"),
           },
+          {
+            find: "react-dom",
+            replacement: path.join(TOOLCHAIN_ROOT, "react-dom", "index.js"),
+          },
           { find: "react", replacement: path.join(TOOLCHAIN_ROOT, "react", "index.js") },
         ],
       },
@@ -320,8 +326,16 @@ async function generatedBuildDiagnostics(diagnostics) {
         sourcemap: false,
       },
     });
-  } catch {
-    addDiagnostic(diagnostics, "Generated project build failed under the fixed Vite profile.");
+  } catch (error) {
+    const detail = String(error?.message ?? "")
+      .replace(/\u001b\[[0-9;]*m/g, "")
+      .replaceAll(`${ROOT}/`, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    addDiagnostic(
+      diagnostics,
+      `Generated project build failed under the fixed Vite profile. ${detail}`.trim(),
+    );
   }
 }
 

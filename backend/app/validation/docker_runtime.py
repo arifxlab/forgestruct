@@ -39,9 +39,9 @@ _PROFILE_VERSIONS = {
     ValidationProfile.FRONTEND_MANIFEST: "fixed-static-profile-v1",
     ValidationProfile.JAVASCRIPT_SYNTAX: "fixed-static-profile-v1",
     ValidationProfile.TYPESCRIPT_SYNTAX: "fixed-static-profile-v1",
-    ValidationProfile.GENERATED_PROJECT_SECURITY: "generated-project-profile-v1",
-    ValidationProfile.GENERATED_PROJECT_TYPECHECK: "generated-project-profile-v1",
-    ValidationProfile.GENERATED_PROJECT_BUILD: "generated-project-profile-v1",
+    ValidationProfile.GENERATED_PROJECT_SECURITY: "generated-project-profile-v2",
+    ValidationProfile.GENERATED_PROJECT_TYPECHECK: "generated-project-profile-v2",
+    ValidationProfile.GENERATED_PROJECT_BUILD: "generated-project-profile-v2",
 }
 _MAX_DIAGNOSTICS = 80
 _ALLOWED_EXECUTOR_ENVIRONMENT = frozenset(
