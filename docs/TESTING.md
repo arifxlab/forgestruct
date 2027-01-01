@@ -760,6 +760,15 @@ This needs Docker and takes about two minutes. It uses its own PostgreSQL, Redis
 
 To run the full-volume tests on Linux, mount a small tmpfs and set `FORGESTRUCT_TEST_SMALL_VOLUME` to its path. The tests refuse a file system larger than 64 MiB, because they fill it.
 
+## M12 Reconstruction Behavior Benchmark
+
+```powershell
+npm ci --prefix apps/web
+uv run python -m scripts.reconstruction_behavior_benchmark tests/fixtures/reconstruction/m12.9-v2/corpus.json results.json
+```
+
+The command rebuilds each project, builds the result with its own `npm run build`, and compares it with the source in a browser. It fails on any difference, and also if the comparison does not notice a deliberately damaged copy. It needs the Playwright Chromium, or an installed browser named in `RECONSTRUCTION_BENCHMARK_BROWSER_CHANNEL`, such as `msedge`. Never use it on an uploaded project, because the project's code runs on your machine. [`M12.9_RECONSTRUCTION_BENCHMARK.md`](M12.9_RECONSTRUCTION_BENCHMARK.md) explains what the result means. The CI job `Reconstruction behavior benchmark` runs the development projects.
+
 ## 24. M11 Deployment and Recovery Verification
 
 Run the following from the repository root after preparing production secrets/hosts in `.env`. Use a distinct Compose project name and non-default loopback ports for disposable verification so named volumes cannot collide with another deployment:

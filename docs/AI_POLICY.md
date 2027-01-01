@@ -306,6 +306,15 @@ However:
 
 Models must not directly write to managed storage or modify application database state.
 
+### AI-assisted repair of reconstructed projects
+
+An AI provider may propose edits to a generated project that failed its type check or build. This follows the rules above:
+
+- It is off by default. A person with write access allows it for one run, and the security audit trail records who did.
+- Only the failing generated files are sent, after redaction, and at most once per run.
+- The application checks the proposal against a fixed policy, publishes it as a new revision, and runs every gate again. The model cannot change a gate or a source file.
+- The delivered project is marked as needing review.
+
 ## 14. AI Tool and Agent Permissions
 
 Future agent capabilities must follow least privilege.
