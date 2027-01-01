@@ -89,6 +89,7 @@ class SecurityAuditAction(StrEnum):
     PROJECT_DELETION_REQUESTED = "project_deletion_requested"
     FILE_DELETION_REQUESTED = "file_deletion_requested"
     AI_ANALYSIS_REQUESTED = "ai_analysis_requested"
+    RECONSTRUCTION_AI_REPAIR_ALLOWED = "reconstruction_ai_repair_allowed"
     USER_CREATED = "user_created"
     WORKSPACE_CREATED = "workspace_created"
     PLATFORM_OPERATOR_GRANTED = "platform_operator_granted"

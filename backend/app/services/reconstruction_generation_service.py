@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -33,6 +34,7 @@ from backend.app.services.project_storage_quota import ProjectStorageQuotaExceed
 from backend.app.services.reconstruction_generation import (
     GENERATOR_VERSION,
     MAX_ARCHIVE_BYTES,
+    GeneratedProjectBuild,
     GenerationLineage,
     ReconstructionGenerationError,
     build_generated_project_from_inventory,
@@ -43,6 +45,7 @@ from backend.app.services.reconstruction_inventory import (
     coordinate_reconstruction_inventory,
 )
 from backend.app.services.reconstruction_workflow import (
+    GeneratedProjectRepair,
     ReconstructionGenerationArtifactError,
     ReconstructionStageTransitionError,
     begin_reconstruction_stage,
@@ -69,8 +72,10 @@ class _GenerationStorageIdentity:
     manifest_storage_key: str
 
 
-def _storage_identity(job_id: UUID, attempt_number: int) -> _GenerationStorageIdentity:
-    revision_id = uuid5(job_id, f"forgestruct:m12.6:{GENERATOR_VERSION}:{attempt_number}")
+def _storage_identity(
+    job_id: UUID, attempt_number: int, purpose: str = ""
+) -> _GenerationStorageIdentity:
+    revision_id = uuid5(job_id, f"forgestruct:m12.6:{GENERATOR_VERSION}:{attempt_number}{purpose}")
     return _GenerationStorageIdentity(
         revision_id=revision_id,
         archive_intent_id=uuid5(revision_id, "archive-write-intent"),
@@ -236,6 +241,7 @@ async def _store_with_fenced_intent(
     *,
     job_id: UUID,
     attempt_number: int,
+    stage: ReconstructionStage,
     parent_project_id: UUID,
     intent_id: UUID,
     storage_key: str,
@@ -249,6 +255,7 @@ async def _store_with_fenced_intent(
                 session,
                 job_id=job_id,
                 attempt_number=attempt_number,
+                stage=stage,
                 parent_project_id=parent_project_id,
                 intent_id=intent_id,
                 state=StorageWriteIntentState.WRITING,
@@ -260,6 +267,7 @@ async def _store_with_fenced_intent(
                 session,
                 job_id=job_id,
                 attempt_number=attempt_number,
+                stage=stage,
                 parent_project_id=parent_project_id,
                 intent_id=intent_id,
                 state=StorageWriteIntentState.PUBLISHED,
@@ -444,6 +452,117 @@ async def _record_generation_failure(
             return
 
 
+class GeneratedStorageCleanupPendingError(ReconstructionGenerationArtifactError):
+    """Publication failed, and some objects that it stored could not be deleted yet."""
+
+    def __init__(self, publication_error: Exception) -> None:
+        super().__init__("Generation failed and unpublished object cleanup remains pending.")
+        self.publication_error = publication_error
+
+
+async def _publish_build(
+    session_factory: async_sessionmaker[AsyncSession],
+    storage: StorageBackend,
+    settings: Settings,
+    result: GeneratedProjectBuild,
+    identity: _GenerationStorageIdentity,
+    *,
+    job_id: UUID,
+    attempt_number: int,
+    parent_project_id: UUID,
+    repair: GeneratedProjectRepair | None = None,
+) -> GeneratedProjectRevision:
+    """Store and publish one build under the fence of its stage, or remove what was stored."""
+
+    stage = ReconstructionStage.GENERATION if repair is None else ReconstructionStage.VALIDATION
+    reserved_intents: tuple[StorageWriteIntent, StorageWriteIntent] | None = None
+    try:
+        async with session_factory() as session:
+            reserved_intents = await reserve_generated_project_storage_intents(
+                session,
+                job_id=job_id,
+                attempt_number=attempt_number,
+                stage=stage,
+                revision_id=identity.revision_id,
+                parent_project_id=parent_project_id,
+                storage_backend=settings.storage_backend,
+                archive_intent_id=identity.archive_intent_id,
+                archive_storage_key=identity.archive_storage_key,
+                archive_size_bytes=len(result.archive_bytes),
+                manifest_intent_id=identity.manifest_intent_id,
+                manifest_storage_key=identity.manifest_storage_key,
+                manifest_size_bytes=len(result.manifest_bytes),
+                quota_bytes=settings.storage_project_quota_bytes,
+                total_quota_bytes=settings.storage_total_quota_bytes,
+            )
+        with TemporaryDirectory(prefix="forgestruct-generation-") as temporary_directory:
+            archive_path = Path(temporary_directory) / "project.zip"
+            manifest_path = Path(temporary_directory) / "manifest.json"
+            await asyncio.to_thread(archive_path.write_bytes, result.archive_bytes)
+            await asyncio.to_thread(manifest_path.write_bytes, result.manifest_bytes)
+            await _store_with_fenced_intent(
+                session_factory,
+                storage,
+                job_id=job_id,
+                attempt_number=attempt_number,
+                stage=stage,
+                parent_project_id=parent_project_id,
+                intent_id=identity.archive_intent_id,
+                storage_key=identity.archive_storage_key,
+                source_path=archive_path,
+                expected_size=len(result.archive_bytes),
+                expected_sha256=result.archive_sha256,
+            )
+            await _store_with_fenced_intent(
+                session_factory,
+                storage,
+                job_id=job_id,
+                attempt_number=attempt_number,
+                stage=stage,
+                parent_project_id=parent_project_id,
+                intent_id=identity.manifest_intent_id,
+                storage_key=identity.manifest_storage_key,
+                source_path=manifest_path,
+                expected_size=len(result.manifest_bytes),
+                expected_sha256=result.manifest_sha256,
+            )
+        async with session_factory() as session:
+            return await finalize_generated_project_revision(
+                session,
+                job_id=job_id,
+                attempt_number=attempt_number,
+                revision_id=identity.revision_id,
+                archive_write_intent_id=identity.archive_intent_id,
+                manifest_write_intent_id=identity.manifest_intent_id,
+                storage_backend=settings.storage_backend,
+                archive_storage_key=identity.archive_storage_key,
+                manifest_storage_key=identity.manifest_storage_key,
+                archive_sha256=result.archive_sha256,
+                archive_size_bytes=len(result.archive_bytes),
+                file_manifest=result.manifest,
+                file_manifest_sha256=result.manifest_sha256,
+                manifest_size_bytes=len(result.manifest_bytes),
+                generator_version=result.generator_version,
+                outcome=(
+                    ReconstructionOutcome.PARTIAL
+                    if result.manifest["limitations"]
+                    else ReconstructionOutcome.SUCCESS
+                ),
+                limitation_codes=result.manifest["limitations"],
+                repair=repair,
+            )
+    except Exception as error:
+        cleanup_failed = False
+        for intent in reserved_intents or ():
+            try:
+                await _cleanup_unpublished_intent(session_factory, storage, intent)
+            except Exception:
+                cleanup_failed = True
+        if cleanup_failed:
+            raise GeneratedStorageCleanupPendingError(error) from error
+        raise
+
+
 async def generate_reconstruction_project(
     session_factory: async_sessionmaker[AsyncSession],
     job_id: UUID,
@@ -507,7 +626,6 @@ async def generate_reconstruction_project(
 
     storage = create_storage_backend_for(effective_settings.storage_backend, effective_settings)
     identity = _storage_identity(job_id, attempt_number)
-    reserved_intents: tuple[StorageWriteIntent, StorageWriteIntent] | None = None
     try:
         await _cleanup_old_unpublished_intents(
             session_factory,
@@ -544,93 +662,89 @@ async def generate_reconstruction_project(
                 report.payload,
                 plan.payload,
             )
-        async with session_factory() as session:
-            reserved_intents = await reserve_generated_project_storage_intents(
-                session,
-                job_id=job_id,
-                attempt_number=attempt_number,
-                revision_id=identity.revision_id,
-                parent_project_id=parent_project_id,
-                storage_backend=effective_settings.storage_backend,
-                archive_intent_id=identity.archive_intent_id,
-                archive_storage_key=identity.archive_storage_key,
-                archive_size_bytes=len(result.archive_bytes),
-                manifest_intent_id=identity.manifest_intent_id,
-                manifest_storage_key=identity.manifest_storage_key,
-                manifest_size_bytes=len(result.manifest_bytes),
-                quota_bytes=effective_settings.storage_project_quota_bytes,
-                total_quota_bytes=effective_settings.storage_total_quota_bytes,
-            )
-        with TemporaryDirectory(prefix="forgestruct-generation-") as temporary_directory:
-            archive_path = Path(temporary_directory) / "project.zip"
-            manifest_path = Path(temporary_directory) / "manifest.json"
-            await asyncio.to_thread(archive_path.write_bytes, result.archive_bytes)
-            await asyncio.to_thread(manifest_path.write_bytes, result.manifest_bytes)
-            await _store_with_fenced_intent(
-                session_factory,
-                storage,
-                job_id=job_id,
-                attempt_number=attempt_number,
-                parent_project_id=parent_project_id,
-                intent_id=identity.archive_intent_id,
-                storage_key=identity.archive_storage_key,
-                source_path=archive_path,
-                expected_size=len(result.archive_bytes),
-                expected_sha256=result.archive_sha256,
-            )
-            await _store_with_fenced_intent(
-                session_factory,
-                storage,
-                job_id=job_id,
-                attempt_number=attempt_number,
-                parent_project_id=parent_project_id,
-                intent_id=identity.manifest_intent_id,
-                storage_key=identity.manifest_storage_key,
-                source_path=manifest_path,
-                expected_size=len(result.manifest_bytes),
-                expected_sha256=result.manifest_sha256,
-            )
-        async with session_factory() as session:
-            revision = await finalize_generated_project_revision(
-                session,
-                job_id=job_id,
-                attempt_number=attempt_number,
-                revision_id=identity.revision_id,
-                archive_write_intent_id=identity.archive_intent_id,
-                manifest_write_intent_id=identity.manifest_intent_id,
-                storage_backend=effective_settings.storage_backend,
-                archive_storage_key=identity.archive_storage_key,
-                manifest_storage_key=identity.manifest_storage_key,
-                archive_sha256=result.archive_sha256,
-                archive_size_bytes=len(result.archive_bytes),
-                file_manifest=result.manifest,
-                file_manifest_sha256=result.manifest_sha256,
-                manifest_size_bytes=len(result.manifest_bytes),
-                generator_version=result.generator_version,
-                outcome=(
-                    ReconstructionOutcome.PARTIAL
-                    if result.manifest["limitations"]
-                    else ReconstructionOutcome.SUCCESS
-                ),
-                limitation_codes=result.manifest["limitations"],
-            )
-        return revision
+        return await _publish_build(
+            session_factory,
+            storage,
+            effective_settings,
+            result,
+            identity,
+            job_id=job_id,
+            attempt_number=attempt_number,
+            parent_project_id=parent_project_id,
+        )
     except Exception as error:
-        cleanup_errors: list[Exception] = []
-        if reserved_intents is not None:
-            for intent in reserved_intents:
-                try:
-                    await _cleanup_unpublished_intent(session_factory, storage, intent)
-                except Exception as cleanup_error:
-                    cleanup_errors.append(cleanup_error)
         await _record_generation_failure(
             session_factory,
             job_id=job_id,
             attempt_number=attempt_number,
-            error=error,
+            error=(
+                error.publication_error
+                if isinstance(error, GeneratedStorageCleanupPendingError)
+                else error
+            ),
         )
-        if cleanup_errors:
-            raise ReconstructionGenerationArtifactError(
-                "Generation failed and unpublished object cleanup remains pending."
-            ) from error
         raise
+
+
+async def publish_repaired_project(
+    session_factory: async_sessionmaker[AsyncSession],
+    *,
+    job_id: UUID,
+    attempt_number: int,
+    settings: Settings,
+    repair: GeneratedProjectRepair,
+    framed_pages: frozenset[str],
+    replaced_files: Mapping[str, bytes],
+    repairs: Sequence[Mapping[str, object]],
+) -> GeneratedProjectRevision:
+    """Rebuild the project from its pinned source with a repair, and publish the next revision."""
+
+    async with session_factory() as session:
+        inventory = await coordinate_reconstruction_inventory(
+            session, job_id, settings=settings, include_source_contents=True
+        )
+    async with session_factory() as session:
+        job = await session.get(ReconstructionJob, job_id)
+        source = await session.get(GeneratedProjectRevision, repair.source_revision_id)
+        if job is None or source is None or source.reconstruction_job_id != job_id:
+            raise ReconstructionGenerationArtifactError("The repaired revision does not exist.")
+        report = await get_analysis_report_revision(
+            session,
+            job_id=job_id,
+            report_id=source.analysis_report_id,
+            content_sha256=source.analysis_report_sha256,
+        )
+        plan = await get_reconstruction_plan_revision(
+            session, job_id=job_id, plan_id=source.reconstruction_plan_id
+        )
+        result = build_generated_project_from_inventory(
+            inventory,
+            _lineage_from_records(job, source.parent_project_id, report, plan),
+            report.payload,
+            plan.payload,
+            framed_pages=framed_pages,
+            replaced_files=replaced_files,
+            repairs=repairs,
+        )
+    storage = create_storage_backend_for(settings.storage_backend, settings)
+    # The validation attempt is part of the identity, so a takeover never reuses these objects.
+    identity = _storage_identity(
+        job_id, attempt_number, f":repair-of-revision-{source.revision_number}"
+    )
+    await _cleanup_old_unpublished_intents(
+        session_factory,
+        storage,
+        _CleanupFence(job_id, ReconstructionStage.VALIDATION, attempt_number),
+        {identity.archive_storage_key, identity.manifest_storage_key},
+    )
+    return await _publish_build(
+        session_factory,
+        storage,
+        settings,
+        result,
+        identity,
+        job_id=job_id,
+        attempt_number=attempt_number,
+        parent_project_id=source.parent_project_id,
+        repair=repair,
+    )

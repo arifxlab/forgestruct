@@ -6,10 +6,13 @@ from backend.app.ai.contracts import (
     AIAnalysisResult,
     AIProviderRequest,
     AIProviderResponse,
+    AIRepairRequest,
+    AIRepairResponse,
     AIUsageMetadata,
     EvidenceReference,
     FindingClassification,
 )
+from backend.app.ai.providers.base import AIProviderError
 
 
 class DeterministicMockProvider:
@@ -47,3 +50,8 @@ class DeterministicMockProvider:
             model="deterministic-test-provider",
             usage=AIUsageMetadata(input_tokens=0, output_tokens=0),
         )
+
+    async def repair(self, request: AIRepairRequest) -> AIRepairResponse:
+        """A fixed answer cannot repair unknown code, so the mock always declines."""
+
+        raise AIProviderError("AI_REPAIR_UNSUPPORTED", retryable=False)

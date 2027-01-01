@@ -21,14 +21,14 @@ def _write_junit_report(path: Path, backup_skip_reason: str) -> None:
     ET.ElementTree(root).write(path, encoding="utf-8", xml_declaration=True)
 
 
-def test_backup_restore_skip_is_approved_without_changing_six_test_gate(tmp_path) -> None:
+def test_backup_restore_skip_is_approved_without_changing_seven_test_gate(tmp_path) -> None:
     report = tmp_path / "junit.xml"
     _write_junit_report(report, _BACKUP_SET_RESTORE_SKIP_REASON)
 
     result = check_junit_report(report, require_all_passed=True)
 
     assert result.errors == ()
-    assert result.passed == 6
+    assert result.passed == 7
     assert result.skipped == 0
     assert result.additional_approved_skip_categories == (
         (

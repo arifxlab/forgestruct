@@ -13,6 +13,7 @@ from uuid import UUID, uuid5
 from sqlalchemy import and_, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
+from backend.app.core.config import get_settings
 from backend.app.models.enums import (
     FileAssetStatus,
     ProcessingOperationStatus,
@@ -25,6 +26,7 @@ from backend.app.models.enums import (
     ReconstructionRepairStatus,
     ReconstructionStage,
     ReconstructionStrategy,
+    SecurityAuditAction,
     StorageWriteIntentObjectKind,
     StorageWriteIntentState,
 )
@@ -233,6 +235,7 @@ async def admit_reconstruction_job(
     strategy: ReconstructionStrategy,
     reconstruction_mode: ReconstructionMode,
     sources: Sequence[ReconstructionSourceSpec],
+    ai_repair_allowed_by: UUID | None = None,
 ) -> ReconstructionJob:
     """Persist a queued parent job and its immutable source-set manifest atomically."""
     _ensure_inactive_transaction(session, "Reconstruction job admission")
@@ -310,8 +313,20 @@ async def admit_reconstruction_job(
             outcome=None,
             source_count=len(entries),
             manifest_sha256=reconstruction_source_manifest_sha256(entries),
+            ai_repair_enabled=ai_repair_allowed_by is not None,
         )
         session.add(job)
+        if ai_repair_allowed_by is not None:
+            # Imported here because it loads the server settings, which generation does not need.
+            from backend.app.services.security_audit import record_user_action
+
+            # This choice lets content derived from the files leave the platform.
+            record_user_action(
+                session,
+                SecurityAuditAction.RECONSTRUCTION_AI_REPAIR_ALLOWED,
+                actor_user_id=ai_repair_allowed_by,
+                project_id=project_id,
+            )
         await session.flush()
         session.add_all(
             [
@@ -339,6 +354,48 @@ async def admit_reconstruction_job(
         )
         await session.flush()
     return job
+
+
+async def retry_reconstruction_job(
+    session: AsyncSession, job_id: UUID, *, requested_by: UUID
+) -> ReconstructionJob:
+    """Queue a new job with the inputs of one that ended badly, which keeps its own record."""
+
+    _ensure_inactive_transaction(session, "Reconstruction job retry")
+    async with session.begin():
+        job = await session.get(ReconstructionJob, job_id)
+        if job is None:
+            raise ReconstructionJobNotFoundError("Reconstruction job not found.")
+        if job.status not in {ReconstructionJobStatus.FAILED, ReconstructionJobStatus.CANCELED}:
+            raise ReconstructionJobTransitionError("Only failed or canceled jobs can be retried.")
+        parent_id, strategy, mode = (
+            job.reconstruction_project_id,
+            job.strategy,
+            job.reconstruction_mode,
+        )
+        ai_repair_allowed_by = requested_by if job.ai_repair_enabled else None
+        project_id = await session.scalar(
+            select(ReconstructionProject.project_id).where(ReconstructionProject.id == parent_id)
+        )
+        sources = [
+            ReconstructionSourceSpec(source.file_asset_id, source.source_path, source.role)
+            for source in await session.scalars(
+                select(ReconstructionJobSource)
+                .where(ReconstructionJobSource.reconstruction_job_id == job_id)
+                .order_by(ReconstructionJobSource.source_path)
+            )
+        ]
+    if project_id is None:
+        raise ReconstructionProjectNotFoundError("Project not found.")
+    return await admit_reconstruction_job(
+        session,
+        project_id=project_id,
+        reconstruction_project_id=parent_id,
+        strategy=strategy,
+        reconstruction_mode=mode,
+        sources=sources,
+        ai_repair_allowed_by=ai_repair_allowed_by,
+    )
 
 
 async def _locked_job(session: AsyncSession, job_id: UUID) -> ReconstructionJob:
@@ -443,6 +500,96 @@ _STAGE_OPERATIONS = {
     ReconstructionStage.VALIDATION: ProcessingOperationType.RECONSTRUCTION_VALIDATION,
     ReconstructionStage.PACKAGING: ProcessingOperationType.RECONSTRUCTION_PACKAGING,
 }
+
+
+_DECIDED_REPAIR_STATUSES = frozenset(
+    {ReconstructionCheckpointStatus.SKIPPED, ReconstructionCheckpointStatus.SUCCEEDED}
+)
+# The limit covers both kinds of repair and holds across recoveries of the same job.
+MAX_REPAIR_ATTEMPTS = 3
+AI_REPAIR_REASON_PREFIX = "ai_"
+_MAX_RECORDED_FINDINGS = 20
+
+
+@dataclass(frozen=True, slots=True)
+class GeneratedProjectRepair:
+    """Why a revision is repaired, and which failed revision the repair starts from."""
+
+    source_revision_id: UUID
+    reason_code: str
+    triggering_findings: tuple[str, ...]
+
+
+async def _latest_generated_revision(
+    session: AsyncSession, job_id: UUID
+) -> GeneratedProjectRevision | None:
+    return await session.scalar(
+        select(GeneratedProjectRevision)
+        .where(GeneratedProjectRevision.reconstruction_job_id == job_id)
+        .order_by(GeneratedProjectRevision.revision_number.desc())
+        .limit(1)
+    )
+
+
+async def _next_repair_attempt_number(session: AsyncSession, job_id: UUID) -> int:
+    latest = await session.scalar(
+        select(func.max(ReconstructionRepairAttempt.attempt_number)).where(
+            ReconstructionRepairAttempt.reconstruction_job_id == job_id
+        )
+    )
+    return int(latest or 0) + 1
+
+
+def _repair_record(
+    *,
+    job_id: UUID,
+    parent_project_id: UUID,
+    number: int,
+    status: ReconstructionRepairStatus,
+    repair: GeneratedProjectRepair,
+    resulting_revision_id: UUID | None = None,
+) -> ReconstructionRepairAttempt:
+    return ReconstructionRepairAttempt(
+        parent_project_id=parent_project_id,
+        reconstruction_job_id=job_id,
+        attempt_number=number,
+        source_revision_id=repair.source_revision_id,
+        resulting_revision_id=resulting_revision_id,
+        status=status,
+        reason_code=repair.reason_code,
+        triggering_findings=list(repair.triggering_findings[:_MAX_RECORDED_FINDINGS]),
+    )
+
+
+async def record_failed_reconstruction_repair(
+    session: AsyncSession,
+    *,
+    job_id: UUID,
+    attempt_number: int,
+    repair: GeneratedProjectRepair,
+) -> None:
+    """Record a repair that changed nothing, so that it still counts against the limit."""
+
+    _ensure_inactive_transaction(session, "Reconstruction repair failure")
+    async with session.begin():
+        await require_current_reconstruction_attempt(
+            session,
+            job_id=job_id,
+            stage=ReconstructionStage.VALIDATION,
+            attempt_number=attempt_number,
+        )
+        source = await session.get(GeneratedProjectRevision, repair.source_revision_id)
+        if source is None or source.reconstruction_job_id != job_id:
+            raise ReconstructionGenerationArtifactError("The repaired revision does not exist.")
+        session.add(
+            _repair_record(
+                job_id=job_id,
+                parent_project_id=source.parent_project_id,
+                number=await _next_repair_attempt_number(session, job_id),
+                status=ReconstructionRepairStatus.FAILED,
+                repair=repair,
+            )
+        )
 
 
 async def require_current_reconstruction_attempt(
@@ -851,18 +998,21 @@ async def begin_reconstruction_stage(
                     raise ReconstructionStageTransitionError(
                         "Generated validation checkpoint lineage is malformed."
                     ) from error
-                revision = await session.get(GeneratedProjectRevision, revision_id)
+                generated = await session.get(GeneratedProjectRevision, revision_id)
+                # A repair publishes a later revision while this stage runs.
+                revision = await _latest_generated_revision(session, job_id)
                 parent_project_id = await session.scalar(
                     select(ReconstructionProject.project_id).where(
                         ReconstructionProject.id == job.reconstruction_project_id
                     )
                 )
                 if (
-                    revision is None
-                    or revision.reconstruction_job_id != job_id
+                    generated is None
+                    or revision is None
+                    or generated.reconstruction_job_id != job_id
                     or revision.parent_project_id != parent_project_id
                     or revision.source_manifest_sha256 != job.manifest_sha256
-                    or revision.archive_sha256
+                    or generated.archive_sha256
                     != generation_checkpoint.checkpoint_data.get("archive_sha256")
                 ):
                     raise ReconstructionStageTransitionError(
@@ -905,15 +1055,17 @@ async def begin_reconstruction_stage(
                 or validation_checkpoint is None
                 or validation_checkpoint.status != ReconstructionCheckpointStatus.SUCCEEDED
                 or repair_checkpoint is None
-                or repair_checkpoint.status != ReconstructionCheckpointStatus.SKIPPED
-                or not isinstance(generation_checkpoint.checkpoint_data, dict)
+                or repair_checkpoint.status not in _DECIDED_REPAIR_STATUSES
+                or not isinstance(validation_checkpoint.checkpoint_data, dict)
             ):
                 raise ReconstructionStageTransitionError(
                     "Packaging requires generated output, mandatory validation, and an explicit "
                     "repair disposition."
                 )
             try:
-                revision_id = UUID(str(generation_checkpoint.checkpoint_data["revision_id"]))
+                revision_id = UUID(
+                    str(validation_checkpoint.checkpoint_data["generated_revision_id"])
+                )
             except (KeyError, TypeError, ValueError) as error:
                 raise ReconstructionStageTransitionError(
                     "Packaging checkpoint lineage is malformed."
@@ -1555,7 +1707,7 @@ async def finalize_generated_project_validation(
     job_id: UUID,
     attempt_number: int,
 ) -> bool:
-    """Complete mandatory gates together and explicitly skip unapproved repairs."""
+    """Complete mandatory gates together and record the final repair decision."""
 
     _ensure_inactive_transaction(session, "Generated validation finalization")
     required_profiles = {
@@ -1666,7 +1818,7 @@ async def finalize_generated_project_validation(
                 ReconstructionRepairAttempt(
                     parent_project_id=parent_project_id,
                     reconstruction_job_id=job_id,
-                    attempt_number=1,
+                    attempt_number=await _next_repair_attempt_number(session, job_id),
                     source_revision_id=revision_id,
                     resulting_revision_id=None,
                     status=ReconstructionRepairStatus.SKIPPED,
@@ -1678,34 +1830,50 @@ async def finalize_generated_project_validation(
 
         checkpoint.status = ReconstructionCheckpointStatus.SUCCEEDED
         job.current_stage = None
+        applied_repairs = await session.scalar(
+            select(func.count(ReconstructionRepairAttempt.id)).where(
+                ReconstructionRepairAttempt.reconstruction_job_id == job_id,
+                ReconstructionRepairAttempt.status == ReconstructionRepairStatus.APPLIED,
+            )
+        )
+        reason_code = (
+            "repaired_revision_passed_all_gates"
+            if applied_repairs
+            else "no_approved_deterministic_repair_required"
+        )
         repair_checkpoint = await _checkpoint(session, job_id, ReconstructionStage.REPAIR)
         if repair_checkpoint is None:
             session.add(
                 ReconstructionStageCheckpoint(
                     reconstruction_job_id=job_id,
                     stage=ReconstructionStage.REPAIR,
-                    status=ReconstructionCheckpointStatus.SKIPPED,
-                    attempt_count=0,
-                    max_attempts=3,
+                    status=(
+                        ReconstructionCheckpointStatus.SUCCEEDED
+                        if applied_repairs
+                        else ReconstructionCheckpointStatus.SKIPPED
+                    ),
+                    attempt_count=applied_repairs or 0,
+                    max_attempts=MAX_REPAIR_ATTEMPTS,
                     finished_at=datetime.now(UTC),
                     checkpoint_data={
                         "source_revision_id": str(revision_id),
-                        "reason_code": "no_approved_deterministic_repair_required",
+                        "reason_code": reason_code,
                     },
                 )
             )
-        session.add(
-            ReconstructionRepairAttempt(
-                parent_project_id=parent_project_id,
-                reconstruction_job_id=job_id,
-                attempt_number=1,
-                source_revision_id=revision_id,
-                resulting_revision_id=None,
-                status=ReconstructionRepairStatus.SKIPPED,
-                reason_code="no_approved_deterministic_repair_required",
-                triggering_findings=[],
+        if not applied_repairs:
+            session.add(
+                ReconstructionRepairAttempt(
+                    parent_project_id=parent_project_id,
+                    reconstruction_job_id=job_id,
+                    attempt_number=await _next_repair_attempt_number(session, job_id),
+                    source_revision_id=revision_id,
+                    resulting_revision_id=None,
+                    status=ReconstructionRepairStatus.SKIPPED,
+                    reason_code=reason_code,
+                    triggering_findings=[],
+                )
             )
-        )
         return True
 
 
@@ -2684,6 +2852,7 @@ async def reserve_generated_project_storage_intents(
     *,
     job_id: UUID,
     attempt_number: int,
+    stage: ReconstructionStage = ReconstructionStage.GENERATION,
     revision_id: UUID,
     parent_project_id: UUID,
     storage_backend: str,
@@ -2703,11 +2872,11 @@ async def reserve_generated_project_storage_intents(
         raise ReconstructionGenerationArtifactError("Generated output sizes must be positive.")
     async with session.begin():
         job = await _locked_job(session, job_id)
-        checkpoint = await _checkpoint(session, job_id, ReconstructionStage.GENERATION)
+        checkpoint = await _checkpoint(session, job_id, stage)
         if (
             job.status != ReconstructionJobStatus.RUNNING
             or job.reconstruction_mode != ReconstructionMode.RECONSTRUCTION
-            or job.current_stage != ReconstructionStage.GENERATION
+            or job.current_stage != stage
             or checkpoint is None
             or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
             or checkpoint.attempt_count != attempt_number
@@ -2717,7 +2886,9 @@ async def reserve_generated_project_storage_intents(
             raise ReconstructionStageTransitionError(
                 "Generated storage cannot be reserved for a stale workflow attempt."
             )
-        if not await _generation_processing_claim_is_current(session, job_id, checkpoint):
+        if not await _generation_processing_claim_is_current(
+            session, job_id, checkpoint, _STAGE_OPERATIONS[stage]
+        ):
             raise ReconstructionStageTransitionError(
                 "Generated storage cannot be reserved after the processing lease expires."
             )
@@ -2737,14 +2908,15 @@ async def reserve_generated_project_storage_intents(
             raise ReconstructionGenerationArtifactError(
                 "Generated storage cannot be reserved for an unavailable parent project."
             )
-        existing_revision = await session.scalar(
-            select(GeneratedProjectRevision.id)
-            .where(GeneratedProjectRevision.reconstruction_job_id == job_id)
-            .limit(1)
+        latest_revision = await _latest_generated_revision(session, job_id)
+        expected_revision_id = (
+            None
+            if stage == ReconstructionStage.GENERATION
+            else checkpoint.checkpoint_data.get("generated_revision_id")
         )
-        if existing_revision is not None:
+        if (str(latest_revision.id) if latest_revision else None) != expected_revision_id:
             raise ReconstructionGenerationArtifactError(
-                "A generated revision already exists for this reconstruction job."
+                "A newer generated revision already exists for this reconstruction job."
             )
         existing_intents = list(
             (
@@ -2863,6 +3035,7 @@ async def transition_generated_project_storage_intent(
     *,
     job_id: UUID,
     attempt_number: int,
+    stage: ReconstructionStage = ReconstructionStage.GENERATION,
     parent_project_id: UUID,
     intent_id: UUID,
     state: StorageWriteIntentState,
@@ -2874,10 +3047,10 @@ async def transition_generated_project_storage_intent(
         raise ValueError("Generated storage may transition only to writing or published.")
     async with session.begin():
         job = await _locked_job(session, job_id)
-        checkpoint = await _checkpoint(session, job_id, ReconstructionStage.GENERATION)
+        checkpoint = await _checkpoint(session, job_id, stage)
         if (
             job.status != ReconstructionJobStatus.RUNNING
-            or job.current_stage != ReconstructionStage.GENERATION
+            or job.current_stage != stage
             or checkpoint is None
             or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
             or checkpoint.attempt_count != attempt_number
@@ -2885,7 +3058,9 @@ async def transition_generated_project_storage_intent(
             raise ReconstructionStageTransitionError(
                 "Generated storage publication belongs to a stale workflow attempt."
             )
-        if not await _generation_processing_claim_is_current(session, job_id, checkpoint):
+        if not await _generation_processing_claim_is_current(
+            session, job_id, checkpoint, _STAGE_OPERATIONS[stage]
+        ):
             raise ReconstructionStageTransitionError(
                 "Generated storage publication belongs to an expired processing lease."
             )
@@ -3291,7 +3466,7 @@ async def finalize_output_package(
             or validation_checkpoint is None
             or validation_checkpoint.status != ReconstructionCheckpointStatus.SUCCEEDED
             or repair_checkpoint is None
-            or repair_checkpoint.status != ReconstructionCheckpointStatus.SKIPPED
+            or repair_checkpoint.status not in _DECIDED_REPAIR_STATUSES
             or outcome.value != checkpoint_data.get("outcome")
             or package_version != _OUTPUT_PACKAGE_VERSION
         ):
@@ -3437,8 +3612,13 @@ async def finalize_generated_project_revision(
     generator_version: str,
     outcome: ReconstructionOutcome,
     limitation_codes: list[str],
+    repair: GeneratedProjectRepair | None = None,
 ) -> GeneratedProjectRevision:
-    """Publish the immutable revision and complete generation in one fenced transaction."""
+    """Publish the immutable revision and complete generation in one fenced transaction.
+
+    With a repair, this publishes the next revision instead. The same transaction records the
+    repair and points the running validation at the new revision, so a crash cannot separate them.
+    """
 
     _ensure_inactive_transaction(session, "Generated project publication")
     if outcome not in {ReconstructionOutcome.SUCCESS, ReconstructionOutcome.PARTIAL}:
@@ -3473,9 +3653,12 @@ async def finalize_generated_project_revision(
 
     async with session.begin():
         job = await _locked_job(session, job_id)
-        checkpoint = await _checkpoint(session, job_id, ReconstructionStage.GENERATION)
+        stage = ReconstructionStage.GENERATION if repair is None else ReconstructionStage.VALIDATION
+        generation_checkpoint = await _checkpoint(session, job_id, ReconstructionStage.GENERATION)
+        checkpoint = await _checkpoint(session, job_id, stage)
         if (
-            checkpoint is not None
+            repair is None
+            and checkpoint is not None
             and checkpoint.status == ReconstructionCheckpointStatus.SUCCEEDED
             and checkpoint.attempt_count == attempt_number
         ):
@@ -3494,7 +3677,8 @@ async def finalize_generated_project_revision(
         if (
             job.status != ReconstructionJobStatus.RUNNING
             or job.reconstruction_mode != ReconstructionMode.RECONSTRUCTION
-            or job.current_stage != ReconstructionStage.GENERATION
+            or job.current_stage != stage
+            or generation_checkpoint is None
             or checkpoint is None
             or checkpoint.status != ReconstructionCheckpointStatus.RUNNING
             or checkpoint.attempt_count != attempt_number
@@ -3502,12 +3686,14 @@ async def finalize_generated_project_revision(
             raise ReconstructionStageTransitionError(
                 "The generation attempt is stale or no longer active."
             )
-        if not await _generation_processing_claim_is_current(session, job_id, checkpoint):
+        if not await _generation_processing_claim_is_current(
+            session, job_id, checkpoint, _STAGE_OPERATIONS[stage]
+        ):
             raise ReconstructionStageTransitionError(
                 "The processing lease expired before generated revision publication."
             )
 
-        running_checkpoint_data = checkpoint.checkpoint_data
+        running_checkpoint_data = generation_checkpoint.checkpoint_data
         if not isinstance(running_checkpoint_data, dict):
             raise ReconstructionGenerationArtifactError("Generation checkpoint lineage is missing.")
         try:
@@ -3626,23 +3812,35 @@ async def finalize_generated_project_revision(
                 "Generated archive storage intents are missing or inconsistent."
             )
 
-        existing_revision = await session.scalar(
-            select(GeneratedProjectRevision.id)
-            .where(GeneratedProjectRevision.reconstruction_job_id == job_id)
-            .limit(1)
-        )
-        if existing_revision is not None:
+        latest_revision = await _latest_generated_revision(session, job_id)
+        validation_data = checkpoint.checkpoint_data or {}
+        if repair is None:
+            if latest_revision is not None:
+                raise ReconstructionGenerationArtifactError(
+                    "An immutable generated revision already exists for the initial generation "
+                    "stage."
+                )
+        elif (
+            latest_revision is None
+            or latest_revision.id != repair.source_revision_id
+            or validation_data.get("generated_revision_id") != str(latest_revision.id)
+        ):
             raise ReconstructionGenerationArtifactError(
-                "An immutable generated revision already exists for the initial generation stage."
+                "A repair must start from the revision that failed its validation."
             )
+        repair_number = (
+            None if repair is None else await _next_repair_attempt_number(session, job_id)
+        )
+        if repair_number is not None and repair_number > MAX_REPAIR_ATTEMPTS:
+            raise ReconstructionGenerationArtifactError("The repair limit of this job is reached.")
         revision = GeneratedProjectRevision(
             id=revision_id,
             parent_project_id=parent_project_id,
             reconstruction_job_id=job_id,
-            revision_number=1,
-            generation_attempt_number=attempt_number,
-            repair_attempt_number=None,
-            supersedes_revision_id=None,
+            revision_number=1 if latest_revision is None else latest_revision.revision_number + 1,
+            generation_attempt_number=generation_checkpoint.attempt_count,
+            repair_attempt_number=repair_number,
+            supersedes_revision_id=None if latest_revision is None else latest_revision.id,
             source_manifest_sha256=job.manifest_sha256,
             analysis_report_id=report.id,
             analysis_report_revision=report.revision,
@@ -3664,6 +3862,24 @@ async def finalize_generated_project_revision(
         )
         session.add(revision)
         await session.flush()
+        if repair is not None and repair_number is not None:
+            session.add(
+                _repair_record(
+                    job_id=job_id,
+                    parent_project_id=parent_project_id,
+                    number=repair_number,
+                    status=ReconstructionRepairStatus.APPLIED,
+                    repair=repair,
+                    resulting_revision_id=revision.id,
+                )
+            )
+            checkpoint.checkpoint_data = {
+                **validation_data,
+                "generated_revision_id": str(revision.id),
+                "generated_revision_number": revision.revision_number,
+                "generated_archive_sha256": archive_sha256,
+            }
+            return revision
         checkpoint.checkpoint_data = {
             **running_checkpoint_data,
             "attempt_number": attempt_number,
@@ -3969,8 +4185,9 @@ async def run_generated_project_validation_gates(
     client: Any | None = None,
     max_attempts: int = 3,
 ) -> bool:
-    """Run all mandatory generated-output profiles in a single durable checkpoint."""
+    """Run every mandatory gate in one durable checkpoint, and again after each allowed repair."""
 
+    from backend.app.services.reconstruction_repair import repair_generated_project
     from backend.app.services.reconstruction_validation import (
         ReconstructionValidationInputError,
         ReconstructionValidationUnavailableError,
@@ -3996,23 +4213,27 @@ async def run_generated_project_validation_gates(
             lease_owner=lease_owner,
         )
     attempt_number = checkpoint.attempt_count
-    checkpoint_data = checkpoint.checkpoint_data
-    if not isinstance(checkpoint_data, dict):
-        raise ReconstructionGenerationArtifactError(
-            "Generated validation checkpoint lineage is malformed."
-        )
     profiles = (
         ValidationProfile.GENERATED_PROJECT_SECURITY,
         ValidationProfile.GENERATED_PROJECT_TYPECHECK,
         ValidationProfile.GENERATED_PROJECT_BUILD,
     )
-    try:
+
+    async def run_gates() -> bool:
+        async with session_factory() as session:
+            current = await _checkpoint(session, job_id, ReconstructionStage.VALIDATION)
+        if current is None or not isinstance(current.checkpoint_data, dict):
+            raise ReconstructionGenerationArtifactError(
+                "Generated validation checkpoint lineage is malformed."
+            )
+        revision_id = UUID(str(current.checkpoint_data["generated_revision_id"]))
+        passed = True
         for profile in profiles:
             async with session_factory() as session:
                 result = await execute_generated_project_validation(
                     session,
                     job_id=job_id,
-                    revision_id=UUID(str(checkpoint_data["generated_revision_id"])),
+                    revision_id=revision_id,
                     profile=profile,
                     settings=settings,
                     client=client,
@@ -4028,6 +4249,18 @@ async def run_generated_project_validation_gates(
                 raise ReconstructionValidationUnavailableError(
                     "Isolated generated validation did not complete with verified cleanup."
                 )
+            passed = passed and result.status == ValidationExecutionStatus.SUCCEEDED
+        return passed
+
+    try:
+        while not await run_gates():
+            if not await repair_generated_project(
+                session_factory,
+                job_id=job_id,
+                attempt_number=attempt_number,
+                settings=settings or get_settings(),
+            ):
+                break
         async with session_factory() as session:
             succeeded = await finalize_generated_project_validation(
                 session,

@@ -3,12 +3,15 @@ import json
 from urllib.error import HTTPError, URLError
 from urllib.request import Request, urlopen
 
-from pydantic import ValidationError
+from pydantic import BaseModel, ValidationError
 
 from backend.app.ai.contracts import (
     AIAnalysisResult,
     AIProviderRequest,
     AIProviderResponse,
+    AIRepairProposal,
+    AIRepairRequest,
+    AIRepairResponse,
     AIUsageMetadata,
 )
 from backend.app.ai.providers.base import AIProviderError
@@ -78,6 +81,26 @@ _RESPONSE_SCHEMA: dict[str, object] = {
     },
     "required": ["analysis_type", "summary", "findings", "recommendations", "limitations"],
 }
+_REPAIR_SCHEMA: dict[str, object] = {
+    "type": "object",
+    "properties": {
+        "edits": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+                "type": "object",
+                "properties": {
+                    "path": {"type": "string"},
+                    "find": {"type": "string"},
+                    "replace": {"type": "string"},
+                },
+                "required": ["path", "find", "replace"],
+            },
+        },
+        "explanation": {"type": "string"},
+    },
+    "required": ["edits", "explanation"],
+}
 
 
 class GeminiProvider:
@@ -95,6 +118,23 @@ class GeminiProvider:
         self._timeout_seconds = settings.ai_request_timeout_seconds
 
     async def analyze(self, request: AIProviderRequest) -> AIProviderResponse:
+        analysis, model, usage = await self._generate(request, _RESPONSE_SCHEMA, AIAnalysisResult)
+        return AIProviderResponse(
+            analysis=analysis, provider=self.provider_id, model=model, usage=usage
+        )
+
+    async def repair(self, request: AIRepairRequest) -> AIRepairResponse:
+        proposal, model, usage = await self._generate(request, _REPAIR_SCHEMA, AIRepairProposal)
+        return AIRepairResponse(
+            proposal=proposal, provider=self.provider_id, model=model, usage=usage
+        )
+
+    async def _generate[Result: BaseModel](
+        self,
+        request: AIProviderRequest | AIRepairRequest,
+        schema: dict[str, object],
+        result_type: type[Result],
+    ) -> tuple[Result, str, AIUsageMetadata]:
         if not self._api_key:
             raise AIProviderError("AI_PROVIDER_UNAVAILABLE", retryable=False)
 
@@ -106,7 +146,7 @@ class GeminiProvider:
             "response_format": {
                 "type": "text",
                 "mime_type": "application/json",
-                "schema": _RESPONSE_SCHEMA,
+                "schema": schema,
             },
             "generation_config": {
                 "max_output_tokens": request.max_output_tokens,
@@ -139,7 +179,7 @@ class GeminiProvider:
             output_text = _interaction_output_text(response)
             if len(output_text.encode("utf-8")) > request.max_response_bytes:
                 raise AIProviderError("AI_RESPONSE_TOO_LARGE", retryable=False)
-            analysis = AIAnalysisResult.model_validate_json(output_text)
+            result = result_type.model_validate_json(output_text)
             usage_data = response.get("usage", {})
             if not isinstance(usage_data, dict):
                 usage_data = {}
@@ -148,12 +188,7 @@ class GeminiProvider:
                 output_tokens=_optional_int(usage_data.get("total_output_tokens")),
             )
             model = response.get("model")
-            return AIProviderResponse(
-                analysis=analysis,
-                provider=self.provider_id,
-                model=model if isinstance(model, str) else self._model,
-                usage=usage,
-            )
+            return result, model if isinstance(model, str) else self._model, usage
         except AIProviderError:
             raise
         except (json.JSONDecodeError, KeyError, TypeError, ValidationError):

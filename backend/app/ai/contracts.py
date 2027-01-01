@@ -77,3 +77,40 @@ class AIProviderResponse(BaseModel):
     provider: str = Field(min_length=1, max_length=32)
     model: str = Field(min_length=1, max_length=128)
     usage: AIUsageMetadata = Field(default_factory=AIUsageMetadata)
+
+
+class AIRepairEdit(BaseModel):
+    """Replace one exact passage of one file that was sent with the request."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    path: str = Field(min_length=1, max_length=1024)
+    find: str = Field(min_length=1, max_length=4000)
+    replace: str = Field(max_length=4000)
+
+
+class AIRepairProposal(BaseModel):
+    """Untrusted edits. They take effect only after the repair policy and every gate pass."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    edits: list[AIRepairEdit] = Field(min_length=1, max_length=20)
+    explanation: str = Field(min_length=1, max_length=1200)
+
+
+class AIRepairRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    system_instruction: str = Field(min_length=1, max_length=4000)
+    context_json: str = Field(min_length=1, max_length=1_048_576)
+    max_output_tokens: int = Field(gt=0, le=8192)
+    max_response_bytes: int = Field(gt=0, le=262144)
+
+
+class AIRepairResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    proposal: AIRepairProposal
+    provider: str = Field(min_length=1, max_length=32)
+    model: str = Field(min_length=1, max_length=128)
+    usage: AIUsageMetadata = Field(default_factory=AIUsageMetadata)

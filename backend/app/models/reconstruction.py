@@ -16,6 +16,7 @@ from sqlalchemy import (
     String,
     UniqueConstraint,
     event,
+    false,
     inspect,
 )
 from sqlalchemy.engine import Connection
@@ -132,6 +133,9 @@ class ReconstructionJob(UUIDPrimaryKeyMixin, TimestampMixin, Base):
     manifest_sha256: Mapped[str] = mapped_column(String(64), nullable=False)
     recovery_count: Mapped[int] = mapped_column(
         Integer, nullable=False, default=0, server_default="0"
+    )
+    ai_repair_enabled: Mapped[bool] = mapped_column(
+        nullable=False, default=False, server_default=false()
     )
 
     sources: Mapped[list[ReconstructionJobSource]] = relationship(

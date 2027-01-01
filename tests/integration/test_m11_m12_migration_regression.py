@@ -24,7 +24,7 @@ M12_REVISIONS = (
     "f0b64a179c32",
 )
 STORAGE_QUOTA_REVISION = "b7e91f36c4ad"
-EXPECTED_HEAD = "a6c2e84b1d35"
+EXPECTED_HEAD = "c9d4e7f1a820"
 REPOSITORY_ROOT = Path(__file__).resolve().parents[2]
 
 USER_IDS = (
