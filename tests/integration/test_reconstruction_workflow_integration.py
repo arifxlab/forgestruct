@@ -139,7 +139,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 from sqlalchemy.pool import NullPool
 
-CURRENT_SCHEMA_HEAD = "d3a81f5c2e47"
+CURRENT_SCHEMA_HEAD = "a6c2e84b1d35"
 
 
 def load_reconstruction_migration() -> ModuleType:
@@ -3533,10 +3533,10 @@ async def test_modernization_admission_cancellation_and_parent_purge_lineage(
     await modernization_session.commit()
 
     purge_operation = await request_project_deletion(
-        modernization_session, project_id=parent_project_id
+        modernization_session, project_id=parent_project_id, actor_user_id=uuid4()
     )
     repeated_purge_operation = await request_project_deletion(
-        modernization_session, project_id=parent_project_id
+        modernization_session, project_id=parent_project_id, actor_user_id=uuid4()
     )
     assert repeated_purge_operation.id == purge_operation.id
     await modernization_session.commit()
@@ -3657,7 +3657,7 @@ async def test_modernization_admission_cancellation_and_parent_purge_lineage(
     )
     await modernization_session.commit()
     repeated_purge_operation = await request_project_deletion(
-        modernization_session, project_id=parent_project_id
+        modernization_session, project_id=parent_project_id, actor_user_id=uuid4()
     )
     assert repeated_purge_operation.id == purge_operation.id
     assert repeated_purge_operation.status == ProcessingOperationStatus.COMPLETED

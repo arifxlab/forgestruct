@@ -9,10 +9,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
-from starlette.background import BackgroundTask
 
 from backend.app.core.authorization import require_file_asset_reader
 from backend.app.core.config import Settings, get_settings
+from backend.app.core.temporary_download import TemporaryFileResponse
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import FileAssetStatus
 from backend.app.models.file_asset import FileAsset
@@ -100,6 +100,8 @@ async def get_file_asset_content_endpoint(
             detail="File content failed integrity validation.",
         )
 
+    # Sending can take a slow client minutes, and must not hold a database connection.
+    await session.close()
     temporary_directory = TemporaryDirectory(prefix="forgestruct-file-content-download-")
     download_path = Path(temporary_directory.name) / "original"
     try:
@@ -128,13 +130,13 @@ async def get_file_asset_content_endpoint(
             detail="File content failed integrity validation.",
         )
 
-    return FileResponse(
+    return TemporaryFileResponse(
         download_path,
+        directory=temporary_directory,
         media_type="application/octet-stream",
         filename=filename,
         headers={
             "Cache-Control": "private, no-store",
             "X-Content-Type-Options": "nosniff",
         },
-        background=BackgroundTask(temporary_directory.cleanup),
     )

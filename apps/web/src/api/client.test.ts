@@ -47,7 +47,7 @@ describe("API client", () => {
               details: [{ field: "email", message: "Try again later." }],
             },
           }),
-          { status: 429 },
+          { status: 429, headers: { "Retry-After": "12" } },
         ),
       ),
     );
@@ -57,6 +57,7 @@ describe("API client", () => {
       code: "rate_limit_exceeded",
       message: "Too many requests.",
       requestId: "req-123",
+      retryAfterSeconds: 12,
     });
   });
 

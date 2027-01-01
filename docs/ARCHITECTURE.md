@@ -420,7 +420,7 @@ This separates document processing from permanent storage implementation details
 
 ### 7.4 Original File-Content Retrieval
 
-`GET /files/{file_asset_id}/content` uses the asset's recorded storage backend and is guarded by the shared file-reader authorization dependency. It serves only available assets, inspects actual size/SHA-256 under the storage object's existing gate before allocating a temporary path, then copies and verifies the response bytes again before returning an attachment. The response is `application/octet-stream`, `private, no-store`, and `nosniff`; a background task removes the temporary copy after delivery. Deleted/tombstoned assets are not retrievable, and the original object is never modified.
+`GET /files/{file_asset_id}/content` uses the asset's recorded storage backend and is guarded by the shared file-reader authorization dependency. It serves only available assets, inspects actual size/SHA-256 under the storage object's existing gate before allocating a temporary path, then copies and verifies the response bytes again before returning an attachment. The response is `application/octet-stream`, `private, no-store`, and `nosniff`; the temporary copy is removed when the response ends, also after an error or a disconnect. The database session is closed before the copy is made, so a slow client holds no connection. Deleted/tombstoned assets are not retrievable, and the original object is never modified.
 
 ## 8. PDF Processing Architecture
 
@@ -827,3 +827,19 @@ The supported self-hosted topology is a Docker Compose modular monolith. A singl
 PostgreSQL and Redis attach to an internal data network plus a separate loopback-access bridge; their optional host ports bind only to `127.0.0.1`. FastAPI and the workers use named persistent volumes for permanent storage and durable staging; a shared writable lock volume supports the existing cross-process filesystem gates, while temporary parser work remains ephemeral. The API is dual-homed to the private data network and the proxy edge network. The processing worker also joins the edge network for optional outbound AI-provider requests; it has no published host port. Only the web container publishes public-facing host ports.
 
 Compose migrations are an explicit one-shot release step (`docker compose run --rm migrate`) after PostgreSQL readiness and before application services start. Liveness is process-only, readiness checks PostgreSQL, Redis, and configured storage, and `/health/workers` reports database-backed availability for each worker type independently. Production configuration requires explicit signing secrets and host allowlisting; development-only secret prefixes and wildcard production hosts are rejected. Local HTTP is the default; HTTPS is enabled only with the documented certificate-mounted Nginx override.
+
+## 22. Admission and Audit Boundaries
+
+Each request passes these ASGI layers before a route handles it, from the outside in:
+
+1. The request context assigns the request ID and logs the result.
+2. The rate limit names the client by the signature of its token, or else by its source address, and counts it in Redis. It makes no database query. Without Redis, each process enforces its share of the limit from its own bounded counters, and refuses an identity that it cannot count. [Leases in Redis](M10_EXIT_CRITERIA.md#rate-limits-without-redis) show when all processes count there again.
+3. Download admission limits simultaneous downloads of files, transformation results, reconstruction archives, and output packages. The slot is held until the response ends. Nginx response temporary-file spooling is disabled; bounded in-memory response buffering remains enabled. The response of the API therefore ends when the client has read all but what fits into the memory buffers.
+4. The body limit bounds the size of a body and its minimum speed.
+5. The host allowlist refuses unknown hosts.
+
+The upload route then checks authentication, the role, the upload slots, and the free space before it reads the body.
+
+Free space is checked where the write happens: in the upload route, the staging backend, and the storage backend. All three raise the same kind of error, which the API reports as `507`. The registration worker defers such a file, and the processing worker schedules a retry. PostgreSQL therefore still holds all accepted work while a volume is full. Each processing worker stores with its heartbeat whether its volumes have free space. An operator can retry an operation that ran out of attempts for lack of space only if the storage volume and all live processing workers have some. The retry increases the lease generation, so an earlier owner cannot write.
+
+A service that makes a security-sensitive change adds its audit event to the same transaction, so the change and its record are committed together or not at all. Refused attempts change nothing and go to the application log. The application's database role owns the audit table, so the triggers that protect it are no barrier to someone who holds those credentials.

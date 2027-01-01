@@ -39,6 +39,11 @@ jobs:
           test rules /prometheus-rules/tests/forgestruct-operations.test.yml
       - name: Prepare backend test report directory
         run: mkdir -p artifacts/test-reports/backend
+      - name: Mount a small volume for the full-disk tests
+        run: |
+          sudo mkdir -p /mnt/forgestruct-small
+          sudo mount -t tmpfs -o size=16m,mode=0777 tmpfs /mnt/forgestruct-small
+          echo "FORGESTRUCT_TEST_SMALL_VOLUME=/mnt/forgestruct-small" >> "$GITHUB_ENV"
       # Starts PostgreSQL and Redis for this run, migrates, and checks for schema drift first.
       - name: Run backend tests with JUnit and coverage reports
         run: >-
@@ -57,6 +62,30 @@ jobs:
           path: |
             artifacts/test-reports/backend/junit.xml
             artifacts/test-reports/backend/coverage.xml
+          if-no-files-found: warn
+
+  load-and-reliability:
+    name: Load and reliability
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+      - run: uv sync --locked
+      - name: Install Linux parser sandbox runtime
+        run: sudo apt-get update && sudo apt-get install --no-install-recommends -y libseccomp2
+      - name: Run load, abuse and failure phases
+        run: uv run python -m scripts.load_test --report artifacts/load/report.json
+      - name: Upload load report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: load-and-reliability
+          path: artifacts/load/
           if-no-files-found: warn
 
   validation-runtime-acceptance:
@@ -495,6 +524,19 @@ jobs:
             -e BROWSER_E2E_SECOND_PASSWORD="$BROWSER_E2E_SECOND_PASSWORD" \
             -e BROWSER_E2E_WORKSPACE_NAME="$BROWSER_E2E_WORKSPACE_NAME" \
             api python -m scripts.provision_browser_e2e_account
+      - name: Download large files through the real proxy with slow clients
+        id: verify_proxy_downloads
+        run: |
+          set -euo pipefail
+          compose_file=infrastructure/docker/docker-compose.yml
+          docker compose --file "$compose_file" exec -T api \
+            python -m scripts.verify_proxy_downloads \
+            | tee -a apps/web/artifacts/test-reports/browser-e2e/environment.txt
+          docker compose --file "$compose_file" logs --no-color web > "$RUNNER_TEMP/web.log"
+          if grep -F 'buffered to a temporary file' "$RUNNER_TEMP/web.log"; then
+            echo "The proxy wrote a request or a response to its small temporary volume." >&2
+            exit 1
+          fi
       - name: Prove detection with the real malware scanner and its configuration
         id: verify_malware_scanner
         run: |
@@ -580,6 +622,7 @@ jobs:
           APPLICATION_OUTCOME: ${{ steps.start_application.outcome }}
           TYPECHECK_OUTCOME: ${{ steps.typecheck_browser.outcome }}
           SCANNER_OUTCOME: ${{ steps.verify_malware_scanner.outcome }}
+          PROXY_OUTCOME: ${{ steps.verify_proxy_downloads.outcome }}
           TEST_OUTCOME: ${{ steps.run_browser_tests.outcome }}
           RECONCILIATION_OUTCOME: ${{ steps.storage_reconciliation_smoke.outcome }}
           REPORT_OUTCOME: ${{ steps.verify_browser_junit.outcome }}
@@ -593,15 +636,16 @@ jobs:
             echo "- Database migrations: ${MIGRATION_OUTCOME}"
             echo "- Real API, workers, broker, and web application: ${APPLICATION_OUTCOME}"
             echo "- Browser test type-check: ${TYPECHECK_OUTCOME}"
+            echo "- Slow downloads through the real proxy: ${PROXY_OUTCOME}"
             echo "- Real malware scanner detection: ${SCANNER_OUTCOME}"
             echo "- Authenticated journey: ${TEST_OUTCOME}"
             echo "- Storage reconciliation with a planted orphan: ${RECONCILIATION_OUTCOME}"
             echo "- JUnit exactly-one-passed gate: ${REPORT_OUTCOME}"
             echo "- Scoped teardown: ${CLEANUP_OUTCOME}"
-            if [[ "$SCANNER_OUTCOME" == "success" && "$TEST_OUTCOME" == "success" && "$RECONCILIATION_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
-              echo '- Result: **PASS — malware scanner, browser journey and storage reconciliation passed; JUnit reports no skip or failure**'
+            if [[ "$PROXY_OUTCOME" == "success" && "$SCANNER_OUTCOME" == "success" && "$TEST_OUTCOME" == "success" && "$RECONCILIATION_OUTCOME" == "success" && "$REPORT_OUTCOME" == "success" && "$CLEANUP_OUTCOME" == "success" ]]; then
+              echo '- Result: **PASS — proxy downloads, malware scanner, browser journey and storage reconciliation passed; JUnit reports no skip or failure**'
             else
-              echo '- Result: **NOT ACCEPTED — setup, browser assertions, reconciliation smoke, JUnit gate, or cleanup failed; inspect the retained report and traces**'
+              echo '- Result: **NOT ACCEPTED — setup, proxy downloads, browser assertions, reconciliation smoke, JUnit gate, or cleanup failed; inspect the retained report and traces**'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -854,6 +898,11 @@ jobs:
           npm --prefix apps/web test
           npm --prefix apps/web run build
           npm --prefix apps/web run check:api
+      - name: Mount a small volume for the full-disk tests
+        run: |
+          sudo mkdir -p /mnt/forgestruct-small
+          sudo mount -t tmpfs -o size=16m,mode=0777 tmpfs /mnt/forgestruct-small
+          echo "FORGESTRUCT_TEST_SMALL_VOLUME=/mnt/forgestruct-small" >> "$GITHUB_ENV"
       - name: Run the backend suite beside the development services
         env:
           # A conflicting inherited value must not redirect the migrations or tests.

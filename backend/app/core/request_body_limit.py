@@ -1,10 +1,39 @@
+"""Bound the size, and the slowness, of every request body."""
+
+import asyncio
+import time
 from collections.abc import Sequence
+from dataclasses import dataclass
 
 from fastapi import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from backend.app.core.error_responses import build_error_response
 from backend.app.core.request_context import get_request_id
+from backend.app.core.request_paths import is_upload_request
+
+
+@dataclass(frozen=True, slots=True)
+class BodyPace:
+    """How slowly a client may send a body. Only time spent waiting for the client counts."""
+
+    idle_timeout_seconds: float
+    grace_seconds: float
+    min_bytes_per_second: int
+
+    def allows(self, received_bytes: int, waited_seconds: float) -> bool:
+        return (
+            waited_seconds <= self.grace_seconds
+            or received_bytes >= waited_seconds * self.min_bytes_per_second
+        )
+
+
+def _body_too_slow() -> HTTPException:
+    return HTTPException(
+        status_code=408,
+        detail="The request body arrived too slowly.",
+        headers={"Connection": "close"},
+    )
 
 
 class RequestBodyLimitMiddleware:
@@ -16,28 +45,12 @@ class RequestBodyLimitMiddleware:
         *,
         max_request_body_bytes: int,
         max_upload_size_bytes: int,
+        pace: BodyPace | None = None,
     ) -> None:
         self.app = app
         self.max_request_body_bytes = max_request_body_bytes
         self.max_upload_request_body_bytes = max_upload_size_bytes + max_request_body_bytes
-
-    @staticmethod
-    def _is_upload_request(scope: Scope) -> bool:
-        if scope.get("method") != "POST":
-            return False
-
-        # The proxy deployment sets a root path, which the ASGI path includes.
-        path = scope.get("path", "")
-        root_path = scope.get("root_path", "").rstrip("/")
-        if root_path and path.startswith(f"{root_path}/"):
-            path = path[len(root_path) :]
-        segments = path.rstrip("/").split("/")
-        return (
-            len(segments) == 4
-            and segments[1] == "projects"
-            and bool(segments[2])
-            and segments[3] == "files"
-        )
+        self.pace = pace
 
     @staticmethod
     def _content_length(headers: Sequence[tuple[bytes, bytes]]) -> int | None:
@@ -73,7 +86,7 @@ class RequestBodyLimitMiddleware:
 
         maximum_bytes = (
             self.max_upload_request_body_bytes
-            if self._is_upload_request(scope)
+            if is_upload_request(scope)
             else self.max_request_body_bytes
         )
 
@@ -102,10 +115,26 @@ class RequestBodyLimitMiddleware:
             return
 
         received_bytes = 0
+        waited_seconds = 0.0
+        body_complete = False
+
+        async def receive_in_time() -> Message:
+            nonlocal waited_seconds
+            # After the body, receive() waits for the client to disconnect, however long.
+            if self.pace is None or body_complete:
+                return await receive()
+            started_at = time.monotonic()
+            try:
+                async with asyncio.timeout(self.pace.idle_timeout_seconds):
+                    message = await receive()
+            except TimeoutError:
+                raise _body_too_slow() from None
+            waited_seconds += time.monotonic() - started_at
+            return message
 
         async def limited_receive() -> Message:
-            nonlocal received_bytes
-            message = await receive()
+            nonlocal received_bytes, body_complete
+            message = await receive_in_time()
             if message["type"] == "http.request":
                 received_bytes += len(message.get("body", b""))
                 if received_bytes > maximum_bytes:
@@ -113,6 +142,13 @@ class RequestBodyLimitMiddleware:
                         status_code=413,
                         detail="The request body exceeds the configured maximum size.",
                     )
+                body_complete = not message.get("more_body", False)
+                if (
+                    self.pace is not None
+                    and not body_complete
+                    and not self.pace.allows(received_bytes, waited_seconds)
+                ):
+                    raise _body_too_slow()
             return message
 
         await self.app(scope, limited_receive, send)

@@ -6,10 +6,11 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.core.auth import get_auth_db_session
+from backend.app.core.auth import get_auth_db_session, get_current_user
 from backend.app.core.authorization import require_file_asset_writer, require_project_reader
 from backend.app.db.session import get_db_session
 from backend.app.models.enums import ProcessingOperationStatus, WorkspaceRole
+from backend.app.models.user import User
 from backend.app.schemas.catalog import ProjectFilePageResponse
 from backend.app.services.catalog import list_project_files
 from backend.app.services.file_deletion import (
@@ -75,10 +76,11 @@ async def list_project_file_assets(
 async def delete_file_asset(
     file_asset_id: UUID,
     _writer_role: Annotated[WorkspaceRole, Depends(require_file_asset_writer)],
+    user: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> FileDeletionResponse:
     try:
-        operation = await request_file_deletion(session, file_asset_id)
+        operation = await request_file_deletion(session, file_asset_id, actor_user_id=user.id)
     except FileDeletionAssetNotFoundError as error:
         raise HTTPException(
             status_code=status.HTTP_404_NOT_FOUND,

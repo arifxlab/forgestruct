@@ -9,6 +9,8 @@ import { ErrorState } from "@/components/feedback";
 import { Button } from "@/components/ui/button";
 
 const PARALLEL_UPLOADS = 2;
+const MAX_ATTEMPTS = 5;
+const MAX_WAIT_SECONDS = 60;
 
 type UploadState = "waiting" | "uploading" | "accepted" | "failed";
 
@@ -20,6 +22,13 @@ interface QueuedFile {
   state: UploadState;
   progress: number | null;
   error: string | null;
+}
+
+/** The wait before another attempt, if the server refused the upload only for now. */
+function waitBeforeRetry(error: unknown): number | null {
+  if (!(error instanceof ApiError) || (error.status !== 429 && error.status !== 503)) return null;
+  if (error.retryAfterSeconds === undefined) return null;
+  return Math.min(Math.max(error.retryAfterSeconds, 1), MAX_WAIT_SECONDS);
 }
 
 function errorText(error: unknown): string {
@@ -82,7 +91,7 @@ export function BatchUploadPanel({ workspaceId, projectId }: BatchUploadPanelPro
       current.map((item) => (item.key === key ? { ...item, ...change } : item)));
   }
 
-  async function uploadOne(item: QueuedFile, batch: string): Promise<boolean> {
+  async function uploadOne(item: QueuedFile, batch: string, attempt = 1): Promise<boolean> {
     update(item.key, { state: "uploading", progress: 0, error: null });
     try {
       await filesApi.upload(
@@ -96,6 +105,12 @@ export function BatchUploadPanel({ workspaceId, projectId }: BatchUploadPanelPro
       update(item.key, { state: "accepted", progress: 100 });
       return true;
     } catch (failure) {
+      const seconds = attempt < MAX_ATTEMPTS ? waitBeforeRetry(failure) : null;
+      if (seconds !== null) {
+        update(item.key, { state: "waiting", progress: null });
+        await new Promise((resolve) => setTimeout(resolve, seconds * 1000));
+        if (isMounted.current) return uploadOne(item, batch, attempt + 1);
+      }
       update(item.key, { state: "failed", progress: null, error: errorText(failure) });
       return false;
     }

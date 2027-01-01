@@ -17,6 +17,8 @@ export class ApiError extends Error {
   readonly code: string;
   readonly requestId?: string;
   readonly details?: ApiErrorDetail[];
+  /** How long the server asked to wait before another attempt. */
+  readonly retryAfterSeconds?: number;
 
   constructor(
     status: number,
@@ -24,6 +26,7 @@ export class ApiError extends Error {
     message: string,
     requestId?: string,
     details?: ApiErrorDetail[],
+    retryAfterSeconds?: number,
   ) {
     super(message);
     this.name = "ApiError";
@@ -31,6 +34,7 @@ export class ApiError extends Error {
     this.code = code;
     this.requestId = requestId;
     this.details = details;
+    this.retryAfterSeconds = retryAfterSeconds;
   }
 }
 
@@ -57,7 +61,12 @@ export function registerUnauthorizedHandler(handler: (() => void) | null): void 
   unauthorizedHandler = handler;
 }
 
-function parseApiError(status: number, payload: unknown): ApiError {
+function parseRetryAfter(header: string | null): number | undefined {
+  return header !== null && /^\d+$/.test(header) ? Number(header) : undefined;
+}
+
+function parseApiError(status: number, payload: unknown, retryAfter: string | null): ApiError {
+  const retryAfterSeconds = parseRetryAfter(retryAfter);
   if (typeof payload === "object" && payload !== null && "error" in payload) {
     const body = payload.error;
     if (typeof body === "object" && body !== null) {
@@ -68,11 +77,19 @@ function parseApiError(status: number, payload: unknown): ApiError {
         typeof error.message === "string" ? error.message : "The request could not be completed.",
         typeof error.request_id === "string" ? error.request_id : undefined,
         Array.isArray(error.details) ? error.details : undefined,
+        retryAfterSeconds,
       );
     }
   }
 
-  return new ApiError(status, "http_error", "The request could not be completed.");
+  return new ApiError(
+    status,
+    "http_error",
+    "The request could not be completed.",
+    undefined,
+    undefined,
+    retryAfterSeconds,
+  );
 }
 
 function apiUrl(path: string): string {
@@ -149,7 +166,7 @@ export async function apiRequest<T>(path: string, init: RequestInit = {}): Promi
     } catch {
       payload = undefined;
     }
-    const error = parseApiError(response.status, payload);
+    const error = parseApiError(response.status, payload, response.headers.get("Retry-After"));
     notifyUnauthorized(response.status, requestToken, requestGeneration);
     throw error;
   }
@@ -172,7 +189,7 @@ export async function apiDownload(path: string, accept = "text/csv"): Promise<Ap
     } catch {
       payload = undefined;
     }
-    const error = parseApiError(response.status, payload);
+    const error = parseApiError(response.status, payload, response.headers.get("Retry-After"));
     notifyUnauthorized(response.status, requestToken, requestGeneration);
     throw error;
   }
@@ -218,7 +235,7 @@ export function apiUpload<T>(
         } catch {
           payload = undefined;
         }
-        const error = parseApiError(xhr.status, payload);
+        const error = parseApiError(xhr.status, payload, xhr.getResponseHeader("Retry-After"));
         notifyUnauthorized(xhr.status, requestToken, requestGeneration);
         reject(error);
         return;

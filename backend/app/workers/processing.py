@@ -3,10 +3,12 @@
 import asyncio
 import logging
 import signal
+import tempfile
 from contextlib import suppress
 from uuid import uuid4
 
-from backend.app.core.config import get_settings
+from backend.app.core.config import Settings, get_settings
+from backend.app.core.disk_capacity import has_free_space
 from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import configure_logging
 from backend.app.db.session import AsyncSessionFactory, dispose_database_engine
@@ -107,12 +109,21 @@ async def _worker_heartbeat_loop(
     worker_id: str,
     shutdown_event: asyncio.Event,
     *,
-    heartbeat_interval_seconds: float,
+    settings: Settings,
 ) -> None:
+    volumes = (
+        (settings.storage_local_path, settings.storage_min_free_bytes),
+        (tempfile.gettempdir(), settings.temporary_min_free_bytes),
+    )
     while True:
         state = WorkerState.STOPPING if shutdown_event.is_set() else None
         try:
-            await heartbeat_worker(AsyncSessionFactory, worker_id, state=state)
+            await heartbeat_worker(
+                AsyncSessionFactory,
+                worker_id,
+                state=state,
+                has_free_space=await asyncio.to_thread(has_free_space, volumes),
+            )
         except Exception as error:
             logger.error(
                 "Processing worker heartbeat failed",
@@ -124,7 +135,7 @@ async def _worker_heartbeat_loop(
                     **describe_exception(error),
                 },
             )
-        await asyncio.sleep(heartbeat_interval_seconds)
+        await asyncio.sleep(settings.worker_heartbeat_interval_seconds)
 
 
 async def run_worker() -> None:
@@ -169,7 +180,7 @@ async def run_worker() -> None:
             _worker_heartbeat_loop(
                 worker_id,
                 shutdown_event,
-                heartbeat_interval_seconds=settings.worker_heartbeat_interval_seconds,
+                settings=settings,
             ),
             name=f"processing-worker-heartbeat-{worker_id}",
         )

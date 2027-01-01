@@ -76,6 +76,24 @@ class ProcessingOperationActor(StrEnum):
     SYSTEM = "system"
 
 
+class SecurityAuditActor(StrEnum):
+    USER = "user"
+    # A person with access to the server ran one of the administration scripts.
+    ADMINISTRATION_SCRIPT = "administration_script"
+
+
+class SecurityAuditAction(StrEnum):
+    WORKSPACE_MEMBER_ADDED = "workspace_member_added"
+    WORKSPACE_MEMBER_ROLE_CHANGED = "workspace_member_role_changed"
+    WORKSPACE_MEMBER_REMOVED = "workspace_member_removed"
+    PROJECT_DELETION_REQUESTED = "project_deletion_requested"
+    FILE_DELETION_REQUESTED = "file_deletion_requested"
+    AI_ANALYSIS_REQUESTED = "ai_analysis_requested"
+    USER_CREATED = "user_created"
+    WORKSPACE_CREATED = "workspace_created"
+    PLATFORM_OPERATOR_GRANTED = "platform_operator_granted"
+
+
 class StorageFindingKind(StrEnum):
     MISSING_OBJECT = "missing_object"
     CLEANUP_FAILED = "cleanup_failed"

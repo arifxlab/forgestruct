@@ -9,6 +9,7 @@ from uuid import UUID
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 
 from backend.app.core.config import Settings
+from backend.app.core.disk_capacity import is_disk_full_error
 from backend.app.core.exception_reporting import describe_exception
 from backend.app.core.logging import get_logger
 from backend.app.models.enums import FileRegistrationStatus, MalwareScanStatus
@@ -92,6 +93,16 @@ class _RegistrationProcessingError(RuntimeError):
         self.disposition = disposition
         self.error_code = error_code
         self.error_message = error_message
+
+
+def _storage_full_error() -> _RegistrationProcessingError:
+    """Wait for space without using up an attempt: nothing is wrong with the file."""
+
+    return _RegistrationProcessingError(
+        RegistrationFailureDisposition.DEFERRED,
+        "storage_capacity_unavailable",
+        "The server has too little free storage. The file waits until there is space.",
+    )
 
 
 class FileRegistrationWorker:
@@ -271,11 +282,13 @@ class FileRegistrationWorker:
                 before_write=lambda: self._begin_storage_intent(claim, lease_lost),
                 after_write=lambda: self._mark_storage_intent_published(claim),
             )
-        except Exception:
+        except Exception as error:
             self._ensure_lease(lease_lost)
             recovered = await self._recover_publication(claim, lease_lost)
             if recovered is not None:
                 return recovered
+            if is_disk_full_error(error):
+                raise _storage_full_error() from error
 
             raise _RegistrationProcessingError(
                 RegistrationFailureDisposition.RETRYABLE,
@@ -331,6 +344,8 @@ class FileRegistrationWorker:
             raise
         except Exception as error:
             self._ensure_lease(lease_lost)
+            if is_disk_full_error(error):
+                raise _storage_full_error() from error
             raise _RegistrationProcessingError(
                 RegistrationFailureDisposition.RETRYABLE,
                 "content_inspection_failed",

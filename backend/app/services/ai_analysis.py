@@ -16,11 +16,13 @@ from backend.app.models.enums import (
     ProcessingOperationStatus,
     ProcessingOperationType,
     ProjectStatus,
+    SecurityAuditAction,
 )
 from backend.app.models.file_asset import FileAsset
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.services.processing_claim import ProcessingClaim
+from backend.app.services.security_audit import record_user_action
 
 
 class AIAnalysisAdmissionError(ValueError):
@@ -69,6 +71,7 @@ async def admit_ai_analysis(
     source_file_ids: list[UUID],
     idempotency_key: str,
     settings: Settings,
+    actor_user_id: UUID,
 ) -> AdmittedAIAnalysis:
     """Create one project-scoped AI operation using the existing durable operation table."""
 
@@ -176,6 +179,14 @@ async def admit_ai_analysis(
             sources=source_records,
         )
         session.add(analysis)
+        # This request lets the content of the files leave the platform.
+        record_user_action(
+            session,
+            SecurityAuditAction.AI_ANALYSIS_REQUESTED,
+            actor_user_id=actor_user_id,
+            project_id=project_id,
+            file_asset_id=unique_file_ids[0] if len(unique_file_ids) == 1 else None,
+        )
         await session.flush()
         return AdmittedAIAnalysis(analysis, operation)
 

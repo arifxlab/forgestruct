@@ -64,12 +64,10 @@ from backend.app.services.reconstruction_generation import (
     build_generated_project,
     verify_generated_project_archive,
 )
-from backend.app.services.reconstruction_generation_service import load_generated_project_archive
 from backend.app.services.reconstruction_packaging import (
     PACKAGE_MANIFEST_PATH,
     verify_output_package_archive,
 )
-from backend.app.services.reconstruction_packaging_service import load_output_package_archive
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
 from backend.app.validation.archive import (
@@ -690,30 +688,7 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
         app.dependency_overrides[get_settings] = lambda: settings
         app.dependency_overrides[get_staging_backend] = lambda: staging
 
-        async def load_revision_archive(_session_factory, revision_id: UUID):
-            return await load_generated_project_archive(
-                session_factory,
-                revision_id,
-                settings=settings,
-            )
-
-        async def load_package_archive(_session_factory, package_id: UUID):
-            return await load_output_package_archive(
-                session_factory,
-                package_id,
-                settings=settings,
-            )
-
-        monkeypatch.setattr(
-            reconstruction_api,
-            "load_generated_project_archive",
-            load_revision_archive,
-        )
-        monkeypatch.setattr(
-            reconstruction_api,
-            "load_output_package_archive",
-            load_package_archive,
-        )
+        monkeypatch.setattr(reconstruction_api, "AsyncSessionFactory", session_factory)
 
         workspace = Workspace(name=f"M12.9 E2E Workspace {uuid4()}")
         user = User(

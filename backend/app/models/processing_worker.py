@@ -1,6 +1,6 @@
 from datetime import datetime
 
-from sqlalchemy import CheckConstraint, DateTime, Index, String
+from sqlalchemy import Boolean, CheckConstraint, DateTime, Index, String
 from sqlalchemy.orm import Mapped, mapped_column
 
 from backend.app.db.base import Base
@@ -34,3 +34,6 @@ class WorkerProcess(Base):
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     heartbeat_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), nullable=False)
     stopped_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Whether the worker's volumes were above their reserves at the last heartbeat. Null if the
+    # worker has not reported it. Only the worker can measure its own temporary volume.
+    has_free_space: Mapped[bool | None] = mapped_column(Boolean, nullable=True)

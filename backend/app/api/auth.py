@@ -23,6 +23,7 @@ from backend.app.core.auth import (
 )
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.redis import redis_client
+from backend.app.core.request_context import set_log_context
 from backend.app.models.user import User
 
 router = APIRouter(tags=["Authentication"])
@@ -60,6 +61,8 @@ async def _account_identifier(request: Request) -> str:
         email = "invalid"
     key = get_settings().secret_key.get_secret_value().encode("utf-8")
     account_digest = hmac.new(key, email.encode("utf-8"), hashlib.sha256).hexdigest()
+    # Shows in the log that failed logins aim at one account, without naming it.
+    set_log_context(account_digest=account_digest[:16])
     return f"account:{account_digest}"
 
 

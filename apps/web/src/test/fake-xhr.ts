@@ -9,6 +9,7 @@ export class FakeXMLHttpRequest {
   url = "";
   status = 0;
   responseText = "";
+  retryAfter: string | null = null;
   withCredentials = true;
   onload: (() => void) | null = null;
   onerror: (() => void) | null = null;
@@ -31,7 +32,12 @@ export class FakeXMLHttpRequest {
     this.upload.onprogress?.({ lengthComputable: true, loaded: 50, total: 100 } as ProgressEvent);
   }
 
-  respond(status: number, payload: unknown): void {
+  getResponseHeader(name: string): string | null {
+    return name.toLowerCase() === "retry-after" ? this.retryAfter : null;
+  }
+
+  respond(status: number, payload: unknown, retryAfter: string | null = null): void {
+    this.retryAfter = retryAfter;
     this.status = status;
     this.responseText = JSON.stringify(payload);
     this.onload?.();

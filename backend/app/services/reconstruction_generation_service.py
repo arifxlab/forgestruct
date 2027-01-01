@@ -281,11 +281,14 @@ async def _store_with_fenced_intent(
         )
 
 
-async def _load_verified_revision_archive(
+async def _copy_verified_revision_archive(
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageBackend,
     revision_id: UUID,
-) -> tuple[GeneratedProjectRevision, bytes]:
+    directory: Path,
+) -> tuple[GeneratedProjectRevision, Path]:
+    """Copy a published archive into the directory and verify the copy."""
+
     async with session_factory() as session:
         revision = await session.get(GeneratedProjectRevision, revision_id)
         if revision is None:
@@ -327,13 +330,11 @@ async def _load_verified_revision_archive(
         raise ReconstructionGenerationArtifactError(
             "Published generated archive integrity verification failed."
         )
-    with TemporaryDirectory(prefix="forgestruct-generation-verify-") as temporary_directory:
-        archive_path = Path(temporary_directory) / "project.zip"
-        manifest_path = Path(temporary_directory) / "manifest.json"
-        await storage.copy_to(archive_intent.object_key, archive_path)
-        await storage.copy_to(manifest_intent.object_key, manifest_path)
-        archive_bytes = await asyncio.to_thread(archive_path.read_bytes)
-        manifest_bytes = await asyncio.to_thread(manifest_path.read_bytes)
+    archive_path = directory / "project.zip"
+    manifest_path = directory / "manifest.json"
+    await storage.copy_to(archive_intent.object_key, archive_path)
+    await storage.copy_to(manifest_intent.object_key, manifest_path)
+    manifest_bytes = await asyncio.to_thread(manifest_path.read_bytes)
     try:
         manifest = json.loads(manifest_bytes)
     except (UnicodeDecodeError, json.JSONDecodeError) as error:
@@ -344,8 +345,20 @@ async def _load_verified_revision_archive(
         raise ReconstructionGenerationArtifactError(
             "Published generated manifest differs from its immutable record."
         )
-    verify_generated_project_archive(archive_bytes, manifest)
-    return revision, archive_bytes
+    await asyncio.to_thread(verify_generated_project_archive, archive_path, manifest)
+    return revision, archive_path
+
+
+async def _load_verified_revision_archive(
+    session_factory: async_sessionmaker[AsyncSession],
+    storage: StorageBackend,
+    revision_id: UUID,
+) -> tuple[GeneratedProjectRevision, bytes]:
+    with TemporaryDirectory(prefix="forgestruct-generation-verify-") as temporary_directory:
+        revision, archive_path = await _copy_verified_revision_archive(
+            session_factory, storage, revision_id, Path(temporary_directory)
+        )
+        return revision, await asyncio.to_thread(archive_path.read_bytes)
 
 
 async def _verify_published_revision(
@@ -372,6 +385,19 @@ async def load_generated_project_archive(
     effective_settings = settings or get_settings()
     storage = create_storage_backend_for(effective_settings.storage_backend, effective_settings)
     return await _load_verified_revision_archive(session_factory, storage, revision_id)
+
+
+async def copy_generated_project_archive(
+    session_factory: async_sessionmaker[AsyncSession],
+    revision_id: UUID,
+    directory: Path,
+    *,
+    settings: Settings,
+) -> tuple[GeneratedProjectRevision, Path]:
+    """Copy a published archive with the same checks, without holding it in memory."""
+
+    storage = create_storage_backend_for(settings.storage_backend, settings)
+    return await _copy_verified_revision_archive(session_factory, storage, revision_id, directory)
 
 
 async def _record_generation_failure(

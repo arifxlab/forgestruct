@@ -301,7 +301,7 @@ async def test_recovering_purge_keeps_the_file_tombstone() -> None:
     operation_id: UUID | None = None
     try:
         async with AsyncSessionFactory() as session:
-            purge = await request_file_deletion(session, ids[2])
+            purge = await request_file_deletion(session, ids[2], actor_user_id=uuid4())
             operation_id = purge.id
             purge.status = ProcessingOperationStatus.PROCESSING
             purge.attempt_count = 1

@@ -54,11 +54,14 @@ from backend.app.storage.factory import create_storage_backend_for
 from backend.app.storage.protocols import StorageBackend
 
 
-async def _load_verified_package(
+async def _copy_verified_package(
     session_factory: async_sessionmaker[AsyncSession],
     storage: StorageBackend,
     package_id: UUID,
-) -> tuple[OutputPackage, bytes]:
+    directory: Path,
+) -> tuple[OutputPackage, Path]:
+    """Copy a published package into the directory and verify the copy."""
+
     async with session_factory() as session:
         package = await session.get(OutputPackage, package_id)
         if package is None:
@@ -72,11 +75,9 @@ async def _load_verified_package(
         or metadata.sha256 != package.package_sha256
     ):
         raise ReconstructionPackagingError("Output package storage integrity check failed.")
-    with TemporaryDirectory(prefix="forgestruct-package-verify-") as temporary_directory:
-        archive_path = Path(temporary_directory) / "package.zip"
-        await storage.copy_to(intent.object_key, archive_path)
-        archive_bytes = await asyncio.to_thread(archive_path.read_bytes)
-    if len(archive_bytes) > package.package_size_bytes:
+    archive_path = directory / "package.zip"
+    await storage.copy_to(intent.object_key, archive_path)
+    if archive_path.stat().st_size > package.package_size_bytes:
         raise ReconstructionPackagingError("Output package storage exceeds its immutable size.")
     canonical_manifest = json.dumps(
         package.package_manifest,
@@ -90,8 +91,20 @@ async def _load_verified_package(
         or hashlib.sha256(canonical_manifest).hexdigest() != package.package_manifest_sha256
     ):
         raise ReconstructionPackagingError("Output package manifest integrity check failed.")
-    verify_output_package_archive(archive_bytes, package.package_manifest)
-    return package, archive_bytes
+    await asyncio.to_thread(verify_output_package_archive, archive_path, package.package_manifest)
+    return package, archive_path
+
+
+async def _load_verified_package(
+    session_factory: async_sessionmaker[AsyncSession],
+    storage: StorageBackend,
+    package_id: UUID,
+) -> tuple[OutputPackage, bytes]:
+    with TemporaryDirectory(prefix="forgestruct-package-verify-") as temporary_directory:
+        package, archive_path = await _copy_verified_package(
+            session_factory, storage, package_id, Path(temporary_directory)
+        )
+        return package, await asyncio.to_thread(archive_path.read_bytes)
 
 
 async def load_output_package_archive(
@@ -103,6 +116,19 @@ async def load_output_package_archive(
     effective_settings = settings or get_settings()
     storage = create_storage_backend_for(effective_settings.storage_backend, effective_settings)
     return await _load_verified_package(session_factory, storage, package_id)
+
+
+async def copy_output_package_archive(
+    session_factory: async_sessionmaker[AsyncSession],
+    package_id: UUID,
+    directory: Path,
+    *,
+    settings: Settings,
+) -> tuple[OutputPackage, Path]:
+    """Copy a published package with the same checks, without holding it in memory."""
+
+    storage = create_storage_backend_for(settings.storage_backend, settings)
+    return await _copy_verified_package(session_factory, storage, package_id, directory)
 
 
 async def _record_package_failure(

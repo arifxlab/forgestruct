@@ -234,7 +234,7 @@ async def test_delete_tombstones_source_and_generated_output_once(
     output_intent_id = output_intent.id
     await db_session.commit()
 
-    purge = await request_file_deletion(db_session, source_id)
+    purge = await request_file_deletion(db_session, source_id, actor_user_id=uuid4())
     purge_id = purge.id
     purge.status = ProcessingOperationStatus.PROCESSING
     purge.attempt_count = 1
@@ -244,7 +244,7 @@ async def test_delete_tombstones_source_and_generated_output_once(
     purge.lease_expires_at = lease_expires_at
     await db_session.commit()
 
-    repeated = await request_file_deletion(db_session, source_id)
+    repeated = await request_file_deletion(db_session, source_id, actor_user_id=uuid4())
     assert repeated.id == purge_id
     await db_session.commit()
 
@@ -389,7 +389,7 @@ async def test_purge_retries_partial_delete_and_rejects_stale_lease(
     extraction_id = extraction.id
     await db_session.commit()
 
-    purge = await request_file_deletion(db_session, asset_id)
+    purge = await request_file_deletion(db_session, asset_id, actor_user_id=uuid4())
     purge_id = purge.id
     purge.status = ProcessingOperationStatus.PROCESSING
     purge.attempt_count = 1

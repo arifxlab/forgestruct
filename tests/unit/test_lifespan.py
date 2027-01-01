@@ -1,4 +1,5 @@
-from unittest.mock import Mock
+import asyncio
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from backend.app.core import lifespan as lifespan_module
@@ -131,3 +132,33 @@ async def test_application_lifespan_restarts_and_drains_parsers_before_closing_s
         "redis",
         "database",
     ]
+
+
+@pytest.mark.asyncio
+async def test_the_rate_limit_lease_is_kept_only_while_the_application_runs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    events: list[str] = []
+
+    class Limiter:
+        async def keep_lease(self) -> None:
+            events.append("started")
+            try:
+                await asyncio.Event().wait()
+            finally:
+                events.append("stopped")
+
+    async def shutdown(_settings: Settings) -> None:
+        events.append("services closed")
+
+    monkeypatch.setattr(lifespan_module, "get_settings", Mock(return_value=build_settings()))
+    monkeypatch.setattr(lifespan_module, "configure_logging", Mock())
+    monkeypatch.setattr(lifespan_module, "_shutdown_services", AsyncMock(side_effect=shutdown))
+    application = FastAPI()
+    application.state.api_rate_limiter = Limiter()
+
+    async with lifespan_module.lifespan(application):
+        await asyncio.sleep(0)
+        assert events == ["started"]
+
+    assert events == ["started", "stopped", "services closed"]

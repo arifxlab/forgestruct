@@ -8,6 +8,7 @@ from pathlib import Path
 from typing import TypeVar
 from uuid import UUID
 
+from backend.app.core.disk_capacity import require_free_space
 from backend.app.core.logging import get_logger
 from backend.app.filesystem_gates import (
     FileSystemGate,
@@ -45,7 +46,15 @@ class StorageObjectNotFoundError(StorageError):
 class LocalStorageBackend:
     """Asynchronous local filesystem storage implementation."""
 
-    def __init__(self, root: str | Path) -> None:
+    def __init__(
+        self,
+        root: str | Path,
+        *,
+        min_free_bytes: int = 0,
+        temporary_min_free_bytes: int = 0,
+    ) -> None:
+        self._min_free_bytes = min_free_bytes
+        self._temporary_min_free_bytes = temporary_min_free_bytes
         self._root = Path(root).expanduser().resolve()
 
     @staticmethod
@@ -166,6 +175,13 @@ class LocalStorageBackend:
                     if not stat.S_ISREG(temporary_stat.st_mode):
                         raise StorageBackendError("Temporary storage path is not a regular file.")
                     temporary_path.unlink()
+                # Publishing an object that is already stored needs no space.
+                if not destination.exists():
+                    require_free_space(
+                        self._root,
+                        needed_bytes=source.stat().st_size,
+                        reserve_bytes=self._min_free_bytes,
+                    )
                 flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
                 descriptor = os.open(temporary_path, flags, 0o600)
 
@@ -265,6 +281,11 @@ class LocalStorageBackend:
             try:
                 temporary_path = self._copy_temporary_path(destination)
                 temporary_path.unlink(missing_ok=True)
+                require_free_space(
+                    destination.parent,
+                    needed_bytes=opened_object_stat.st_size,
+                    reserve_bytes=self._temporary_min_free_bytes,
+                )
                 flags = os.O_CREAT | os.O_EXCL | os.O_WRONLY | getattr(os, "O_BINARY", 0)
                 temporary_descriptor = os.open(temporary_path, flags, 0o600)
             except OSError as exc:

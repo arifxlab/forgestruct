@@ -77,6 +77,29 @@ groups:
             {{ $value }} {{ $labels.operation_type }} operations have had an expired lease for 15
             minutes. Workers normally reclaim them within seconds.
 
+      # M10. Below the reserve, uploads and results are refused with 507 or wait for space.
+      - alert: ForgeStructVolumeFull
+        expr: forgestruct_volume_free_bytes <= forgestruct_volume_reserve_bytes
+        for: 2m
+        labels:
+          severity: critical
+        annotations:
+          summary: The {{ $labels.volume }} volume has reached its reserve.
+          description: >-
+            Only {{ $value | humanize1024 }}B are free on the {{ $labels.volume }} volume. New
+            writes are refused until space is freed or added.
+
+      # The temporary volume is small and empties itself, so a percentage means little for it.
+      - alert: ForgeStructVolumeAlmostFull
+        expr: forgestruct_volume_free_bytes{volume!="temporary"} / forgestruct_volume_total_bytes < 0.1
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: The {{ $labels.volume }} volume is almost full.
+          description: >-
+            {{ $value | humanizePercentage }} of the {{ $labels.volume }} volume is free.
+
       # An exhausted operation stays exhausted, so an alert on the total would never clear. This
       # one fires for 24 hours after the latest; the total stays in forgestruct_operations_exhausted.
       - alert: ForgeStructOperationsExhausted

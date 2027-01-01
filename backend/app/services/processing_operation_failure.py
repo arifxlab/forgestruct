@@ -37,6 +37,8 @@ from backend.app.services.reconstruction_workflow import (
 
 logger = get_logger(__name__)
 
+STORAGE_CAPACITY_UNAVAILABLE = "STORAGE_CAPACITY_UNAVAILABLE"
+
 
 class ProcessingFailureDisposition(StrEnum):
     """Explicit classification supplied by the processing worker."""

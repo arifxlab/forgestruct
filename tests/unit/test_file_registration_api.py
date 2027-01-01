@@ -53,6 +53,9 @@ def registration_client(
     app.dependency_overrides[get_db_session] = override_get_db_session
     app.dependency_overrides[require_project_writer] = lambda: None
     app.dependency_overrides[get_settings] = lambda: SimpleNamespace(
+        staging_local_path=".",
+        storage_min_free_bytes=0,
+        temporary_min_free_bytes=0,
         max_upload_size_bytes=1024,
         storage_project_quota_bytes=10737418240,
         storage_total_quota_bytes=1099511627776,

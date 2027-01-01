@@ -477,6 +477,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/platform/security/audit-events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Security Audit Events
+         * @description List authorized security-sensitive changes, newest first.
+         */
+        get: operations["security_audit_events_platform_security_audit_events_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}": {
         parameters: {
             query?: never;
@@ -3294,6 +3314,56 @@ export interface components {
             created_at: string;
         };
         /**
+         * SecurityAuditAction
+         * @enum {string}
+         */
+        SecurityAuditAction: "workspace_member_added" | "workspace_member_role_changed" | "workspace_member_removed" | "project_deletion_requested" | "file_deletion_requested" | "ai_analysis_requested" | "user_created" | "workspace_created" | "platform_operator_granted";
+        /**
+         * SecurityAuditActor
+         * @enum {string}
+         */
+        SecurityAuditActor: "user" | "administration_script";
+        /** SecurityAuditEventItem */
+        SecurityAuditEventItem: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            action: components["schemas"]["SecurityAuditAction"];
+            actor_type: components["schemas"]["SecurityAuditActor"];
+            /** Actor User Id */
+            actor_user_id: string | null;
+            /** Workspace Id */
+            workspace_id: string | null;
+            /** Project Id */
+            project_id: string | null;
+            /** File Asset Id */
+            file_asset_id: string | null;
+            /** Target User Id */
+            target_user_id: string | null;
+            previous_role: components["schemas"]["WorkspaceRole"] | null;
+            new_role: components["schemas"]["WorkspaceRole"] | null;
+            /** Request Id */
+            request_id: string | null;
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /** SecurityAuditEventPage */
+        SecurityAuditEventPage: {
+            /** Items */
+            items: components["schemas"]["SecurityAuditEventItem"][];
+            /** Total */
+            total: number;
+            /** Limit */
+            limit: number;
+            /** Offset */
+            offset: number;
+        };
+        /**
          * StorageFindingKind
          * @enum {string}
          */
@@ -4804,6 +4874,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["StorageFindingPageResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    security_audit_events_platform_security_audit_events_get: {
+        parameters: {
+            query?: {
+                action?: components["schemas"]["SecurityAuditAction"] | null;
+                workspace_id?: string | null;
+                actor_user_id?: string | null;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecurityAuditEventPage"];
                 };
             };
             /** @description Validation Error */

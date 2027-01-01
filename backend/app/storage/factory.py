@@ -14,7 +14,11 @@ def create_storage_backend_for(
     """Construct a storage backend for a specific stored-object backend name."""
 
     if storage_backend == "local":
-        return LocalStorageBackend(root=settings.storage_local_path)
+        return LocalStorageBackend(
+            root=settings.storage_local_path,
+            min_free_bytes=settings.storage_min_free_bytes,
+            temporary_min_free_bytes=settings.temporary_min_free_bytes,
+        )
 
     raise UnsupportedStorageBackendError(f"Storage backend '{storage_backend}' is not implemented.")
 

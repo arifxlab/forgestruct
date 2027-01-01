@@ -176,6 +176,40 @@ describe("batch upload", () => {
     );
   });
 
+  it("waits as long as a busy server asks, then sends the file again with the same key", async () => {
+    stubFetch(() => ({ id: "batch-1", status: "pending" }));
+    show(<BatchUploadPanel projectId="project-1" workspaceId="workspace-1" />);
+    fireEvent.change(screen.getByLabelText("Select several files"), {
+      target: { files: [new File(["a"], "a.txt")] },
+    });
+    fireEvent.click(screen.getByRole("button", { name: "Upload 1 file" }));
+    await waitFor(() => expect(FakeXMLHttpRequest.instances).toHaveLength(1));
+
+    vi.useFakeTimers();
+    try {
+      for (const [attempt, status] of [429, 503].entries()) {
+        await act(async () => FakeXMLHttpRequest.instances[attempt]?.respond(status, {}, "7"));
+        expect(screen.getByText("Waiting")).toBeVisible();
+        await act(async () => vi.advanceTimersByTimeAsync(6_900));
+        expect(FakeXMLHttpRequest.instances).toHaveLength(attempt + 1);
+        await act(async () => vi.advanceTimersByTimeAsync(200));
+        expect(FakeXMLHttpRequest.instances).toHaveLength(attempt + 2);
+      }
+      const keys = FakeXMLHttpRequest.instances.map(({ headers }) => headers.get("idempotency-key"));
+      expect(new Set(keys).size).toBe(1);
+
+      // A server that stays busy must not keep the page waiting forever.
+      for (let attempt = 2; attempt < 5; attempt += 1) {
+        await act(async () => FakeXMLHttpRequest.instances[attempt]?.respond(429, {}, "3600"));
+        await act(async () => vi.advanceTimersByTimeAsync(60_000));
+      }
+      expect(FakeXMLHttpRequest.instances).toHaveLength(5);
+      expect(screen.getByText("0 of 1 files uploaded, 1 failed")).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("can finish a batch without its failed files", async () => {
     stubFetch(() => ({ id: "batch-1", status: "pending" }));
     show(<BatchUploadPanel projectId="project-1" workspaceId="workspace-1" />);

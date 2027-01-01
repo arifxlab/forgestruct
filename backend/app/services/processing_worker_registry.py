@@ -83,10 +83,14 @@ async def heartbeat_worker(
     worker_id: str,
     *,
     state: WorkerState | None = None,
+    has_free_space: bool | None = None,
 ) -> None:
     """Refresh a live worker heartbeat, optionally recording shutdown progress."""
 
-    values: dict[str, Any] = {"heartbeat_at": func.clock_timestamp()}
+    values: dict[str, Any] = {
+        "heartbeat_at": func.clock_timestamp(),
+        "has_free_space": has_free_space,
+    }
     if state is not None:
         values["state"] = state.value
         values["stopped_at"] = func.clock_timestamp() if state == WorkerState.STOPPED else None
@@ -103,6 +107,26 @@ async def heartbeat_worker(
         )
         if result.scalar_one_or_none() is None:
             raise WorkerRegistryError("Live worker heartbeat record was not found.")
+
+
+async def processing_workers_have_free_space(
+    session: AsyncSession, *, stale_after_seconds: int
+) -> bool:
+    """Tell whether there are live processing workers and all of them reported free space.
+
+    Any of them can claim an operation, so one without space is enough to say no.
+    """
+
+    reports = await session.scalars(
+        select(WorkerProcess.has_free_space).where(
+            WorkerProcess.worker_type == WorkerType.PROCESSING.value,
+            WorkerProcess.state == WorkerState.READY.value,
+            WorkerProcess.heartbeat_at
+            >= func.clock_timestamp() - timedelta(seconds=stale_after_seconds),
+        )
+    )
+    found = reports.all()
+    return bool(found) and all(report is True for report in found)
 
 
 async def worker_processes_health(
@@ -192,13 +216,22 @@ async def worker_processes_health(
             WorkerProcess.started_at,
             WorkerProcess.heartbeat_at,
             WorkerProcess.stopped_at,
+            WorkerProcess.has_free_space,
         )
         .where(WorkerProcess.heartbeat_at >= history_since)
         .order_by(WorkerProcess.heartbeat_at.desc(), WorkerProcess.worker_id)
         .limit(WORKER_DIAGNOSTIC_LIMIT)
     )
     workers = []
-    for worker_id, worker_type, state, started_at, heartbeat_at, stopped_at in worker_rows:
+    for (
+        worker_id,
+        worker_type,
+        state,
+        started_at,
+        heartbeat_at,
+        stopped_at,
+        has_free_space,
+    ) in worker_rows:
         is_stale = state in ACTIVE_WORKER_STATES and heartbeat_at < stale_before
         workers.append(
             {
@@ -210,6 +243,7 @@ async def worker_processes_health(
                 "stopped_at": stopped_at,
                 "heartbeat_age_seconds": round(max(0.0, (now - heartbeat_at).total_seconds()), 3),
                 "is_stale": is_stale,
+                "has_free_space": has_free_space,
                 "active_operation_count": active_operation_counts.get(worker_id, 0),
             }
         )

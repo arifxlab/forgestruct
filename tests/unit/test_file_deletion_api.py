@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
+from backend.app.core.auth import get_current_user
 from backend.app.core.authorization import require_file_asset_writer
 from backend.app.db.session import get_db_session
 from backend.app.main import app
@@ -33,6 +34,7 @@ def deletion_client(
         delete_mock,
     )
     app.dependency_overrides[get_db_session] = override_session
+    app.dependency_overrides[get_current_user] = lambda: SimpleNamespace(id=uuid4())
     app.dependency_overrides[require_file_asset_writer] = lambda: WorkspaceRole.ADMIN
 
     try:

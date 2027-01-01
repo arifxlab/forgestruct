@@ -7,6 +7,7 @@ from fastapi import FastAPI
 
 from backend.app.core.config import Settings, get_settings
 from backend.app.core.logging import configure_logging, get_logger
+from backend.app.core.rate_limit import ApiRateLimiter
 from backend.app.core.redis import close_redis_connection
 from backend.app.db.session import dispose_database_engine
 from backend.app.services.csv_extraction import (
@@ -111,6 +112,22 @@ def _log_startup_cleanup_failures(
 
 
 @asynccontextmanager
+async def _rate_limit_lease(app: FastAPI) -> AsyncIterator[None]:
+    """Let this process take part in shared request limits while the application runs."""
+
+    limiter: ApiRateLimiter | None = getattr(app.state, "api_rate_limiter", None)
+    if limiter is None:
+        yield
+        return
+    task = asyncio.create_task(limiter.keep_lease())
+    try:
+        yield
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
     """Manage application-wide infrastructure and logging lifecycle."""
 
@@ -146,6 +163,7 @@ async def lifespan(app: FastAPI) -> AsyncIterator[dict[str, Any]]:
         raise
 
     try:
-        yield {}
+        async with _rate_limit_lease(app):
+            yield {}
     finally:
         await _shutdown_services(settings)

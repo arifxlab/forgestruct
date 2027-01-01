@@ -1,5 +1,7 @@
 # ForgeStruct M10 — Security, Reliability and Scale
 
+> This is the record of the earlier M10 work. [`M10_EXIT_CRITERIA.md`](M10_EXIT_CRITERIA.md) holds the current criteria, verdicts, and limits.
+
 **Status:** In progress — Linux PDF/Office/TXT/CSV parser and transformation containment, and persistent/staging logical quotas have CI evidence; broader M10 and production acceptance remain open
 
 **Code-bearing baseline:** `main` at PR #33 merge commit `b2ceaedc7bff3487f9b25e5730f61e2dad90dbbd`; PRs #28–#29 were documentation-only
@@ -16,7 +18,7 @@
 | Observability | Request IDs, allowlisted structured logs, sanitized API errors, separate liveness/readiness, authenticated aggregate metrics | Retained; no sensitive fields were added to responses or logs. |
 | Request-body size | No pre-parser ASGI bound; endpoint file-size checks could occur after multipart spooling | Fixed with declared-length rejection and streamed-byte counting. |
 
-No additional API rate limiter or monitoring service was introduced. PDF, DOCX, XLSX, TXT, CSV, and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes; TXT controls passed PR #31 and CSV controls passed PR #33 main CI run `51809299275`. The persistent-object migration and PostgreSQL advisory reservations enforce logical project, aggregate-persistent, and aggregate-staging caps. None enforces physical host-volume or multipart/tmp-file usage. This does not claim complete application isolation or container-escape resistance.
+PDF, DOCX, XLSX, TXT, CSV, and registered deterministic transformations use Linux Landlock, seccomp, and operating-system resource limits in killable child processes; TXT controls passed PR #31 and CSV controls passed PR #33 main CI run `51809299275`. The persistent-object migration and PostgreSQL advisory reservations enforce logical project, aggregate-persistent, and aggregate-staging caps. None enforces physical host-volume usage; later free-space checks refuse writes that a volume has no room for. This does not claim complete application isolation or container-escape resistance.
 
 ## Security boundaries and configuration
 
@@ -197,7 +199,7 @@ Severity reflects the current bounded local application design, not a production
 
 - **Critical: none identified.**
 - **High: none identified.**
-- **Medium:** The Linux sandbox covers PDF, DOCX, XLSX, TXT, CSV, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project, aggregate persistent, and staging logical quotas are implemented; aggregate physical staging/tmp-volume quotas, automated cleanup/reconciliation schedules, and malware scanning are not.
-- **Low:** No global per-user/API rate limiter beyond existing authentication/admission controls; no representative performance/load benchmark.
+- **Medium:** The Linux sandbox covers PDF, DOCX, XLSX, TXT, CSV, and registered deterministic transformations, but does not provide a separate user namespace/container or container-escape certification. Project, aggregate persistent, and staging logical quotas are implemented; a hard size for the storage, staging, and temporary volumes is not. M2 added malware scanning and scheduled cleanup and reconciliation.
+- **Low:** The load test covers small synthetic files on one machine, not production capacity.
 
 These limitations do not weaken the existing deterministic processing, tenant isolation, or database-backed lifecycle guarantees. Linux CI has demonstrated the PDF, Office, TXT, CSV, and registered-transformation per-process kernel controls. Production-host behavior, aggregate staging/volume capacity, and deployment configuration remain unverified. Deployments processing hostile files at scale must maintain finite host and temporary-storage quotas and operational malware/retention policies before production exposure.

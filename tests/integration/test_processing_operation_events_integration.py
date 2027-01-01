@@ -445,7 +445,7 @@ async def test_history_outlives_the_operation_file_project_and_user(tmp_path: Pa
         recorded = await events_of(operation_id)
 
         async with AsyncSessionFactory() as session:
-            purge_id = (await request_file_deletion(session, asset_id)).id
+            purge_id = (await request_file_deletion(session, asset_id, actor_user_id=uuid4())).id
             await session.commit()
         async with AsyncSessionFactory() as session:
             claim = await claim_next_processing_operation(

@@ -9,10 +9,12 @@ from backend.app.models.enums import (
     ProcessingOperationStatus,
     ProcessingOperationType,
     ProjectStatus,
+    SecurityAuditAction,
 )
 from backend.app.models.processing_operation import ProcessingOperation
 from backend.app.models.project import Project
 from backend.app.models.reconstruction import ModernizationRun
+from backend.app.services.security_audit import record_user_action
 
 PROJECT_PURGE_OPERATION_KEY = "parent-project-purge-v1"
 
@@ -29,7 +31,9 @@ class ProjectDeletionIntegrityError(ProjectDeletionError):
     """The project tombstone has no matching durable purge operation."""
 
 
-async def request_project_deletion(session: AsyncSession, project_id: UUID) -> ProcessingOperation:
+async def request_project_deletion(
+    session: AsyncSession, project_id: UUID, *, actor_user_id: UUID
+) -> ProcessingOperation:
     """Tombstone a project and enqueue its idempotent purge operation atomically."""
 
     if session.in_transaction():
@@ -115,5 +119,12 @@ async def request_project_deletion(session: AsyncSession, project_id: UUID) -> P
         session.add(operation)
         project.status = ProjectStatus.DELETING
         project.deletion_started_at = func.clock_timestamp()
+        record_user_action(
+            session,
+            SecurityAuditAction.PROJECT_DELETION_REQUESTED,
+            actor_user_id=actor_user_id,
+            workspace_id=project.workspace_id,
+            project_id=project_id,
+        )
         await session.flush()
         return operation

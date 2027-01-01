@@ -6,13 +6,14 @@ from pydantic import BaseModel, Field, field_validator
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from backend.app.core.auth import get_auth_db_session, normalize_email
+from backend.app.core.auth import get_auth_db_session, get_current_user, normalize_email
 from backend.app.core.authorization import require_workspace_manager
 from backend.app.db.session import get_db_session
-from backend.app.models.enums import WorkspaceRole
+from backend.app.models.enums import SecurityAuditAction, WorkspaceRole
 from backend.app.models.user import User
 from backend.app.models.workspace import Workspace
 from backend.app.models.workspace_membership import WorkspaceMembership
+from backend.app.services.security_audit import record_user_action
 
 router = APIRouter(tags=["Workspace Memberships"])
 
@@ -64,6 +65,7 @@ async def add_workspace_member(
     workspace_id: UUID,
     request: CreateWorkspaceMembershipRequest,
     manager_role: Annotated[WorkspaceRole, Depends(require_workspace_manager)],
+    actor: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> WorkspaceMemberResponse:
     if manager_role == WorkspaceRole.ADMIN and request.role in {
@@ -100,6 +102,14 @@ async def add_workspace_member(
             role=request.role,
         )
         session.add(membership)
+        record_user_action(
+            session,
+            SecurityAuditAction.WORKSPACE_MEMBER_ADDED,
+            actor_user_id=actor.id,
+            workspace_id=workspace_id,
+            target_user_id=user.id,
+            new_role=request.role,
+        )
         await session.flush()
         response = WorkspaceMemberResponse(
             id=membership.id,
@@ -119,6 +129,7 @@ async def update_workspace_member(
     membership_id: UUID,
     request: UpdateWorkspaceMembershipRequest,
     manager_role: Annotated[WorkspaceRole, Depends(require_workspace_manager)],
+    actor: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> WorkspaceMemberResponse:
     async with session.begin():
@@ -153,6 +164,16 @@ async def update_workspace_member(
             )
             if owner_count is not None and owner_count <= 1:
                 raise HTTPException(status_code=409, detail="A workspace must retain an owner.")
+        if membership.role != request.role:
+            record_user_action(
+                session,
+                SecurityAuditAction.WORKSPACE_MEMBER_ROLE_CHANGED,
+                actor_user_id=actor.id,
+                workspace_id=workspace_id,
+                target_user_id=membership.user_id,
+                previous_role=membership.role,
+                new_role=request.role,
+            )
         membership.role = request.role
         user = await session.get(User, membership.user_id)
         if user is None:
@@ -173,6 +194,7 @@ async def remove_workspace_member(
     workspace_id: UUID,
     membership_id: UUID,
     manager_role: Annotated[WorkspaceRole, Depends(require_workspace_manager)],
+    actor: Annotated[User, Depends(get_current_user)],
     session: Annotated[AsyncSession, Depends(get_db_session)],
 ) -> Response:
     async with session.begin():
@@ -202,5 +224,13 @@ async def remove_workspace_member(
             )
             if owner_count is not None and owner_count <= 1:
                 raise HTTPException(status_code=409, detail="A workspace must retain an owner.")
+        record_user_action(
+            session,
+            SecurityAuditAction.WORKSPACE_MEMBER_REMOVED,
+            actor_user_id=actor.id,
+            workspace_id=workspace_id,
+            target_user_id=membership.user_id,
+            previous_role=membership.role,
+        )
         await session.delete(membership)
     return Response(status_code=status.HTTP_204_NO_CONTENT)

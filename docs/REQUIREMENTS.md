@@ -192,7 +192,7 @@ It records the intended system behavior and distinguishes implemented capabiliti
 | NFR-032 | Large workloads shall support background processing. | Implemented through the PostgreSQL-backed processing worker |
 | NFR-033 | Database transactions shall not remain open during long-running file extraction. | Implemented in PDF, DOCX, and XLSX asset processing workflows |
 | NFR-034 | Ordinary API request bodies shall be bounded before application parsing. | Implemented; 1 MiB default, configurable up to 16 MiB |
-| NFR-035 | Upload request bodies shall be bounded before multipart parsing while allowing configured file bytes plus bounded multipart overhead. | Implemented in ASGI middleware; parser and per-file validation limits remain separate |
+| NFR-035 | Upload request bodies shall be bounded before multipart parsing while allowing configured file bytes plus bounded multipart overhead. | Implemented in ASGI middleware; parser and per-file validation limits remain separate. Bodies that stall or trickle are refused |
 
 ### 4.5 Testability
 

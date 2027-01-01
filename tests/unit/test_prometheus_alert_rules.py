@@ -39,6 +39,8 @@ def exported_metrics() -> dict[str, set[str]]:
                 "oldest_pending_age_seconds": None,
             },
             "discarded_registration_objects": 0,
+            "volumes": {"storage": {"total_bytes": 1000, "free_bytes": 400, "reserve_bytes": 100}},
+            "transfers": {"download": {"active": 0, "limit": 12}},
             "storage_reconciliation": {"last_run_age_seconds": None, "open_findings": {}},
             "worker_processes": {"by_type": {kind.value: worker for kind in WorkerType}},
         }
