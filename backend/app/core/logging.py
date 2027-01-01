@@ -13,6 +13,7 @@ _EVENT_PATTERN = re.compile(r"[a-z][a-z0-9_]{0,79}\Z")
 _SAFE_EVENTS = frozenset(
     {
         "administration_actor_missing",
+        "api_rate_limit_clock_changed",
         "api_rate_limit_degraded",
         "api_rate_limit_lease_failed",
         "api_rate_limit_restored",

@@ -18,7 +18,7 @@ M10 keeps one user, one hostile file, or one failed dependency from taking the s
 - **PASS** means that the requirement is implemented and every listed test passes in CI on the commit under review. A skipped, missing, or failing test removes the PASS.
 - **PARTIAL** means that a named part has no evidence.
 - **NOT VERIFIED** means that nobody has carried out the check.
-- The verdicts below are those of the implementer. The first independent review, of commit `ddb8e13`, rated criteria 2, 3, 4, and 8 as PARTIAL. The second, of commit `727ad9b`, found that the processes together could exceed a rate limit after a Redis outage. Both were corrected and need a new independent review.
+- The verdicts below are those of the implementer. The first independent review, of commit `ddb8e13`, rated criteria 2, 3, 4, and 8 as PARTIAL. The second, of commit `727ad9b`, found that the processes together could exceed a rate limit after a Redis outage. The third, of commit `e95bc7f`, found the same if the clock of Redis is set back, and that a replaced process counted alone too early. All were corrected and need a new independent review.
 - M10 stays **PARTIAL** until the change is reviewed independently and merged, CI passes on the merge commit, and the owner accepts the milestone, including how to treat criteria 11, 12, and 13.
 
 ## Criteria
@@ -28,7 +28,7 @@ Services are in `backend/app/services/`, core modules in `backend/app/core/`, an
 | # | Requirement | Verdict | Implementation | Tests |
 |---|---|---|---|---|
 | 1 | **Request bodies.** Every body is bounded before it is parsed. A body that stalls or trickles is refused with `408`, so it cannot hold an upload slot. | PASS | `request_body_limit.py` | All of `unit/test_request_body_limit.py`; phase *slow uploads* of the load test |
-| 2 | **Rate limits.** Each signed-in user, and each source address without a valid token, has a limit for reads, writes, and uploads that all API processes share through Redis. A refused request gets `429` with `Retry-After` and is not executed. While Redis is down, and until every window counted without it has ended, each process enforces its share of the limit, never drops an active count, and refuses new identities when its memory for counts is full. [Rate limits without Redis](#rate-limits-without-redis) states the exact guarantee. | PASS | `rate_limit.py`, `redis.py`, setting `API_RATE_LIMIT_PROCESS_COUNT` | All of `unit/test_rate_limit.py` and `integration/test_rate_limit_integration.py`, which cuts two operating-system processes off a real Redis, reconnects them, and sends all later requests through one of them; phases *request flood* and *Redis outage* |
+| 2 | **Rate limits.** Each signed-in user, and each source address without a valid token, has a limit for reads, writes, and uploads that all API processes share through Redis. A refused request gets `429` with `Retry-After` and is not executed. While Redis is down, and until every window counted without it has ended, each process enforces its share of the limit, never drops an active count, and refuses new identities when its memory for counts is full. [Rate limits without Redis](#rate-limits-without-redis) states the exact guarantee. | PASS for the guarantee as written. Its exception for replaced processes needs the owner's approval. | `rate_limit.py`, `redis.py`, setting `API_RATE_LIMIT_PROCESS_COUNT` | All of `unit/test_rate_limit.py` and `integration/test_rate_limit_integration.py`, which cuts two operating-system processes off a real Redis, reconnects them, and sends all later requests through one of them. The unit tests change separate simulated clocks of Redis and of each process; phases *request flood* and *Redis outage* |
 | 3 | **Concurrent transfers.** Each API process limits simultaneous uploads and downloads, and one user cannot hold all of them. The download limit covers original files, transformation results, reconstruction archives, and output packages. A slot is released after an error, a cancellation, or a disconnect. Authentication, the role, and free space are checked before an upload's body is read. Archives are streamed from disk. Nginx response temporary-file spooling is disabled; bounded in-memory response buffering remains enabled. | PASS | `transfer_admission.py`, `upload_admission.py`, `request_paths.py`, `temporary_download.py`, `backend/app/api/reconstruction.py`, `infrastructure/docker/nginx.conf` | All of `unit/test_upload_admission.py`, `unit/test_download_admission.py`, and `integration/test_download_admission_integration.py`; `scripts/verify_proxy_downloads.py` with slow clients through the real Nginx, in the CI job `Authenticated browser E2E`. This script downloads an original file. Archive downloads are tested inside the test process, not through Nginx |
 | 4 | **Disk and temporary storage.** A write that would use the reserve of the storage, staging, or temporary volume is refused before it starts. A volume that fills during a write leaves no partial object. Uploads get `507`. A registration waits without using up attempts, and processing is retried. An operator can retry file processing that ran out of attempts, but only once the storage volume and every live processing worker report free space. While storage is full, reads and deletions still work. | PASS | `disk_capacity.py`, `backend/app/storage/local.py`, `backend/app/staging/local.py`, `file_registration_worker.py`, `processing_operation_executor.py`, `processing_operations_admin.py`, migration `f3a9c15d7e20` | All of `unit/test_disk_capacity.py`; `unit/test_full_volume.py` on a file system that is really full; all of `integration/test_exhausted_storage_recovery_integration.py`; `test_file_waits_for_storage_space_without_using_up_its_attempts` in `integration/test_file_registration_worker_integration.py`; `test_worker_retries_after_a_full_disk_and_completes` in `integration/test_processing_operation_worker_failure_integration.py` |
 | 5 | **Logical quotas.** Project, total, and staging quotas are reserved in PostgreSQL, also by concurrent writers. | PASS | `project_storage_quota.py`, `staging_quota.py`, `storage_write_intents.py` | `test_concurrent_admissions_cannot_exceed_project_storage_quota`, `test_concurrent_admissions_cannot_exceed_global_storage_quota`, and `test_concurrent_staging_reservations_cannot_exceed_global_staging_quota` in `integration/test_file_registration_admission_integration.py`; all of `integration/test_registration_quota_lifecycle_integration.py` |
@@ -44,7 +44,8 @@ Services are in `backend/app/services/`, core modules in `backend/app/core/`, an
 ## Design decisions
 
 - **Redis counts, but PostgreSQL decides.** Rate limits are not durable state, so Redis holds them. If Redis fails, each API process counts on its own and asks Redis again after 5 seconds. Login attempts still fail closed, as before.
-- **Leases instead of reports.** After an outage, a process could publish what it had admitted, but the others could not know whether a report is still missing. A lease that ends by itself needs no message from a process that is idle, cut off, or dead.
+- **Leases instead of reports.** After an outage, a process could publish what it had admitted, but the others could not know whether a report is still missing. A promise that ends by itself needs no message from a process that is idle, cut off, or dead.
+- **Echoes instead of expiry times in Redis.** An expiry time, also that of a Redis key, is a wall-clock time. If the clock is set back, Redis keeps a lease that its owner regards as ended. An echo of the reader's own timestamp needs no common clock.
 - **A process that cannot count refuses.** Admitting an identity without a count would leave it without a limit. Signed-in users and anonymous sources are counted separately, so a flood of anonymous sources does not use the space of users.
 - **Downloads release the database first.** A slow client would otherwise hold a database connection for as long as it reads.
 - **A full disk is proven, not assumed, to be resolved.** Each processing worker reports with its heartbeat whether its volumes have free space, because the API cannot see a worker's temporary volume.
@@ -74,29 +75,42 @@ The API processes work in one of two modes:
 - **Shared:** the count in Redis decides. A client may use the whole limit through any process.
 - **Split:** each process admits at most its share, which is the limit divided by `API_RATE_LIMIT_PROCESS_COUNT`. All processes together then stay within the limit without knowing about each other. While Redis answers, the count in Redis must also be within the limit.
 
-A count in Redis is complete only if no process counts alone. Each process therefore renews a lease of 3 seconds in Redis, which promises that it does not. Redis checks all leases in the same step in which it counts a request, and the shared mode needs the leases of all processes:
+A count in Redis is complete only if no process counts alone. The shared mode therefore needs a promise of every other process that it does not. The promises do not rely on the clock of Redis, because Redis ends its keys by a wall clock that can be changed:
 
-1. A process that loses Redis tries again until its lease has ended, and only then counts alone. The others are then in the split mode too.
-2. A process that has counted alone takes a new lease only after 60 seconds without doing so, when all those windows have ended. It does not have to report its counts, so it does not matter whether it gets another request, is still cut off, or has crashed.
-3. A new process takes its first lease after 60 seconds, because the process that it replaces may have counted alone.
+1. Twice a second, each process publishes a beat in Redis: the time on its own steady clock, which only measures elapsed time.
+2. The other processes echo the beat. With the echo, a process promises not to count alone for 4 seconds from then on.
+3. An echo cannot be older than its beat. The process that sent the beat therefore knows from its own clock how long the promise lasts at least, and trusts it for 2.8 seconds after the beat. An echo that arrives late is an echo of an old beat, so it proves nothing.
+4. A process that loses Redis tries again until its own last promise has ended, and only then counts alone. Nobody trusts its promises by then, so the others are in the split mode too.
+5. A process that has counted alone promises again only after 60 seconds without doing so, when all those windows have ended. It does not have to report its counts, so it does not matter whether it gets another request, is still cut off, or has crashed.
+6. A new process waits 4 seconds before it counts alone, because others may still trust the process that it replaces. It promises nothing for 60 seconds, because that process may have counted alone.
 
-A single process, the default, needs no lease.
+A single process, the default, needs no promises.
 
-**Guaranteed, if the setting is not lower than the real number of API processes:**
+**If the clock of Redis changes.** Redis also ends the windows by its wall clock, and returns its time with every count. Each process compares how far that clock and its own have advanced:
 
-- In a window of the split mode, all processes together admit at most the limit. This also holds after Redis returns, however the requests are distributed, and when only some processes lose Redis.
+- **Set back:** a window in Redis would last longer. It is shortened to at most 60 seconds, and its count stays.
+- **Moved forward:** Redis may have dropped counts too early. A process that notices this, with a request at the latest, uses the split mode for one window, starting from the last count that it has seen.
+- **Paused process:** a process that stood still could trust a promise that is over. For it, the clock of Redis seems to have moved forward, so it also uses the split mode.
+- **Unclear:** if an answer takes more than half a second, the comparison is not exact enough, and the split mode applies to this request.
+
+Changes of up to 1 second, and slow corrections of up to 0.1 percent as made by NTP, are not reported. They can shorten a window by about a second. Every larger change is logged as `api_rate_limit_clock_changed`.
+
+**Guaranteed, if the setting is not lower than the real number of API processes, and no process is replaced before the windows that it counted alone have ended:**
+
+- In a window of the split mode, all processes together admit at most the limit. This also holds after Redis returns, however the requests are distributed, when only some processes lose Redis, and when the clock of Redis changes.
 - In the window in which the split mode starts, they admit at most the limit once more.
 - An active count is never dropped. Each process remembers up to 10,000 identities for each kind of request. A new identity beyond that gets `429`, and the log contains `rate_limit_capacity_exhausted`.
 
 **Costs and limits:**
 
-- When Redis fails, requests can wait up to 3 seconds, or 6 if Redis still renews leases but cannot count. With one process, they do not wait.
-- With several processes, the split mode lasts for about one minute after an outage and after each start of a process. It lasts for as long as a process is missing or the setting is higher than the real number. A client whose requests all reach one process then gets only that process's share.
+- **Replaced processes.** A process that stops loses the counts that only it had. If it is replaced within 60 seconds after it counted alone, the new process can admit its share once more, for each such restart. This applies while Redis is unavailable, and also if Redis has returned in the meantime.
+- When Redis fails, requests can wait up to 4 seconds, or 8 if promises still work but Redis cannot count. With one process, they do not wait.
+- With several processes, the split mode lasts for about one minute after an outage, after a change of the Redis clock, and after each start of a process. It lasts for as long as a process is missing or the setting is higher than the real number. A client whose requests all reach one process then gets only that process's share.
 - Refused requests also count in Redis, so a client that continues to send during the recovery can be refused until the window in Redis ends too.
 - If the setting is too low, the processes together admit more than the limit.
-- A process that is restarted while Redis is still unavailable has lost its own counts, so it can admit its share once more.
+- The steady clocks of the API processes must run at the same speed, which every normal system clock does far better than needed here. A paused process is not noticed if the clock of Redis is set back at the same time by about the length of the pause.
 - A flood from more than 10,000 anonymous addresses in the split mode also blocks new anonymous clients, and therefore new logins, until older windows end. Signed-in users are not affected.
-- If Redis loses its data, windows start again from zero. If the clock of Redis is set back, leases last longer by that time.
+- If Redis loses its data, windows start again from zero.
 
 ## What the audit trail protects against
 

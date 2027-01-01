@@ -12,7 +12,9 @@ import pytest
 from backend.app.core.auth import create_access_token
 from backend.app.core.logging import JsonFormatter, RequestContextFilter
 from backend.app.core.rate_limit import (
-    _LEASE_SCRIPT,
+    _BEAT_SCRIPT,
+    _ECHO_SCRIPT,
+    _HIT_SCRIPT,
     ApiRateLimiter,
     ApiRateLimitMiddleware,
     LocalWindowCounter,
@@ -29,7 +31,8 @@ _USER = RequestIdentity("user:1", UUID(int=1))
 
 
 class _Clock:
-    now = 1000.0
+    def __init__(self, now: float = 1000.0) -> None:
+        self.now = now
 
     def __call__(self) -> float:
         return self.now
@@ -46,28 +49,38 @@ def _limiter(redis: Any, clock: _Clock, limit: int = 2, **options: Any) -> ApiRa
 
 
 class _SharedRedis:
-    """One Redis with its own clock. Each process can be cut off, and the data stays."""
+    """One Redis with a clock of its own. The data stays when a process is cut off."""
 
-    def __init__(self, clock: _Clock) -> None:
-        self.clock = clock
+    def __init__(self) -> None:
+        self.clock = _Clock(1_800_000_000.0)
         self.windows: dict[str, tuple[float, int]] = {}
-        self.leases: dict[str, float] = {}
+        self.beats: dict[str, str] = {}
+        self.echoes: dict[str, dict[str, str]] = {}
 
-    def now_ms(self) -> int:
-        return round((self.clock.now + 5_000_000) * 1000)
-
-    def execute(self, script: str, *arguments: str) -> list[int]:
-        if script == _LEASE_SCRIPT:
-            _, process_id, ends_at_ms = arguments
-            self.leases[process_id] = int(ends_at_ms)
-            return [1]
-        key, _, window_ms = arguments
+    def execute(self, script: str, keys: int, *arguments: str) -> Any:
+        now = self.clock.now
+        if script == _BEAT_SCRIPT:
+            _, _, echoes_key, process_id, beat, _ = arguments
+            self.beats[process_id] = beat
+            return [round(now * 1000), _flat(self.beats), _flat(self.echoes.get(echoes_key, {}))]
+        if script == _ECHO_SCRIPT:
+            process_id = arguments[keys]
+            for key, beat in zip(arguments[:keys], arguments[keys + 2 :], strict=True):
+                self.echoes.setdefault(key, {})[process_id] = beat
+            return 1
+        assert script == _HIT_SCRIPT
+        key, window_ms = arguments
+        window = int(window_ms) / 1000
         ends_at, count = self.windows.get(key, (0.0, 0))
-        if ends_at <= self.clock.now:
-            ends_at, count = self.clock.now + int(window_ms) / 1000, 0
+        if ends_at <= now:
+            ends_at, count = now + window, 0
+        ends_at = min(ends_at, now + window)
         self.windows[key] = (ends_at, count + 1)
-        live = sum(ends_at_ms > self.now_ms() for ends_at_ms in self.leases.values())
-        return [count + 1, round((ends_at - self.clock.now) * 1000), live]
+        return [count + 1, round((ends_at - now) * 1000), round(now * 1000)]
+
+
+def _flat(values: dict[str, str]) -> list[str]:
+    return [item for pair in values.items() for item in pair]
 
 
 class _Connection:
@@ -75,50 +88,78 @@ class _Connection:
         self.redis = redis
         self.is_up = True
         self.can_count = True
-        # Set to a list to keep lease commands for later, as a paused Redis does.
-        self.delayed: list[tuple[str, ...]] | None = None
+        # Set to a list to keep echoes for later, as a paused Redis does.
+        self.delayed: list[tuple[Any, ...]] | None = None
 
-    async def _reach(self) -> None:
+    async def eval(self, script: str, keys: int, *arguments: str) -> Any:
         await asyncio.sleep(0)
         if not self.is_up:
             raise ConnectionError("redis is down")
-
-    async def time(self) -> tuple[int, int]:
-        await self._reach()
-        return divmod(self.redis.now_ms() * 1000, 1_000_000)
-
-    async def eval(self, script: str, _keys: int, *arguments: str) -> list[int]:
-        await self._reach()
-        if script == _LEASE_SCRIPT and self.delayed is not None:
-            self.delayed.append((script, *arguments))
+        if script == _ECHO_SCRIPT and self.delayed is not None:
+            self.delayed.append((script, keys, *arguments))
             raise TimeoutError
-        if script != _LEASE_SCRIPT and not self.can_count:
+        if script == _HIT_SCRIPT and not self.can_count:
             raise ConnectionError("out of memory")
-        return self.redis.execute(script, *arguments)
+        return self.redis.execute(script, keys, *arguments)
 
 
 class _Fleet:
-    """Several API processes with one limit of 20."""
+    """Several API processes with one limit of 20.
+
+    Redis and every process have separate clocks with different times. They advance together, but
+    a test can change each one alone.
+    """
 
     def __init__(self, processes: int = 2, limit: int = 20) -> None:
-        self.clock = _Clock()
-        self.redis = _SharedRedis(self.clock)
+        self.limit = limit
+        self.elapsed = 0.0
+        self.redis = _SharedRedis()
         self.links = [_Connection(self.redis) for _ in range(processes)]
-        self.limiters = [
-            _limiter(link, self.clock, limit, process_count=processes) for link in self.links
-        ]
+        self.clocks = [_Clock(1000.0 * (index + 1)) for index in range(processes)]
+        self.paused: set[int] = set()
+        self.limiters = [self._start(index) for index in range(processes)]
+
+    def _start(self, index: int) -> ApiRateLimiter:
+        return _limiter(
+            self.links[index],
+            self.clocks[index],
+            self.limit,
+            process_count=len(self.links),
+            sleep=self.sleep,
+        )
+
+    def replace(self, index: int) -> None:
+        """Start a new process on another machine after the old one has died."""
+
+        self.links[index] = _Connection(self.redis)
+        self.clocks[index] = _Clock(7.0)
+        self.limiters[index] = self._start(index)
+
+    def advance(self, seconds: float) -> None:
+        self.elapsed += seconds
+        self.redis.clock.now += seconds
+        for index, clock in enumerate(self.clocks):
+            if index not in self.paused:
+                clock.now += seconds
+
+    async def sleep(self, seconds: float) -> None:
+        wake_at = self.elapsed + seconds
+        await asyncio.sleep(0)
+        if wake_at > self.elapsed:
+            self.advance(wake_at - self.elapsed)
 
     async def beat(self) -> None:
-        for limiter in self.limiters:
-            with suppress(ConnectionError, TimeoutError):
-                await limiter._renew_lease()
+        for index, limiter in enumerate(self.limiters):
+            if len(self.links) > 1 and index not in self.paused:
+                with suppress(ConnectionError, TimeoutError):
+                    await limiter._renew_lease()
 
     async def wait(self, seconds: float) -> None:
-        """Let time pass while every process renews its lease each second."""
+        """Let time pass while every process renews its lease twice a second."""
 
-        end = self.clock.now + seconds
-        while self.clock.now < end:
-            self.clock.now = min(end, self.clock.now + 1)
+        end = self.elapsed + seconds
+        while self.elapsed < end - 1e-6:
+            self.advance(min(0.5, end - self.elapsed))
             await self.beat()
 
     def set_redis(self, is_up: bool, processes: Sequence[int] | None = None) -> None:
@@ -307,10 +348,10 @@ async def test_instances_together_stay_within_the_limit_during_an_outage() -> No
     fleet.set_redis(False)
 
     assert await _admitted(fleet.limiters, 400) == 20
-    fleet.clock.now += 61
+    fleet.advance(61)
     assert await _admitted(fleet.limiters, 400) == 20
     # One instance alone enforces only its share.
-    fleet.clock.now += 61
+    fleet.advance(61)
     assert await fleet.admitted(0, 400) == 5
 
 
@@ -321,7 +362,7 @@ async def test_an_outage_does_not_reset_an_identity_that_used_up_its_limit() -> 
 
     fleet.set_redis(False)
     assert await _admitted(fleet.limiters, 100) == 0
-    fleet.clock.now += 61
+    fleet.advance(61)
     assert await _admitted(fleet.limiters, 100) == 20
 
 
@@ -340,11 +381,11 @@ async def test_a_single_process_keeps_its_local_count_after_an_outage() -> None:
     fleet.set_redis(False)
     for _ in range(3):
         assert await fleet.admitted(0, 2) == 2
-        fleet.clock.now += 6
+        fleet.advance(6)
     fleet.set_redis(True)
 
     assert await fleet.admitted(0, 100) == 14
-    fleet.clock.now += 61
+    fleet.advance(61)
     assert await fleet.admitted(0, 100) == 20
 
 
@@ -383,9 +424,10 @@ async def test_a_process_that_never_noticed_the_outage_of_another_one_respects_i
     fleet.set_redis(False, [1])
 
     # The first request waits until the others must know that this process counts alone.
-    lease_ends_at = fleet.limiters[1]._lease_ends_at
+    promised_for = fleet.limiters[1]._lease_ends_at - fleet.clocks[1].now
+    started = fleet.elapsed
     assert await fleet.admitted(1, 100) == 10
-    assert fleet.clock.now >= lease_ends_at > 0
+    assert fleet.elapsed - started >= promised_for - 0.001 > 3
     assert await fleet.admitted(0, 100) == 10
 
     fleet.set_redis(True)
@@ -409,7 +451,7 @@ async def test_a_replaced_process_is_trusted_only_after_a_window() -> None:
     await fleet.wait(61)
     fleet.set_redis(False)
     assert await fleet.admitted(1, 100) == 10
-    fleet.limiters[1] = _limiter(fleet.links[1], fleet.clock, 20, process_count=2)
+    fleet.replace(1)
     fleet.set_redis(True)
 
     await fleet.wait(50)
@@ -430,6 +472,7 @@ async def test_a_lease_that_redis_executes_late_does_not_count() -> None:
     assert link.delayed
     for command in link.delayed:
         fleet.redis.execute(*command)
+    await fleet.limiters[0]._renew_lease()
     assert await fleet.admitted(0, 100) == 10
 
 
@@ -439,7 +482,7 @@ async def test_a_short_interruption_does_not_split_the_limit() -> None:
     fleet.set_redis(False)
 
     async def sleep(seconds: float) -> None:
-        await fleet.clock.sleep(seconds)
+        await fleet.sleep(seconds)
         fleet.set_redis(True)
 
     fleet.limiters[0]._sleep = sleep
@@ -452,15 +495,15 @@ async def test_a_renewed_lease_ends_the_pause_after_a_failure() -> None:
     await fleet.wait(61)
     fleet.set_redis(False)
     assert await fleet.admitted(0, 100) == 10
-    fleet.clock.now += 59
+    fleet.advance(59)
     # This refused request finds Redis still unavailable, so it starts a new pause.
     assert await fleet.admitted(0, 1) == 0
     fleet.set_redis(True)
     await fleet.wait(1)
 
-    started = fleet.clock.now
+    started = fleet.elapsed
     assert await fleet.admitted(0, 100) == 20
-    assert fleet.clock.now == started
+    assert fleet.elapsed == started
 
 
 async def test_a_redis_that_renews_leases_but_cannot_count_does_not_block_requests() -> None:
@@ -469,13 +512,13 @@ async def test_a_redis_that_renews_leases_but_cannot_count_does_not_block_reques
     fleet.links[1].can_count = False
 
     async def sleep(seconds: float) -> None:
-        await fleet.clock.sleep(seconds)
+        await fleet.sleep(seconds)
         await fleet.beat()
 
     fleet.limiters[1]._sleep = sleep
-    started = fleet.clock.now
+    started = fleet.elapsed
     assert await fleet.admitted(1, 100) == 10
-    assert fleet.clock.now - started <= 2 * 3 + 0.5
+    assert fleet.elapsed - started <= 2 * 4 + 0.5
     assert await fleet.admitted(0, 100) == 10
 
 
@@ -489,9 +532,9 @@ async def test_random_outages_and_recoveries_never_exceed_the_limit(seed: int) -
     fleet.set_redis(False)
     total = await fleet.admitted(0, 1) + await fleet.admitted(1, 1)
     assert total == 2
-    end = fleet.clock.now + 50
+    end = fleet.elapsed + 50
 
-    while fleet.clock.now < end:
+    while fleet.elapsed < end:
         fleet.set_redis(choose.random() < 0.6, [choose.randrange(2)])
         requests = [choose.randrange(8), choose.choice([0, choose.randrange(8)])]
         total += sum(
@@ -503,6 +546,183 @@ async def test_random_outages_and_recoveries_never_exceed_the_limit(seed: int) -
     fleet.set_redis(True)
     await fleet.wait(130)
     assert await fleet.admitted(0, 100) == 20
+
+
+@pytest.mark.parametrize("step", [-3600, -61, -5, 5, 61, 3600])
+async def test_a_changed_redis_clock_does_not_break_the_limit(step: float) -> None:
+    """One process is cut off while the clock of Redis is wrong. Only that clock is changed."""
+
+    fleet = _Fleet()
+    await fleet.wait(61)
+    fleet.redis.clock.now += step
+    fleet.set_redis(False, [1])
+    # Longer than the lease on the clock of the process that is cut off.
+    await fleet.wait(5)
+
+    for _ in range(5):
+        assert await fleet.admitted(1, 100) == 10
+        assert await fleet.admitted(0, 100) == 10
+        await fleet.wait(61)
+
+    fleet.set_redis(True)
+    await fleet.wait(130)
+    assert await fleet.admitted(0, 100) == 20
+
+
+async def test_a_request_right_after_the_lease_respects_the_limit_with_a_late_redis_clock() -> None:
+    """The first process gets its requests at the same moment as the one that counts alone."""
+
+    fleet = _Fleet()
+    await fleet.wait(61)
+    fleet.redis.clock.now -= 600
+    fleet.set_redis(False, [1])
+
+    # This waits for the end of the lease. The first process renews nothing meanwhile.
+    assert await fleet.admitted(1, 100) == 10
+    assert await fleet.admitted(0, 100) == 10
+
+
+async def test_a_redis_clock_that_is_set_back_does_not_extend_the_window() -> None:
+    fleet = _Fleet()
+    await fleet.wait(61)
+    assert await fleet.admitted(0, 100) == 20
+    fleet.redis.clock.now -= 3600
+
+    assert await fleet.limiters[0].retry_after(_USER, RequestClass.READ) == 60
+    await fleet.wait(61)
+    assert await fleet.admitted(0, 100) == 20
+
+
+@pytest.mark.parametrize("processes", [1, 2])
+async def test_a_redis_clock_that_jumps_ahead_does_not_renew_the_limit(
+    processes: int, caplog: pytest.LogCaptureFixture
+) -> None:
+    """Redis drops its counts, but each process still enforces its share."""
+
+    fleet = _Fleet(processes)
+    await fleet.wait(61)
+    assert await fleet.admitted(0, 100) == 20
+    with caplog.at_level(logging.WARNING):
+        for _ in range(5):
+            fleet.redis.clock.now += 3600
+            assert await _admitted(fleet.limiters[:1], 100) == 0
+    events = [getattr(record, "event", None) for record in caplog.records]
+    assert events.count("api_rate_limit_clock_changed") == 5
+
+    await fleet.wait(130)
+    assert await fleet.admitted(0, 100) == 20
+
+
+async def test_a_paused_process_does_not_rely_on_promises_that_are_over() -> None:
+    fleet = _Fleet()
+    await fleet.wait(61)
+    fleet.paused = {0}
+    fleet.set_redis(False, [1])
+    assert await fleet.admitted(1, 100) == 10
+    fleet.paused = set()
+
+    # On its own clock, no time has passed since the last promise.
+    assert fleet.clocks[0].now < fleet.limiters[0]._others_leased_until
+    assert await fleet.admitted(0, 100) == 10
+
+
+async def test_a_slow_correction_of_the_redis_clock_changes_nothing(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    fleet = _Fleet()
+    await fleet.wait(61)
+    with caplog.at_level(logging.INFO):
+        for _ in range(60):
+            # 0.05 percent, as fast as NTP corrects a clock.
+            fleet.redis.clock.now += 0.03
+            await fleet.wait(60)
+    assert not caplog.records
+    assert await fleet.admitted(0, 100) == 20
+
+
+async def test_a_replacement_waits_for_the_promise_of_the_process_that_it_replaces() -> None:
+    """The predecessor dies right after a promise, and its replacement never reaches Redis."""
+
+    fleet = _Fleet()
+    await fleet.wait(61)
+    fleet.replace(1)
+    fleet.set_redis(False, [1])
+    started = fleet.elapsed
+    first, second = fleet.limiters
+
+    # The other process still relies on the promise, so it may use the whole limit.
+    assert await first.retry_after(_USER, RequestClass.READ) is None
+    local_only = asyncio.create_task(second.retry_after(_USER, RequestClass.READ))
+    while not local_only.done():
+        promise_is_trusted = fleet.clocks[0].now < first._others_leased_until
+        await asyncio.sleep(0)
+        assert not (local_only.done() and promise_is_trusted)
+    assert await local_only is None
+    assert fleet.elapsed - started >= 4
+
+    # From its first request alone, both enforce only their share, in this and later windows.
+    assert await fleet.admitted(1, 100) == 9
+    assert await fleet.admitted(0, 100) == 9
+    for _ in range(3):
+        await fleet.wait(61)
+        assert await fleet.admitted(1, 100) == 10
+        assert await fleet.admitted(0, 100) == 10
+
+
+async def test_a_replacement_during_shared_counting_adds_at_most_its_share() -> None:
+    """The documented window in which the split mode starts."""
+
+    fleet = _Fleet()
+    await fleet.wait(61)
+    assert await fleet.admitted(0, 100) == 20
+    fleet.replace(1)
+    fleet.set_redis(False, [1])
+
+    assert await fleet.admitted(1, 100) == 10
+    assert await fleet.admitted(0, 100) == 0
+
+
+@pytest.mark.parametrize("redis_returns", [True, False])
+async def test_a_restart_forgets_what_the_process_counted_alone(redis_returns: bool) -> None:
+    """The documented exception: one more share for each restart, also if Redis is back."""
+
+    fleet = _Fleet()
+    await fleet.wait(61)
+    fleet.set_redis(False)
+    assert await _admitted(fleet.limiters, 100) == 20
+
+    fleet.replace(1)
+    fleet.set_redis(redis_returns)
+    assert await _admitted(fleet.limiters, 100) == 10
+    assert await _admitted(fleet.limiters, 100) == 0
+
+
+@pytest.mark.parametrize("seed", range(300))
+async def test_random_clock_changes_and_pauses_never_add_more_than_one_limit(seed: int) -> None:
+    """From shared counting on, within one window: the limit, and once more for the split."""
+
+    choose = random.Random(seed)
+    fleet = _Fleet()
+    await fleet.wait(61)
+    total = 0
+    end = fleet.elapsed + 45
+    while fleet.elapsed < end:
+        fleet.set_redis(choose.random() < 0.6, [choose.randrange(2)])
+        if choose.random() < 0.4:
+            fleet.redis.clock.now += choose.choice([-600, -61, -4, -0.9, 0.9, 4, 61, 600])
+        fleet.paused = {choose.randrange(2)} if choose.random() < 0.3 else set()
+        running = [index for index in range(2) if index not in fleet.paused]
+        admitted = [fleet.admitted(index, choose.randrange(25)) for index in running]
+        total += sum(await asyncio.gather(*admitted))
+        await fleet.wait(choose.choice([0, 1, 4, 6]) + choose.random())
+        assert total <= 40
+
+    # Later windows get the limit once, whoever can reach Redis.
+    fleet.paused = set()
+    fleet.set_redis(False, [1])
+    await fleet.wait(61)
+    fleet.redis.clock.now -= 600
+    assert await fleet.admitted(1, 100) + await fleet.admitted(0, 100) <= 20
 
 
 async def test_recovery_keeps_users_sources_and_classes_apart() -> None:
@@ -526,14 +746,14 @@ async def test_retry_after_names_the_end_of_the_window_that_refuses() -> None:
     fleet = _Fleet()
     fleet.set_redis(False)
     assert await fleet.admitted(0, 10) == 10
-    fleet.clock.now += 20.5
+    fleet.advance(20.5)
     assert await fleet.limiters[0].retry_after(_USER, RequestClass.READ) == 40
 
     fleet.set_redis(True)
-    fleet.clock.now += 6
+    fleet.advance(6)
     # The shared window started only now, but the share is free again when the old window ends.
     assert await fleet.limiters[0].retry_after(_USER, RequestClass.READ) == 34
-    fleet.clock.now += 34
+    fleet.advance(34)
     assert await fleet.limiters[0].retry_after(_USER, RequestClass.READ) is None
 
 

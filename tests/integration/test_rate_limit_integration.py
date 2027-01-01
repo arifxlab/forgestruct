@@ -5,7 +5,7 @@ import json
 import os
 import sys
 import time
-from collections.abc import AsyncGenerator, Awaitable, Coroutine
+from collections.abc import AsyncGenerator, Coroutine
 from contextlib import suppress
 from typing import Any, cast
 from urllib.parse import urlsplit
@@ -14,8 +14,10 @@ from uuid import uuid4
 import pytest
 import pytest_asyncio
 from backend.app.core.rate_limit import (
-    _LEASE_SCRIPT,
-    _LEASES_KEY,
+    _BEATS_KEY,
+    _ECHOES_KEY,
+    _KEY_PREFIX,
+    _SEEN_KEY,
     ApiRateLimiter,
     RequestClass,
     RequestIdentity,
@@ -45,7 +47,10 @@ async def _shared_limiters(redis: Redis, limit: int, count: int) -> list[ApiRate
     for limiter in limiters:
         # As if the process had already run for one window.
         limiter._uncounted_until = 0
-        await limiter._renew_lease()
+    # Publish, echo, and read the echoes.
+    for _ in range(2):
+        for limiter in limiters:
+            await limiter._renew_lease()
     return limiters
 
 
@@ -105,7 +110,7 @@ async def link() -> AsyncGenerator[_Link, None]:
 _WINDOW_SECONDS = 8
 _OPTIONS = {
     "window_seconds": _WINDOW_SECONDS,
-    "lease_seconds": 1.0,
+    "lease_seconds": 2.0,
     "redis_retry_seconds": 0.2,
 }
 
@@ -148,24 +153,31 @@ class _Process:
         await self._process.wait()
 
 
+async def _forget_processes(redis: Redis) -> None:
+    await redis.delete(_BEATS_KEY, _SEEN_KEY)
+
+
 async def _wait_until_shared(redis: Redis) -> None:
+    """Wait until both processes echo each other, and have had the time to read it."""
+
     async with asyncio.timeout(60):
         while True:
-            seconds, microseconds = await redis.time()
-            now_ms = int(seconds) * 1000 + int(microseconds) // 1000
-            if await redis.zcount(_LEASES_KEY, now_ms + 300, "+inf") == 2:
+            beats = await redis.hgetall(_BEATS_KEY)
+            echoes = [await redis.hlen(f"{_ECHOES_KEY}:{process}") for process in beats]
+            if echoes == [1, 1]:
+                await asyncio.sleep(1)
                 return
             await asyncio.sleep(0.05)
 
 
 @pytest_asyncio.fixture
 async def processes(redis: Redis, link: _Link) -> AsyncGenerator[list[_Process], None]:
-    await redis.delete(_LEASES_KEY)
+    await _forget_processes(redis)
     started = [await _Process.start(link.url) for _ in range(2)]
     yield started
     for process in started:
         await process.stop()
-    await redis.delete(_LEASES_KEY)
+    await _forget_processes(redis)
 
 
 @pytest.mark.parametrize(
@@ -215,7 +227,7 @@ async def test_two_processes_keep_one_limit_when_requests_return_through_one(
 
 async def test_processes_share_one_limit_even_when_requests_race(redis: Redis) -> None:
     identity = RequestIdentity(f"user:{uuid4()}", uuid4())
-    await redis.delete(_LEASES_KEY)
+    await _forget_processes(redis)
     processes = await _shared_limiters(redis, 20, 3)
 
     results = await asyncio.gather(
@@ -224,21 +236,52 @@ async def test_processes_share_one_limit_even_when_requests_race(redis: Redis) -
 
     assert results.count(None) == 20
     assert all(1 <= wait <= 60 for wait in results if wait is not None)
-    await redis.delete(_LEASES_KEY)
+    await _forget_processes(redis)
 
 
-async def test_a_lease_that_reaches_redis_too_late_has_already_ended(redis: Redis) -> None:
-    await redis.delete(_LEASES_KEY)
-    first, second = await _shared_limiters(redis, 20, 2)
+async def test_an_echo_of_an_old_beat_is_no_promise(redis: Redis) -> None:
+    await _forget_processes(redis)
+    first, _ = await _shared_limiters(redis, 20, 2)
     identity = RequestIdentity(f"user:{uuid4()}", uuid4())
-    seconds, _ = await redis.time()
-    late = str((int(seconds) - 1) * 1000)
-    await cast(Awaitable[Any], redis.eval(_LEASE_SCRIPT, 1, _LEASES_KEY, second._process_id, late))
+    echoes_key = f"{_ECHOES_KEY}:{first._process_id}"
+    [(other, beat)] = (await redis.hgetall(echoes_key)).items()
+    await redis.hset(echoes_key, other, str(int(beat) - 30_000))
+    await first._renew_lease()
 
     results = [await first.retry_after(identity, RequestClass.READ) for _ in range(30)]
 
     assert results.count(None) == 10
-    await redis.delete(_LEASES_KEY)
+    await _forget_processes(redis)
+
+
+async def test_a_window_from_before_the_redis_clock_was_set_back_ends_in_time(
+    redis: Redis,
+) -> None:
+    limiter = _limiter(redis, 5)
+    identity = RequestIdentity(f"user:{uuid4()}", uuid4())
+    await limiter.retry_after(identity, RequestClass.READ)
+    key = f"{_KEY_PREFIX}:read:{identity.key}"
+    await redis.pexpire(key, 3_600_000)
+
+    await limiter.retry_after(identity, RequestClass.READ)
+
+    assert 0 < await redis.pttl(key) <= 60_000
+    assert await redis.get(key) == "2"
+
+
+@pytest.mark.parametrize("age_seconds", [3600, -3600])
+async def test_a_stopped_process_is_forgotten(redis: Redis, age_seconds: int) -> None:
+    await _forget_processes(redis)
+    seconds, _ = await redis.time()
+    await redis.hset(_BEATS_KEY, "stopped", "1")
+    await redis.zadd(_SEEN_KEY, {"stopped": (int(seconds) - age_seconds) * 1000})
+
+    limiter = _limiter(redis, 20, process_count=2)
+    await limiter._renew_lease()
+
+    assert set(await redis.hgetall(_BEATS_KEY)) == {limiter._process_id}
+    assert await redis.zcard(_SEEN_KEY) == 1
+    await _forget_processes(redis)
 
 
 async def test_classes_and_identities_have_separate_limits(redis: Redis) -> None:
