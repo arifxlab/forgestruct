@@ -8,6 +8,8 @@ export type ReconstructionJobCreate = components["schemas"]["ReconstructionJobCr
 export type ReconstructionArtifacts = components["schemas"]["ReconstructionAnalysisArtifactsResponse"];
 export type GeneratedProjectRevision = components["schemas"]["GeneratedProjectRevisionResponse"];
 export type ReconstructionOutputPackage = components["schemas"]["OutputPackageResponse"];
+export type ReconstructionValidationResult = components["schemas"]["GeneratedProjectValidationResultResponse"];
+export type ReconstructionRepairAttempt = components["schemas"]["ReconstructionRepairAttemptResponse"];
 export type ModernizationRun = components["schemas"]["ModernizationRunResponse"];
 export type ModernizationRunCreate = components["schemas"]["ModernizationRunCreate"];
 export type ModernizationPlan = components["schemas"]["ModernizationPlanResponse"];
@@ -44,6 +46,18 @@ export const reconstructionApi = {
     request: ReconstructionJobCreate,
   ): Promise<ReconstructionJob> {
     return apiPost(jobPath(projectId, sessionId), request);
+  },
+  cancelJob(projectId: string, sessionId: string, jobId: string): Promise<ReconstructionJob> {
+    return apiPost(`${jobPath(projectId, sessionId, jobId)}/cancel`);
+  },
+  retryJob(projectId: string, sessionId: string, jobId: string): Promise<ReconstructionJob> {
+    return apiPost(`${jobPath(projectId, sessionId, jobId)}/retry`);
+  },
+  validationResults(projectId: string, sessionId: string, jobId: string): Promise<ReconstructionValidationResult[]> {
+    return apiGet(`${jobPath(projectId, sessionId, jobId)}/validation-results`);
+  },
+  repairAttempts(projectId: string, sessionId: string, jobId: string): Promise<ReconstructionRepairAttempt[]> {
+    return apiGet(`${jobPath(projectId, sessionId, jobId)}/repair-attempts`);
   },
   artifacts(projectId: string, sessionId: string, jobId: string): Promise<ReconstructionArtifacts> {
     return apiGet(`${jobPath(projectId, sessionId, jobId)}/analysis`);

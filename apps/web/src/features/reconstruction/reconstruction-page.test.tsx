@@ -126,6 +126,7 @@ function makeJob(
     source_count: 1,
     manifest_sha256: report.source_manifest_sha256,
     recovery_count: 0,
+    ai_repair_enabled: false,
     sources: [{
       file_asset_id: sourceFile.id,
       source_path: "src/main.py",
@@ -162,6 +163,32 @@ const partialRevision: GeneratedProjectRevision = {
   archive_size_bytes: 1024,
   outcome: "partial",
   limitation_codes: ["unsupported_input", "uncertain_behavior"],
+  created_at: timestamp,
+};
+
+const validationResult: components["schemas"]["GeneratedProjectValidationResultResponse"] = {
+  id: "validation-1",
+  generated_project_revision_id: partialRevision.id,
+  validation_attempt_number: 1,
+  profile: "generated_project_typecheck",
+  profile_version: "generated-project-profile-v2",
+  runtime_version: "docker-runtime-v1",
+  archive_sha256: partialRevision.archive_sha256,
+  input_sha256: "input-sha256",
+  status: "failed",
+  exit_code: 1,
+  cleanup_succeeded: true,
+  diagnostics: ["src/pages/home.tsx:4:7: A type error."],
+  created_at: timestamp,
+};
+const repairAttempt: components["schemas"]["ReconstructionRepairAttemptResponse"] = {
+  id: "repair-1",
+  attempt_number: 1,
+  source_revision_id: partialRevision.id,
+  resulting_revision_id: "revision-2",
+  status: "applied",
+  reason_code: "ai_assisted_repair",
+  triggering_findings: ["src/pages/home.tsx:4:7: A type error."],
   created_at: timestamp,
 };
 
@@ -292,6 +319,13 @@ function createFetchMock({
     if (url.includes(`/reconstruction-projects/${sessionId}/jobs/`) && url.endsWith("/output-packages")) {
       return response([]);
     }
+    if (url.endsWith(`/jobs/${jobId}/cancel`)) return response(makeJob("canceled", "reconstruction"));
+    if (url.endsWith(`/jobs/${jobId}/retry`)) {
+      createdJob = { ...makeJob("queued", "reconstruction"), id: "job-retried" };
+      return response(createdJob, 201);
+    }
+    if (url.endsWith("/validation-results")) return response([validationResult]);
+    if (url.endsWith("/repair-attempts")) return response([repairAttempt]);
     if (url === `/api/projects/${projectId}/modernization-runs` && init?.method === "POST") {
       createdModernizationRun = modernRun;
       return response(createdModernizationRun, 202);
@@ -343,8 +377,102 @@ describe("project reconstruction workflow", () => {
       strategy: "faithful",
       reconstruction_mode: "analysis_only",
       sources: [{ file_asset_id: sourceFile.id, source_path: "main.py", role: "source" }],
+      ai_repair_enabled: false,
     });
     expect(getCreatedJob()?.status).toBe("queued");
+  });
+
+  it("offers the strategy and AI repair only for a run that generates output", async () => {
+    mockProjectAccess(true);
+    const { fetchMock, requests } = createFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}`);
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select main.py" }));
+    expect(screen.queryByLabelText("Strategy")).not.toBeInTheDocument();
+    expect(screen.queryByRole("checkbox", { name: /Allow one AI-assisted repair/ })).not.toBeInTheDocument();
+
+    const mode = screen.getByLabelText("Run mode");
+    fireEvent.change(mode, { target: { value: "reconstruction" } });
+    expect(screen.getByLabelText("Strategy")).toHaveValue("faithful");
+    const allowAi = screen.getByRole("checkbox", { name: /Allow one AI-assisted repair/ });
+    expect(allowAi).not.toBeChecked();
+    fireEvent.change(screen.getByLabelText("Strategy"), { target: { value: "modernization" } });
+    fireEvent.click(allowAi);
+
+    const post = () => requests.filter(({ url, init }) => url.endsWith("/jobs") && init?.method === "POST");
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+    await waitFor(() => expect(post()).toHaveLength(1));
+    expect(JSON.parse(String(post()[0]?.init?.body))).toMatchObject({
+      strategy: "modernization",
+      reconstruction_mode: "reconstruction",
+      ai_repair_enabled: true,
+    });
+  });
+
+  it("never sends the hidden choices of an analysis-only run", async () => {
+    mockProjectAccess(true);
+    const { fetchMock, requests } = createFetchMock();
+    vi.stubGlobal("fetch", fetchMock);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}`);
+
+    fireEvent.click(await screen.findByRole("checkbox", { name: "Select main.py" }));
+    const mode = screen.getByLabelText("Run mode");
+    fireEvent.change(mode, { target: { value: "reconstruction" } });
+    fireEvent.change(screen.getByLabelText("Strategy"), { target: { value: "modernization" } });
+    fireEvent.click(screen.getByRole("checkbox", { name: /Allow one AI-assisted repair/ }));
+    fireEvent.change(mode, { target: { value: "analysis_only" } });
+    fireEvent.click(screen.getByRole("button", { name: "Start run" }));
+
+    await waitFor(() => expect(requests.some(({ init }) => init?.method === "POST")).toBe(true));
+    const request = requests.find(({ init }) => init?.method === "POST");
+    expect(JSON.parse(String(request?.init?.body))).toMatchObject({
+      strategy: "faithful",
+      ai_repair_enabled: false,
+    });
+  });
+
+  it("cancels an active run only after confirmation", async () => {
+    mockProjectAccess(true);
+    const { fetchMock, requests } = createFetchMock({ existingJob: makeJob("running", "reconstruction") });
+    vi.stubGlobal("fetch", fetchMock);
+    const confirm = vi.fn(() => false);
+    vi.stubGlobal("confirm", confirm);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}/jobs/${jobId}`);
+
+    const cancel = await screen.findByRole("button", { name: "Cancel run" });
+    expect(screen.queryByRole("button", { name: "Retry as a new run" })).not.toBeInTheDocument();
+    fireEvent.click(cancel);
+    expect(requests.some(({ url }) => url.endsWith("/cancel"))).toBe(false);
+
+    confirm.mockReturnValue(true);
+    fireEvent.click(cancel);
+    await waitFor(() => expect(requests.some(({ url, init }) =>
+      url.endsWith(`/jobs/${jobId}/cancel`) && init?.method === "POST",
+    )).toBe(true));
+  });
+
+  it("retries a failed run and opens the new one", async () => {
+    mockProjectAccess(true);
+    const { fetchMock } = createFetchMock({ existingJob: makeJob("failed", "reconstruction") });
+    vi.stubGlobal("fetch", fetchMock);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}/jobs/${jobId}`);
+
+    fireEvent.click(await screen.findByRole("button", { name: "Retry as a new run" }));
+
+    await waitFor(() => expect(screen.getByLabelText("Current route")).toHaveTextContent("/jobs/job-retried"));
+  });
+
+  it("shows a viewer the check results and repairs, but no run controls", async () => {
+    mockProjectAccess(false);
+    const { fetchMock } = createFetchMock({ existingJob: makeJob("failed", "reconstruction") });
+    vi.stubGlobal("fetch", fetchMock);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}/jobs/${jobId}`);
+
+    expect(await screen.findByText("generated project typecheck")).toBeVisible();
+    expect(screen.getAllByText("src/pages/home.tsx:4:7: A type error.").length).toBeGreaterThan(0);
+    expect(await screen.findByText(/Repair 1 · ai assisted repair/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Retry as a new run" })).not.toBeInTheDocument();
   });
 
   it("shows deterministic report/plan lineage and requires exact partial-baseline acknowledgement", async () => {

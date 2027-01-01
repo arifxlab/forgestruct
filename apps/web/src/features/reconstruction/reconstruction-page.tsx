@@ -18,6 +18,7 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { useProjectAccess } from "@/features/projects/use-project-access";
 import { ProjectScopePicker } from "@/features/projects/project-scope-picker";
+import { RunControls, ValidationEvidence } from "@/features/reconstruction/run-evidence";
 
 interface SelectedSource {
   fileAssetId: string;
@@ -95,6 +96,8 @@ function ProjectReconstructionPage({ workspaceId, projectId }: { workspaceId: st
     useProjectAccess(workspaceId, projectId);
   const [sessionName, setSessionName] = useState("");
   const [reconstructionMode, setReconstructionMode] = useState<"analysis_only" | "reconstruction">("analysis_only");
+  const [strategy, setStrategy] = useState<"faithful" | "modernization">("faithful");
+  const [allowAiRepair, setAllowAiRepair] = useState(false);
   const [cursorStack, setCursorStack] = useState<(FileCursor | null)[]>([null]);
   const [selectedSources, setSelectedSources] = useState<SelectedSource[]>([]);
   const [selectedRevisionId, setSelectedRevisionId] = useState("");
@@ -259,9 +262,11 @@ function ProjectReconstructionPage({ workspaceId, projectId }: { workspaceId: st
   function submitJob(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (!reconstructionProjectId || selectedSources.length === 0) return;
+    const generatesOutput = reconstructionMode === "reconstruction";
     createJob.mutate({
-      strategy: "faithful",
+      strategy: generatesOutput ? strategy : "faithful",
       reconstruction_mode: reconstructionMode,
+      ai_repair_enabled: generatesOutput && allowAiRepair,
       sources: selectedSources.map((source) => ({
         file_asset_id: source.fileAssetId,
         source_path: source.sourcePath.trim(),
@@ -519,12 +524,43 @@ function ProjectReconstructionPage({ workspaceId, projectId }: { workspaceId: st
                   value={reconstructionMode}
                 >
                   <option value="analysis_only">Analysis only — produce source evidence and a plan</option>
-                  <option value="reconstruction">Faithful reconstruction — generate, validate, and package when supported</option>
+                  <option value="reconstruction">Reconstruction — generate, validate, and package when supported</option>
                 </select>
                 <p className="text-xs text-muted-foreground">
-                  Analysis-only runs do not generate or validate output. Faithful runs use the deterministic backend pipeline; validation and packaging are shown only as the backend reports them.
+                  Analysis-only runs do not generate or validate output. Reconstruction runs use the deterministic backend pipeline; validation and packaging are shown only as the backend reports them.
                 </p>
               </div>
+              {reconstructionMode === "reconstruction" && (
+                <>
+                  <div className="space-y-2">
+                    <label className="text-sm font-medium" htmlFor="reconstruction-strategy">Strategy</label>
+                    <select
+                      className="min-h-10 w-full max-w-xl rounded-md border border-input bg-background px-3 text-sm focus-visible:ring-2 focus-visible:ring-ring"
+                      id="reconstruction-strategy"
+                      onChange={(event) => setStrategy(event.target.value as typeof strategy)}
+                      value={strategy}
+                    >
+                      <option value="faithful">Faithful — keep the structure of the source</option>
+                      <option value="modernization">Modernization — also share repeated regions and load pages on demand</option>
+                    </select>
+                  </div>
+                  <div className="flex items-start gap-3">
+                    <input
+                      checked={allowAiRepair}
+                      className="mt-1 h-4 w-4 accent-primary focus-visible:ring-2 focus-visible:ring-ring"
+                      id="reconstruction-ai-repair"
+                      onChange={(event) => setAllowAiRepair(event.target.checked)}
+                      type="checkbox"
+                    />
+                    <div>
+                      <label className="text-sm font-medium" htmlFor="reconstruction-ai-repair">Allow one AI-assisted repair if a check fails</label>
+                      <p className="mt-1 text-xs text-muted-foreground">
+                        This sends the generated files that failed, with detected secrets removed, to the AI provider of this server. An edited file must pass every check again and is marked for your review. Without a provider, or without this permission, a failed page becomes an inert copy of its source.
+                      </p>
+                    </div>
+                  </div>
+                </>
+              )}
               <Button
                 disabled={selectedSources.length === 0 || selectedSources.length > 250 || createJob.isPending}
                 type="submit"
@@ -542,6 +578,7 @@ function ProjectReconstructionPage({ workspaceId, projectId }: { workspaceId: st
       {hasSelectedJob && currentJob.data && (
         <ReconstructionRunDetails
           job={currentJob.data}
+          projectId={projectId}
           artifacts={artifacts.data}
           artifactsError={artifacts.error}
           artifactsLoading={artifacts.isPending}
@@ -606,6 +643,7 @@ function ProjectReconstructionPage({ workspaceId, projectId }: { workspaceId: st
 
 function ReconstructionRunDetails({
   job,
+  projectId,
   artifacts,
   artifactsError,
   artifactsLoading,
@@ -654,6 +692,7 @@ function ReconstructionRunDetails({
   startModernizationDisabled,
 }: {
   job: ReconstructionJob;
+  projectId: string;
   artifacts: Awaited<ReturnType<typeof reconstructionApi.artifacts>> | undefined;
   artifactsError: unknown;
   artifactsLoading: boolean;
@@ -737,6 +776,7 @@ function ReconstructionRunDetails({
             </p>
           )}
           {activeJobNote(job)}
+          {canWrite && <RunControls basePath={basePath} job={job} projectId={projectId} sessionId={sessionId} />}
           <div>
             <h3 className="text-sm font-semibold">Source manifest</h3>
             <ul className="mt-2 divide-y divide-border rounded-md border border-border">
@@ -776,14 +816,14 @@ function ReconstructionRunDetails({
               <p className="mt-3 text-sm text-muted-foreground">Analysis-only mode does not enqueue generation, validation, repair, or packaging.</p>
             )}
             {job.reconstruction_mode === "reconstruction" && (
-              <p className="mt-3 text-sm text-muted-foreground">Validation is an automated pipeline stage, not a separately startable action. This API exposes checkpoint state and package-level validation evidence, not individual validation-result resources.</p>
+              <p className="mt-3 text-sm text-muted-foreground">Validation is an automated pipeline stage, not a separately startable action. The results of each check are listed below.</p>
             )}
           </div>
-          <p className="text-xs text-muted-foreground">
-            This API does not expose a user retry or cancellation action for reconstruction jobs. Status and stage evidence refresh from the backend while the run is active.
-          </p>
+          <p className="text-xs text-muted-foreground">Status and stage evidence refresh from the backend while the run is active.</p>
         </CardContent>
       </Card>
+
+      {job.reconstruction_mode === "reconstruction" && <ValidationEvidence job={job} projectId={projectId} sessionId={sessionId} />}
 
       <Card>
         <CardHeader>
