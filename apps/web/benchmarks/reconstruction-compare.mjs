@@ -72,6 +72,7 @@ function observe() {
           element.getAttribute("role"),
           element.getAttribute("aria-expanded"),
           element.getAttribute("aria-selected"),
+          element.localName === "img" && `${element.naturalWidth}x${element.naturalHeight}`,
         ]
           .map(String)
           .join(","),
@@ -95,6 +96,7 @@ function observe() {
     title: document.title,
     language: document.documentElement.lang,
     rootClass: document.documentElement.className,
+    address: location.search + location.hash,
     storage: JSON.stringify(Object.entries(localStorage).sort()),
     elements,
   };
@@ -151,7 +153,7 @@ function compare(label, source, rebuilt, result) {
       result.examples.push({ step: label, what: name, source: expected, rebuilt: actual });
     }
   };
-  for (const key of ["title", "language", "rootClass", "storage", "events"]) {
+  for (const key of ["title", "language", "rootClass", "address", "storage", "events"]) {
     check(key, source[key], rebuilt[key]);
   }
   check("element count", source.elements.length, rebuilt.elements.length);

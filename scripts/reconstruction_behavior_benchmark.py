@@ -293,9 +293,10 @@ def build_case(workspace: Path, corpus_path: Path, case: dict[str, Any], strateg
 
 
 def damaged_controls(workspace: Path, comparisons: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Copy each rebuilt site with its behavior removed, which the comparison must notice.
+    """Copy each rebuilt site with a defect that the comparison must notice.
 
-    Without this, a comparison that never finds anything would look like a perfect result.
+    The defect removes the behavior, or also the images if the page has no scripts. Without this,
+    a comparison that never finds anything would look like a perfect result.
     """
 
     controls = []
@@ -310,6 +311,9 @@ def damaged_controls(workspace: Path, comparisons: list[dict[str, Any]]) -> list
             for bundle in rebuilt.glob("assets/*.js"):
                 text = bundle.read_text(encoding="utf-8")
                 bundle.write_text(text.replace("onClick", "onIgnored"), encoding="utf-8")
+            for suffix in ("svg", "png", "jpg"):
+                for image in rebuilt.rglob(f"*.{suffix}"):
+                    image.unlink()
         controls.append({**comparison, "strategy": "damaged", "rebuilt_root": str(rebuilt)})
     return controls
 
