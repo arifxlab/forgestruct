@@ -1,5 +1,7 @@
 import hashlib
 import stat
+import struct
+import zlib
 from io import BytesIO
 from pathlib import Path
 from zipfile import ZIP_BZIP2, ZipFile, ZipInfo
@@ -222,6 +224,77 @@ def test_duplicate_normalized_or_conflicting_paths_are_rejected(
     content = build_zip([(name, b"content") for name in names])
     if names == ["same.py", "tame.py"]:
         content = content.replace(b"tame.py", b"same.py")
+    path = tmp_path / "project.zip"
+    path.write_bytes(content)
+
+    with pytest.raises(ProjectInventoryInvalidArchiveError):
+        inventory(path, content)
+
+
+class RawName(ZipInfo):
+    """A member whose name is written as given bytes, as archivers other than Python do."""
+
+    raw: bytes = b""
+    flagged = False
+
+    def _encodeFilenameFlags(self) -> tuple[bytes, int]:  # noqa: N802
+        return self.raw, self.flag_bits | (0x800 if self.flagged else 0)
+
+
+def raw_member(raw: bytes, *, flagged: bool = False, unicode_path: bytes | None = None) -> RawName:
+    member = RawName("placeholder.txt")
+    member.raw, member.flagged = raw, flagged
+    if unicode_path is not None:
+        member.extra = struct.pack("<HH", 0x7075, len(unicode_path)) + unicode_path
+    return member
+
+
+def unicode_path_field(raw: bytes, name: str) -> bytes:
+    return struct.pack("<BL", 1, zlib.crc32(raw)) + name.encode()
+
+
+@pytest.mark.parametrize(
+    ("member", "expected"),
+    [
+        (raw_member("café.txt".encode()), "café.txt"),
+        (raw_member("café.txt".encode(), flagged=True), "café.txt"),
+        (raw_member("日本/写真 😀.txt".encode()), "日本/写真 😀.txt"),
+        (raw_member("cafe\u0301.txt".encode()), "café.txt"),
+        (raw_member("café.txt".encode("cp437")), "café.txt"),
+        (
+            raw_member(b"caf_.txt", unicode_path=unicode_path_field(b"caf_.txt", "café.txt")),
+            "café.txt",
+        ),
+        # The field belongs to another name, so a tool renamed the member and did not update it.
+        (
+            raw_member(b"renamed.txt", unicode_path=unicode_path_field(b"caf_.txt", "café.txt")),
+            "renamed.txt",
+        ),
+    ],
+)
+def test_unicode_member_names_survive_every_way_to_write_them(
+    tmp_path: Path, member: RawName, expected: str
+) -> None:
+    content = build_zip([(member, b"content")])
+    path = tmp_path / "project.zip"
+    path.write_bytes(content)
+
+    assert [entry.path for entry in inventory(path, content).entries] == [expected]
+
+
+@pytest.mark.parametrize(
+    "member",
+    [
+        raw_member(b"\xff.txt", flagged=True),
+        raw_member(b"safe.txt", unicode_path=unicode_path_field(b"safe.txt", "../escape.txt")),
+        raw_member(b"safe.txt", unicode_path=unicode_path_field(b"safe.txt", "a\x00.txt")),
+        raw_member(
+            b"safe.txt", unicode_path=struct.pack("<BL", 1, zlib.crc32(b"safe.txt")) + b"\xff"
+        ),
+    ],
+)
+def test_a_decoded_member_name_passes_the_same_path_rules(tmp_path: Path, member: RawName) -> None:
+    content = build_zip([(member, b"content")])
     path = tmp_path / "project.zip"
     path.write_bytes(content)
 

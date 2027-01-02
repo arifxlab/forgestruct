@@ -17,6 +17,7 @@ from backend.app.services.zip_archive_safety import (
     ZipArchiveLimitExceeded,
     ZipArchivePreflightError,
     preflight_zip_archive,
+    zip_member_name,
 )
 
 _CHUNK_SIZE = 1024 * 1024
@@ -474,10 +475,10 @@ def _read_zip_member(
         raise ProjectInventoryInvalidArchiveError("ZIP member size does not match its metadata.")
     return (
         ProjectInventoryEntry(
-            path=info.filename,
+            path=zip_member_name(info),
             size_bytes=actual_size,
             sha256=digest.hexdigest(),
-            file_type=_detect_file_type(info.filename, bytes(prefix)),
+            file_type=_detect_file_type(zip_member_name(info), bytes(prefix)),
         ),
         actual_size,
         bytes(content) if content is not None else None,
@@ -530,7 +531,7 @@ def _inventory_zip(
             infos = archive.infolist()
             if (
                 len(infos) != preflight.entry_count
-                or frozenset(info.filename for info in infos) != preflight.names
+                or frozenset(map(zip_member_name, infos)) != preflight.names
             ):
                 raise ProjectInventoryInvalidArchiveError("ZIP entry count is inconsistent.")
 
@@ -542,7 +543,7 @@ def _inventory_zip(
                 _check_inventory_deadline(deadline_monotonic)
                 kind = _zip_member_type(info)
                 normalized_path = _normalize_member_path(
-                    info.filename,
+                    zip_member_name(info),
                     is_directory=kind == "directory",
                     max_depth=settings.project_inventory_max_nesting_depth,
                 )
@@ -592,7 +593,7 @@ def _inventory_zip(
             captured_content_bytes = 0
             for info in files:
                 _check_inventory_deadline(deadline_monotonic)
-                normalized_path = unicodedata.normalize("NFC", info.filename)
+                normalized_path = unicodedata.normalize("NFC", zip_member_name(info))
                 is_text_candidate = Path(normalized_path).suffix.casefold() in capture_text_suffixes
                 limitation = None
                 capture_text = False

@@ -1,15 +1,20 @@
 import stat
 import struct
 import time
+import zlib
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
+from zipfile import ZipInfo
 
 _EOCD = struct.Struct("<4s4H2LH")
 _ZIP64_EOCD = struct.Struct("<4sQ2H2L4Q")
 _ZIP64_LOCATOR = struct.Struct("<4sLQL")
 _CENTRAL_DIRECTORY_ENTRY = struct.Struct("<4s6H3L5H2L")
 _MAX_ZIP_MEMBER_NAME_BYTES = 4096
+_UTF8_NAME_FLAG = 0x800
+_UNICODE_PATH_FIELD = 0x7075
 
 
 class ZipArchivePreflightError(ValueError):
@@ -50,6 +55,54 @@ def _read_at(source: BinaryIO, offset: int, length: int) -> bytes:
     return data
 
 
+def _extra_fields(extra: bytes) -> Iterator[tuple[int, bytes]]:
+    cursor = 0
+    while cursor < len(extra):
+        if cursor + 4 > len(extra):
+            raise ZipArchivePreflightError("malformed ZIP extra field")
+        field_id, field_size = struct.unpack_from("<HH", extra, cursor)
+        cursor += 4
+        if cursor + field_size > len(extra):
+            raise ZipArchivePreflightError("malformed ZIP extra field")
+        yield field_id, extra[cursor : cursor + field_size]
+        cursor += field_size
+
+
+def decode_zip_member_name(name: bytes, flags: int, extra: bytes) -> str:
+    """Decode a member name the way that the program that wrote the archive meant it.
+
+    The format says that a name without the UTF-8 flag is in code page 437. Several common tools,
+    among them the one in macOS, write UTF-8 and do not set the flag. So, in this order: the flag,
+    the Unicode path field if it belongs to this name, valid UTF-8, and then code page 437.
+    """
+
+    try:
+        if flags & _UTF8_NAME_FLAG:
+            return name.decode("utf-8")
+        for field_id, data in _extra_fields(extra):
+            if field_id == _UNICODE_PATH_FIELD and len(data) > 5 and data[0] == 1:
+                (name_crc,) = struct.unpack_from("<L", data, 1)
+                if name_crc == zlib.crc32(name):
+                    unicode_name = data[5:].decode("utf-8")
+                    if "\x00" in unicode_name:
+                        raise ZipArchivePreflightError("ZIP member name is invalid")
+                    return unicode_name
+    except UnicodeDecodeError as exc:
+        raise ZipArchivePreflightError("ZIP member name is invalid") from exc
+    try:
+        return name.decode("utf-8")
+    except UnicodeDecodeError:
+        return name.decode("cp437")
+
+
+def zip_member_name(info: ZipInfo) -> str:
+    """Return the name of an opened member, decoded like the names of the preflight."""
+
+    flagged = info.flag_bits & _UTF8_NAME_FLAG
+    raw_name = info.orig_filename.encode("utf-8" if flagged else "cp437")
+    return decode_zip_member_name(raw_name, info.flag_bits, info.extra)
+
+
 def _zip64_sizes(
     extra: bytes,
     *,
@@ -58,19 +111,10 @@ def _zip64_sizes(
     local_header_offset: int,
     disk_number: int,
 ) -> tuple[int, int, int]:
-    cursor = 0
     zip64_data: bytes | None = None
-    while cursor < len(extra):
-        if cursor + 4 > len(extra):
-            raise ZipArchivePreflightError("malformed ZIP extra field")
-        field_id, field_size = struct.unpack_from("<HH", extra, cursor)
-        cursor += 4
-        field_end = cursor + field_size
-        if field_end > len(extra):
-            raise ZipArchivePreflightError("malformed ZIP extra field")
+    for field_id, data in _extra_fields(extra):
         if field_id == 0x0001:
-            zip64_data = extra[cursor:field_end]
-        cursor = field_end
+            zip64_data = data
 
     if any(
         value == sentinel
@@ -284,11 +328,8 @@ def preflight_zip_archive(
                 name_bytes = _read_at(source, name_start, name_size)
                 if b"\x00" in name_bytes:
                     raise ZipArchivePreflightError("ZIP member name is invalid")
-                try:
-                    name = name_bytes.decode("utf-8" if flags & 0x800 else "cp437")
-                except UnicodeDecodeError as exc:
-                    raise ZipArchivePreflightError("ZIP member name is invalid") from exc
                 extra = _read_at(source, name_start + name_size, extra_size)
+                name = decode_zip_member_name(name_bytes, flags, extra)
                 if flags & (0x1 | 0x40):
                     raise ZipArchiveEncryptedError("encrypted ZIP entries are unsupported")
                 uncompressed_size, _compressed_size, _local_offset = _zip64_sizes(
