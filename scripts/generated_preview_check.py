@@ -141,6 +141,13 @@ def build_case(workspace: Path, case: Mapping[str, Any]) -> dict[str, Any]:
     built, output = run(["npm", "run", "build"], project)
     if not built:
         problems.append(output)
+    elif all(page["rendering"] != "react_source" for page in generated.manifest["pages"]):
+        # A web server without a fallback rule has only the files to answer with.
+        application = (project / "dist/index.html").read_bytes()
+        for page in generated.manifest["pages"]:
+            file = project / "dist" / page["source_path"]
+            if not file.is_file() or file.read_bytes() != application:
+                problems.append(f"/{page['source_path']}: a static web server cannot answer this")
     return {
         "case_id": case["case_id"],
         "project": str(project),

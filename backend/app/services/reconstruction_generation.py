@@ -674,6 +674,39 @@ def _index_html(
     ).encode()
 
 
+def _vite_config(page_files: Sequence[str] = ()) -> bytes:
+    """Return the build configuration. validation/runner.js accepts only this template.
+
+    A web server without a fallback rule answers an address only if there is a file for it. So the
+    build writes the application at the original address of every page.
+    """
+
+    names = json.dumps(list(page_files), ensure_ascii=False, separators=(",", ":"))
+    return (
+        'import { defineConfig } from "vite";\n\n'
+        "// The original addresses of the pages. The build writes the application to each,\n"
+        "// so that links and bookmarks work on any web server.\n"
+        f"const pageFiles: string[] = {names};\n\n"
+        "export default defineConfig({\n"
+        '  publicDir: "public",\n'
+        '  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n'
+        "  plugins: [\n"
+        "    {\n"
+        '      name: "page-files",\n'
+        '      enforce: "post",\n'
+        "      generateBundle(_options, bundle) {\n"
+        '        const page = bundle["index.html"];\n'
+        '        if (page?.type !== "asset") throw new Error("index.html was not built.");\n'
+        "        for (const fileName of pageFiles) {\n"
+        '          this.emitFile({ type: "asset", fileName, source: page.source });\n'
+        "        }\n"
+        "      },\n"
+        "    },\n"
+        "  ],\n"
+        "});\n"
+    ).encode()
+
+
 def _application_scaffold(
     application: _SourceApplication, source_files: Mapping[str, bytes], generated: dict[str, bytes]
 ) -> _Scaffold:
@@ -830,13 +863,7 @@ def _generated_scaffold(
             b'    "noEmit": true,\n    "jsx": "react-jsx",\n    "strict": true\n'
             b'  },\n  "include": ["src"]\n}\n'
         ),
-        "vite.config.ts": (
-            b'import { defineConfig } from "vite";\n'
-            b"export default defineConfig({\n"
-            b'  publicDir: "public",\n'
-            b'  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n'
-            b"});\n"
-        ),
+        "vite.config.ts": _vite_config(),
     }
     application = _find_source_application([path for path, _route in routes], source_files)
     if (
@@ -846,6 +873,9 @@ def _generated_scaffold(
     ):
         return _application_scaffold(application, source_files, generated)
 
+    generated["vite.config.ts"] = _vite_config(
+        [path for path, _route in routes if path.casefold() != "index.html"]
+    )
     # A source file at the same address would replace the generated one in the development server.
     taken = {path.casefold() for path in published_urls}
     styles = "generated-styles.css" if "src/styles.css" in taken else "styles.css"

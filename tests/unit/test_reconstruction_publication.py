@@ -68,6 +68,24 @@ def test_no_published_file_takes_the_place_of_generated_output(case_id: str) -> 
         assert not [name for name, content in build.files.items() if unwanted.encode() in content]
 
 
+def test_the_build_writes_the_application_to_the_original_address_of_each_page() -> None:
+    """A static web server has only files to answer with, and no fallback to index.html."""
+
+    def page_files(files: dict[str, bytes]) -> list[str]:
+        config = generate(files).files["vite.config.ts"].decode()
+        line = next(line for line in config.splitlines() if line.startswith("const pageFiles"))
+        return list(json.loads(line.removeprefix("const pageFiles: string[] = ").rstrip(";")))
+
+    site = {"index.html": b"<h1>Home</h1>", "lamp.html": b"<h1>Lamp</h1>"}
+    assert page_files(site) == ["lamp.html"]
+    assert page_files({**site, "guide/index.html": b"<h1>Guide</h1>"}) == [
+        "guide/index.html",
+        "lamp.html",
+    ]
+    assert page_files({"\u00fcber.html": b"<h1>About</h1>"}) == ["\u00fcber.html"]
+    assert page_files(case_sources(CASES["react-entry-next-to-other-pages"])) == []
+
+
 def test_a_react_entry_with_the_generated_name_is_the_entry_that_runs() -> None:
     sources = case_sources(CASES["react-entry-with-the-generated-name"])
     build = generate(sources)

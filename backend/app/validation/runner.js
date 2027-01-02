@@ -185,6 +185,56 @@ function sameObject(actual, expected) {
   );
 }
 
+// The template of reconstruction_generation.py. Only the list of page files may vary.
+const VITE_CONFIG_START =
+  'import { defineConfig } from "vite";\n\n' +
+  "// The original addresses of the pages. The build writes the application to each,\n" +
+  "// so that links and bookmarks work on any web server.\n" +
+  "const pageFiles: string[] = ";
+const VITE_CONFIG_END =
+  ";\n\n" +
+  "export default defineConfig({\n" +
+  '  publicDir: "public",\n' +
+  '  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n' +
+  "  plugins: [\n" +
+  "    {\n" +
+  '      name: "page-files",\n' +
+  '      enforce: "post",\n' +
+  "      generateBundle(_options, bundle) {\n" +
+  '        const page = bundle["index.html"];\n' +
+  '        if (page?.type !== "asset") throw new Error("index.html was not built.");\n' +
+  "        for (const fileName of pageFiles) {\n" +
+  '          this.emitFile({ type: "asset", fileName, source: page.source });\n' +
+  "        }\n" +
+  "      },\n" +
+  "    },\n" +
+  "  ],\n" +
+  "});\n";
+
+/** Returns the page files of a trusted Vite configuration, or null for any other configuration. */
+function trustedPageFiles(text) {
+  if (!text?.startsWith(VITE_CONFIG_START) || !text.endsWith(VITE_CONFIG_END)) {
+    return null;
+  }
+  const list = text.slice(VITE_CONFIG_START.length, -VITE_CONFIG_END.length);
+  let names;
+  try {
+    names = JSON.parse(list);
+  } catch {
+    return null;
+  }
+  const isPageFile = (name) =>
+    typeof name === "string" &&
+    /\.html?$/i.test(name) &&
+    name.toLowerCase() !== "index.html" &&
+    !/[\\\u0000-\u001f\u007f]/.test(name) &&
+    name.split("/").every((segment) => !["", ".", ".."].includes(segment));
+  // The exact spelling must match as well, so that nothing but the list can be there.
+  return Array.isArray(names) && names.every(isPageFile) && JSON.stringify(names) === list
+    ? names
+    : null;
+}
+
 function generatedSecurityDiagnostics(files, diagnostics) {
   const forbiddenSegments = new Set([
     ".git",
@@ -241,12 +291,6 @@ function generatedSecurityDiagnostics(files, diagnostics) {
     typescript: "5.8.3",
     vite: "6.4.6",
   };
-  const expectedViteConfig =
-    'import { defineConfig } from "vite";\n' +
-    'export default defineConfig({\n' +
-    '  publicDir: "public",\n' +
-    '  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n' +
-    '});\n';
   const required = new Map(files.map((file) => [file.path, file]));
   const packageFile = required.get("package.json");
   if (packageFile === undefined) {
@@ -274,11 +318,14 @@ function generatedSecurityDiagnostics(files, diagnostics) {
     }
   }
   const viteConfig = required.get("vite.config.ts");
-  if (viteConfig === undefined || decodeUtf8(viteConfig) !== expectedViteConfig) {
+  const pageFiles = viteConfig === undefined ? null : trustedPageFiles(decodeUtf8(viteConfig));
+  if (pageFiles === null) {
     addDiagnostic(diagnostics, "Generated Vite configuration differs from the trusted template.");
   }
   // Vite serves public/ first, so a file there can replace a generated page or the entry module.
-  const generatedPaths = new Set(files.map((file) => file.path.toLowerCase()));
+  const generatedPaths = new Set(
+    [...files.map((file) => file.path), ...(pageFiles ?? [])].map((item) => item.toLowerCase()),
+  );
   for (const file of files) {
     const publicPath = /^public\/(.+)$/.exec(file.path.toLowerCase())?.[1];
     if (publicPath === undefined) {

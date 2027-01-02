@@ -529,7 +529,9 @@ def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_pat
         ValidationProfile.GENERATED_PROJECT_BUILD,
     )
 
-    def run_gates(name: str, files: dict[str, bytes]) -> list[Any]:
+    def run_gates(
+        name: str, files: dict[str, bytes], selected: tuple[ValidationProfile, ...] = gates
+    ) -> list[Any]:
         prepared = [
             _prepare_request(
                 tmp_path / f"{name}-{gate.value}",
@@ -537,7 +539,7 @@ def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_pat
                 profile=gate,
                 files=tuple(sorted(item for item in files.items() if item[0] != MANIFEST_PATH)),
             )
-            for gate in gates
+            for gate in selected
         ]
         with ThreadPoolExecutor(max_workers=runtime.settings.max_concurrent_executions) as pool:
             results = list(pool.map(lambda item: runtime.execute(*item), prepared))
@@ -586,6 +588,30 @@ def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_pat
             security, _typecheck, _build = run_gates(name, {**sound, path: b"// source"})
             assert security.status == ValidationExecutionStatus.FAILED, name
             assert any(path in item for item in security.diagnostics), security.diagnostics
+        config = sound["vite.config.ts"]
+        assert config.count(b"= [];") == 1
+        for index, (page_files, trusted) in enumerate(
+            [
+                (b'["lamp.html","guide/index.html"]', True),
+                (b'["../lamp.html"]', False),
+                (b'["/lamp.html"]', False),
+                (b'["index.html"]', False),
+                (b'["assets/index.js"]', False),
+                (b'["lamp.html"].concat(process.env.HOME)', False),
+            ]
+        ):
+            changed = config.replace(b"= [];", b"= " + page_files + b";")
+            (security,) = run_gates(
+                f"page-files-{index}", {**sound, "vite.config.ts": changed}, gates[:1]
+            )
+            assert (security.status == ValidationExecutionStatus.SUCCEEDED) is trusted, page_files
+        changed = config.replace(b"= [];", b'= ["lamp.html"];')
+        (security,) = run_gates(
+            "hidden-page",
+            {**sound, "vite.config.ts": changed, "public/lamp.html": b"<h1>Source</h1>"},
+            gates[:1],
+        )
+        assert any("public/lamp.html" in item for item in security.diagnostics)
         shell = b'<!doctype html><html><body><div id="root"></div></body></html>'
         _security, _typecheck, build = run_gates("no-entry", {**sound, "index.html": shell})
         assert build.status == ValidationExecutionStatus.FAILED
