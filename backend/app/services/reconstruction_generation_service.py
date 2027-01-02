@@ -37,6 +37,7 @@ from backend.app.services.reconstruction_generation import (
     GeneratedProjectBuild,
     GenerationLineage,
     ReconstructionGenerationError,
+    ReconstructionSourceRejectedError,
     build_generated_project_from_inventory,
     verify_generated_project_archive,
 )
@@ -61,6 +62,44 @@ from backend.app.services.reconstruction_workflow import (
 )
 from backend.app.storage.factory import create_storage_backend_for
 from backend.app.storage.protocols import StorageBackend
+from backend.app.validation.policy import (
+    ValidationLimitExceededError,
+    ValidationLimits,
+    check_input_sizes,
+)
+
+
+def validation_limits(settings: Settings) -> ValidationLimits:
+    """Return the size limits of the checks that every generated project must pass."""
+
+    return ValidationLimits(
+        max_request_bytes=settings.validation_broker_max_request_bytes,
+        max_files=settings.validation_max_files,
+        max_file_bytes=settings.validation_max_file_bytes,
+        max_source_bytes=settings.validation_max_source_bytes,
+        max_manifest_bytes=settings.validation_max_manifest_bytes,
+        max_output_bytes=settings.validation_max_response_bytes,
+    )
+
+
+def _require_publishable(result: GeneratedProjectBuild, settings: Settings) -> None:
+    """Refuse a project that is blank, or too large for its checks, before anything is stored."""
+
+    if result.unusable is not None:
+        raise result.unusable
+    files = result.manifest["files"]
+    try:
+        check_input_sizes(
+            {path: entry["size_bytes"] for path, entry in files.items()},
+            validation_limits(settings),
+        )
+    except ValidationLimitExceededError as error:
+        raise ReconstructionSourceRejectedError(
+            f"GENERATED_PROJECT_{error.limit.upper()}_LIMIT_EXCEEDED",
+            f"{error} ForgeStruct checks each rebuilt project in an isolated container with this "
+            "limit. Make the source smaller and upload it again. A retry of the same files fails "
+            "again.",
+        ) from error
 
 
 @dataclass(frozen=True, slots=True)
@@ -415,7 +454,10 @@ async def _record_generation_failure(
     attempt_number: int,
     error: Exception,
 ) -> None:
-    if isinstance(error, ProjectStorageQuotaExceededError):
+    message = "Faithful project generation failed; no artifact was published."
+    if isinstance(error, ReconstructionSourceRejectedError):
+        error_code, message = error.error_code, str(error)
+    elif isinstance(error, ProjectStorageQuotaExceededError):
         error_code = "PROJECT_STORAGE_QUOTA_EXCEEDED"
     elif isinstance(error, ReconstructionInventoryError):
         error_code = "GENERATION_SOURCE_INVENTORY_FAILED"
@@ -431,7 +473,7 @@ async def _record_generation_failure(
                 stage=ReconstructionStage.GENERATION,
                 attempt_number=attempt_number,
                 error_code=error_code,
-                error="Faithful project generation failed; no artifact was published.",
+                error=message,
             )
             await fail_reconstruction_job_after_stage(
                 session,
@@ -662,6 +704,7 @@ async def generate_reconstruction_project(
                 report.payload,
                 plan.payload,
             )
+        _require_publishable(result, effective_settings)
         return await _publish_build(
             session_factory,
             storage,
@@ -726,6 +769,7 @@ async def publish_repaired_project(
             replaced_files=replaced_files,
             repairs=repairs,
         )
+    _require_publishable(result, settings)
     storage = create_storage_backend_for(settings.storage_backend, settings)
     # The validation attempt is part of the identity, so a takeover never reuses these objects.
     identity = _storage_identity(

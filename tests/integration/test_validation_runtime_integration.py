@@ -88,6 +88,7 @@ from backend.app.validation.contracts import (
 from backend.app.validation.docker_runtime import DockerRuntime
 from docker.errors import DockerException, ImageNotFound
 from pydantic import SecretStr
+from scripts.generated_preview_check import CASES_PATH, case_sources
 from scripts.reconstruction_behavior_benchmark import case_files, generate_project
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
@@ -470,7 +471,7 @@ def test_real_docker_runtime_validates_generated_react_project_profiles(tmp_path
             assert result.status == ValidationExecutionStatus.SUCCEEDED, result.diagnostics
             assert result.exit_code == 0
             assert result.cleanup_succeeded
-            assert result.profile_version == "generated-project-profile-v2"
+            assert result.profile_version == "generated-project-profile-v3"
             _assert_resources_removed(client, request.execution_id)
 
         untrusted_files = dict(files)
@@ -520,6 +521,8 @@ def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_pat
         for case in corpus["cases"]:
             if case.get("split", corpus.get("split")) == "development":
                 projects[case["case_id"]] = case_files(corpus_path, case)
+    for case in json.loads(CASES_PATH.read_text(encoding="utf-8"))["cases"]:
+        projects[case["case_id"]] = case_sources(case)
     gates = (
         ValidationProfile.GENERATED_PROJECT_SECURITY,
         ValidationProfile.GENERATED_PROJECT_TYPECHECK,
@@ -568,6 +571,25 @@ def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_pat
         )
         for result in run_gates("repaired", dict(repaired.files)):
             assert result.status == ValidationExecutionStatus.SUCCEEDED, result.diagnostics
+
+        # The gates also find these defects themselves, so a generator defect cannot pass them.
+        sound = dict(
+            generate_project(
+                "sound", {"index.html": b"<h1>Sound</h1>"}, ReconstructionStrategy.FAITHFUL
+            ).files
+        )
+        for name, path in {
+            "shadowed-entry": "public/src/main.tsx",
+            "shadowed-page": "public/index.html",
+            "server-source": "public/checkout.php",
+        }.items():
+            security, _typecheck, _build = run_gates(name, {**sound, path: b"// source"})
+            assert security.status == ValidationExecutionStatus.FAILED, name
+            assert any(path in item for item in security.diagnostics), security.diagnostics
+        shell = b'<!doctype html><html><body><div id="root"></div></body></html>'
+        _security, _typecheck, build = run_gates("no-entry", {**sound, "index.html": shell})
+        assert build.status == ValidationExecutionStatus.FAILED
+        assert build.diagnostics
     finally:
         runtime.close()
 
@@ -996,7 +1018,8 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             )
             with ZipFile(BytesIO(revision_response.content)) as revision_archive:
                 generated_manifest = json.loads(revision_archive.read(MANIFEST_PATH))
-                assert revision_archive.read("public/source/index.html") == html_source
+                # The generated route serves this page, so the original is not delivered next to it.
+                assert html_source not in map(revision_archive.read, revision_archive.namelist())
             verify_generated_project_archive(revision_response.content, generated_manifest)
             assert [page["rendering"] for page in generated_manifest["pages"]] == ["react_markup"]
             assert (
@@ -1331,7 +1354,10 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             with ZipFile(BytesIO(multi_archive_response.content)) as multi_archive:
                 multi_manifest = json.loads(multi_archive.read(MANIFEST_PATH))
                 for source_path, content in multi_file_contents.items():
-                    assert multi_archive.read(f"public/source/{source_path}") == content
+                    if source_path.endswith(".html"):
+                        assert f"public/{source_path}" not in multi_archive.namelist()
+                    else:
+                        assert multi_archive.read(f"public/{source_path}") == content
             verify_generated_project_archive(multi_archive_response.content, multi_manifest)
             assert {page["rendering"] for page in multi_manifest["pages"]} == {"react_markup"}
 

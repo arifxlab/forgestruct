@@ -123,11 +123,11 @@ def test_scripted_page_is_rendered_by_react_and_runs_its_original_scripts_in_ord
     assert '<button id={"menu"}' in page
     assert 'ref={sourceAttributes({"onclick":"hit()"})}' in page
     inline = page.index("/page-scripts/")
-    external = page.index("/source/scripts/menu.js")
+    external = page.index("/scripts/menu.js")
     assert inline < external
     inline_path = next(path for path in result.files if path.startswith("public/page-scripts/"))
     assert result.files[inline_path] == b"let hits=0;function hit(){hits++}"
-    assert result.files["public/source/scripts/menu.js"] == script
+    assert result.files["public/scripts/menu.js"] == script
     assert "SOURCE_SCRIPTS_RUN_UNMODIFIED_IN_RECONSTRUCTION" in result.manifest["limitations"]
 
 
@@ -148,7 +148,7 @@ def test_document_level_source_details_are_preserved() -> None:
     assert '"class":"dark"' in page
     assert '"onload":"init()"' in page
     assert '"content":"Bonjour"' in page
-    assert "url(/source/a.svg)" in page
+    assert "url(/a.svg)" in page
 
 
 @pytest.mark.parametrize(

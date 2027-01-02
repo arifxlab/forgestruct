@@ -27,6 +27,7 @@ from backend.app.services.reconstruction_page_rendering import (
     RenderedPage,
     UnsupportedPage,
     convert_page,
+    page_address,
     render_frame_page,
     resolve_local_reference,
     shared_region_name,
@@ -37,11 +38,35 @@ from backend.app.services.reconstruction_planning import (
     ReconstructionPlanningError,
     normalize_output_path,
 )
+from backend.app.services.reconstruction_publication import (
+    PAGE_SUFFIXES,
+    PATH_COLLISION,
+    SERVER_SIDE_SOURCE,
+    UNUSED_FILE,
+    classify_source_files,
+    fixed_exclusion,
+    has_runnable_script,
+    has_scripts,
+    hides_generated_output,
+    inert_copy_closure,
+    loads_react_modules,
+    shows_content_without_scripts,
+    unpublished_entries,
+    unused_directory,
+)
 
 if TYPE_CHECKING:
     from backend.app.services.reconstruction_inventory import ReconstructionInventoryResult
 
-GENERATOR_VERSION = "m12.9.0"
+GENERATOR_VERSION = "m12.9.1"
+# validation/runner.js and Dockerfile.validation-executor must pin the same versions.
+GENERATED_DEPENDENCIES = {"react": "18.3.1", "react-dom": "18.3.1"}
+GENERATED_DEV_DEPENDENCIES = {
+    "@types/react": "18.3.12",
+    "@types/react-dom": "18.3.1",
+    "typescript": "5.8.3",
+    "vite": "6.4.6",
+}
 REPAIRED_PAGE_REASON = "REPAIRED_AFTER_FAILED_VALIDATION"
 _RENDERING_DESCRIPTIONS = {
     "react_markup": "rebuilt as a React component",
@@ -63,41 +88,52 @@ _SHA256_PATTERN = re.compile(r"[0-9a-f]{64}\Z")
 _CSS_REFERENCE_PATTERN = re.compile(r"url\(\s*['\"]?([^'\")]+)", re.IGNORECASE)
 _SECRET_ASSIGNMENT_PATTERN = re.compile(
     r"(?i)\b(?:api[_-]?key|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|password)"
-    r"\b\s*[:=]\s*['\"]?([A-Za-z0-9._~+/=-]{16,})"
+    r"\b(?P<key_quote>['\"]?)\s*[:=]\s*(?P<quote>['\"]?)(?P<value>[A-Za-z0-9._~+/=-]{16,})"
 )
+_PRIVATE_KEY_PATTERN = re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")
 _SECRET_TOKEN_PATTERNS = (
     re.compile(r"\bAKIA[0-9A-Z]{16}\b"),
     re.compile(r"\bgh[pousr]_[A-Za-z0-9]{30,}\b"),
     re.compile(r"\bsk-[A-Za-z0-9]{24,}\b"),
     re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{20,}\b"),
-    re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----"),
 )
+_SECRET_REFERENCE_PREFIXES = (
+    "process.env.",
+    "import.meta.env.",
+    "document.",
+    "window.",
+    "config.",
+    "os.getenv(",
+    "os.environ",
+    "${",
+    "your_",
+    "your-",
+)
+_SECRET_PLACEHOLDERS = frozenset(
+    {"example", "placeholder", "changeme", "change_me", "test", "todo"}
+)
+_CODE_SUFFIXES = frozenset({".cjs", ".js", ".jsx", ".mjs", ".ts", ".tsx"})
+_REDACTED_VALUE = "[redacted]"
 _TRANSIENT_DIRECTORY_NAMES = frozenset(
     {".git", ".mypy_cache", ".pytest_cache", ".ruff_cache", ".venv", "__pycache__", "node_modules"}
 )
 _TRANSIENT_SUFFIXES = frozenset({".bak", ".db", ".log", ".sqlite", ".sqlite3", ".swp", ".tmp"})
-_GENERATED_ROOT_RESERVED_NAMES = frozenset(
-    {
-        "bun.lock",
-        "bun.lockb",
-        "index.html",
-        "npm-shrinkwrap.json",
-        "package-lock.json",
-        "package.json",
-        "pnpm-lock.yaml",
-        "pnpm-workspace.yaml",
-        "tsconfig.app.json",
-        "tsconfig.json",
-        "tsconfig.node.json",
-        "vite.config.js",
-        "vite.config.ts",
-        "yarn.lock",
-    }
-)
 
 
 class ReconstructionGenerationError(ValueError):
     """The pinned generation inputs or generated archive are invalid."""
+
+
+class ReconstructionSourceRejectedError(ReconstructionGenerationError):
+    """No usable project can be published for this source, and a retry cannot change that.
+
+    The message is written for the person who uploaded the source.
+    """
+
+    def __init__(self, error_code: str, message: str) -> None:
+        # The stored message has a fixed size, and a file name in it can be long.
+        super().__init__(message if len(message) <= 1000 else f"{message[:999]}…")
+        self.error_code = error_code
 
 
 @dataclass(frozen=True, slots=True)
@@ -127,6 +163,7 @@ class GeneratedProjectBuild:
     archive_bytes: bytes
     archive_sha256: str
     generator_version: str
+    unusable: ReconstructionSourceRejectedError | None = None
 
 
 class _ReferenceCollector(HTMLParser):
@@ -247,7 +284,22 @@ def _normalize_source_files(source_files: Mapping[str, bytes]) -> dict[str, byte
     return dict(sorted(normalized.items(), key=lambda item: (item[0].casefold(), item[0])))
 
 
-def _source_exclusion_reason(path: str, content: bytes) -> str | None:
+def _is_secret_assignment(match: re.Match[str], text: str, *, is_code: bool) -> bool:
+    value = match["value"].casefold()
+    if value.startswith(_SECRET_REFERENCE_PREFIXES) or value in _SECRET_PLACEHOLDERS:
+        return False
+    has_digit = any(character.isdigit() for character in value)
+    if match["key_quote"]:
+        # Text catalogs also use these words as keys, for example for the label of a field.
+        return bool(match["quote"]) and has_digit
+    if is_code and not match["quote"]:
+        # In a script, a bare word is a variable or a call, for example passwordField.value.trim().
+        follows = text[match.end() : match.end() + 1]
+        return has_digit and "." not in value and follows not in {"(", "["}
+    return True
+
+
+def _source_exclusion_reason(path: str) -> str | None:
     normalized_path = path.casefold()
     parts = PurePosixPath(normalized_path).parts
     name = PurePosixPath(normalized_path).name
@@ -263,51 +315,58 @@ def _source_exclusion_reason(path: str, content: bytes) -> str | None:
         or suffix in {".key", ".keystore", ".p12", ".pem", ".pfx"}
     ):
         return "SENSITIVE_SOURCE_FILE_EXCLUDED"
+    return None
+
+
+def _redact_secrets(path: str, content: bytes) -> tuple[bytes, int] | None:
+    """Replace secret-like values, or return None if the file can only be left out.
+
+    A page needs the rest of a script that holds one secret, so only the value is replaced. A
+    private key, and a bare word in a script, cannot be replaced without breaking the file.
+    """
+
     try:
         text = content.decode("utf-8", errors="strict")
     except UnicodeDecodeError:
+        return content, 0
+    if _PRIVATE_KEY_PATTERN.search(text):
         return None
-    if any(pattern.search(text) for pattern in _SECRET_TOKEN_PATTERNS):
-        return "SENSITIVE_SOURCE_CONTENT_EXCLUDED"
-    for match in _SECRET_ASSIGNMENT_PATTERN.finditer(text):
-        value = match.group(1).casefold()
-        if value.startswith(
-            (
-                "process.env.",
-                "import.meta.env.",
-                "document.",
-                "window.",
-                "config.",
-                "os.getenv(",
-                "os.environ",
-                "${",
-                "your_",
-                "your-",
-            )
-        ) or value in {"example", "placeholder", "changeme", "change_me", "test", "todo"}:
-            continue
-        return "SENSITIVE_SOURCE_CONTENT_EXCLUDED"
-    return None
+    suffix = PurePosixPath(path).suffix.casefold()
+    is_script = suffix in _CODE_SUFFIXES
+    secrets = [
+        match
+        for match in _SECRET_ASSIGNMENT_PATTERN.finditer(text)
+        if _is_secret_assignment(match, text, is_code=is_script or suffix in PAGE_SUFFIXES)
+    ]
+    if is_script and any(not match["quote"] for match in secrets):
+        return None
+    for match in reversed(secrets):
+        text = text[: match.start("value")] + _REDACTED_VALUE + text[match.end("value") :]
+    redactions = len(secrets)
+    for pattern in _SECRET_TOKEN_PATTERNS:
+        text, count = pattern.subn(_REDACTED_VALUE, text)
+        redactions += count
+    return (text.encode("utf-8"), redactions) if redactions else (content, 0)
 
 
 def _filter_source_files(
     source_files: Mapping[str, bytes],
-) -> tuple[dict[str, bytes], list[dict[str, str]]]:
+) -> tuple[dict[str, bytes], list[dict[str, str]], dict[str, int]]:
     included: dict[str, bytes] = {}
-    excluded: list[dict[str, str]] = []
+    excluded: dict[str, str] = {}
+    redacted: dict[str, int] = {}
     for path, content in source_files.items():
-        reason = _source_exclusion_reason(path, content)
-        if reason is None:
-            included[path] = content
-        else:
-            excluded.append(
-                {
-                    "path": path,
-                    "sha256": hashlib.sha256(content).hexdigest(),
-                    "reason": reason,
-                }
-            )
-    return included, sorted(excluded, key=lambda item: (item["path"].casefold(), item["path"]))
+        if reason := _source_exclusion_reason(path):
+            excluded[path] = reason
+            continue
+        result = _redact_secrets(path, content)
+        if result is None:
+            excluded[path] = "SENSITIVE_SOURCE_CONTENT_EXCLUDED"
+            continue
+        included[path], redactions = result
+        if redactions:
+            redacted[path] = redactions
+    return included, unpublished_entries(source_files, excluded), redacted
 
 
 def _stable_slug(path: str) -> str:
@@ -405,8 +464,6 @@ def _limitations(
     excluded_source_entries: Sequence[Mapping[str, str]] = (),
 ) -> list[str]:
     limitations: set[str] = set()
-    if not any(PurePosixPath(path).suffix.casefold() in {".htm", ".html"} for path in source_files):
-        limitations.add("NO_HTML_PAGE_CANDIDATE")
     if any(
         PurePosixPath(path).suffix.casefold() in {".js", ".jsx", ".mjs", ".ts", ".tsx"}
         for path in source_files
@@ -479,6 +536,7 @@ class _SourceApplication:
     entry: str
     files: dict[str, bytes]
     unsupported: tuple[str, ...]
+    uses_react: bool
 
 
 @dataclass(slots=True)
@@ -488,6 +546,8 @@ class _Scaffold:
     limitations: set[str] = field(default_factory=set)
     modernization_changes: list[dict[str, object]] = field(default_factory=list)
     is_source_application: bool = False
+    unsupported_modules: tuple[str, ...] = ()
+    react_page: str | None = None
 
 
 def _resolve_module(
@@ -505,8 +565,25 @@ def _resolve_module(
     return next((path for path in candidates if path in source_files), None)
 
 
-def _source_application(
+def _find_source_application(
     html_paths: Sequence[str], source_files: Mapping[str, bytes]
+) -> _SourceApplication | None:
+    """Return the one module application of the project.
+
+    Other HTML files do not hide it. The build of such a project makes only the page of its
+    application, and copies the files in ``public/``.
+    """
+
+    found = [
+        application
+        for path in html_paths
+        if (application := _source_application(path, source_files)) is not None
+    ]
+    return found[0] if len(found) == 1 else None
+
+
+def _source_application(
+    source_path: str, source_files: Mapping[str, bytes]
 ) -> _SourceApplication | None:
     """Follow the imports of a single-page module application from its entry script.
 
@@ -515,9 +592,6 @@ def _source_application(
     installs no other package.
     """
 
-    if len(html_paths) != 1:
-        return None
-    source_path = html_paths[0]
     base = source_path[: source_path.rfind("/") + 1]
     markup = source_files[source_path].decode("utf-8", "replace")
     entries: list[str] = []
@@ -532,6 +606,7 @@ def _source_application(
 
     reached: dict[str, bytes] = {}
     unsupported: set[str] = set()
+    uses_react = False
     needs_build = not entries[0].endswith((".js", ".mjs"))
     pending = [entries[0]]
     while pending:
@@ -552,6 +627,7 @@ def _source_application(
                 continue
             if suffix != ".css" and not specifier.startswith((".", "/")):
                 needs_build = True
+                uses_react = uses_react or specifier in _SUPPORTED_PACKAGES
                 if specifier not in _SUPPORTED_PACKAGES:
                     unsupported.add(specifier)
                 continue
@@ -566,15 +642,17 @@ def _source_application(
         unsupported.add(entries[0])
     files = {path.removeprefix(base): content for path, content in reached.items()}
     public = f"{base}public/"
-    files.update(
-        {
-            path.removeprefix(base): content
-            for path, content in source_files.items()
-            if path.startswith(public)
-        }
-    )
+    occupied = {"index.html", *(path.casefold() for path in files)}
+    for path, content in source_files.items():
+        # Everything in this directory is public already, except what a web server would not send.
+        if (
+            path.startswith(public)
+            and fixed_exclusion(path) is None
+            and not hides_generated_output(path.removeprefix(public), occupied)
+        ):
+            files[path.removeprefix(base)] = content
     return _SourceApplication(
-        source_path, entries[0].removeprefix(base), files, tuple(sorted(unsupported))
+        source_path, entries[0].removeprefix(base), files, tuple(sorted(unsupported)), uses_react
     )
 
 
@@ -659,11 +737,73 @@ def _share_regions(
     return shared, changes
 
 
+def _typescript_record(values: Mapping[str, str]) -> str:
+    if not values:
+        return "{}"
+    entries = (
+        f"  {json.dumps(key, ensure_ascii=False)}: {json.dumps(value, ensure_ascii=False)},\n"
+        for key, value in values.items()
+    )
+    return "{\n" + "".join(entries) + "}"
+
+
+def _unusable_project(
+    scaffold: _Scaffold, source_files: Mapping[str, bytes], published: Mapping[str, str]
+) -> ReconstructionSourceRejectedError | None:
+    """Say why the generated project would open as a blank page, and record other blank pages."""
+
+    blank = []
+    for page in scaffold.pages:
+        source_path = page["source_path"]
+        content = source_files[source_path]
+        if page["rendering"] == "react_source":
+            continue
+        if page["rendering"] == "react_markup" and has_runnable_script(
+            source_path, source_files, published
+        ):
+            continue
+        # React fills this page, so what its markup holds is at most a loading message.
+        filled_by_react = source_path == scaffold.react_page or loads_react_modules(content)
+        if not filled_by_react and shows_content_without_scripts(content):
+            continue
+        blank.append(source_path)
+    if not blank:
+        return None
+    opening = next((page for page in scaffold.pages if page["route"] == "/"), scaffold.pages[0])
+    opens_blank = opening["source_path"] in blank and has_scripts(
+        source_files[opening["source_path"]]
+    )
+    if len(blank) < len(scaffold.pages) and not opens_blank:
+        scaffold.limitations.add("SOURCE_PAGE_HAS_NO_CONTENT_WITHOUT_ITS_SCRIPTS")
+        return None
+    if scaffold.unsupported_modules:
+        names = ", ".join(scaffold.unsupported_modules[:10])
+        return ReconstructionSourceRejectedError(
+            "SOURCE_APPLICATION_NOT_SUPPORTED",
+            f"The application in {opening['source_path']} imports modules that ForgeStruct cannot "
+            f"rebuild: {names}. It supports React and the project's own files in src/. Without "
+            "them the page is blank, so no project was published.",
+        )
+    if not has_scripts(source_files[opening["source_path"]]):
+        return ReconstructionSourceRejectedError(
+            "SOURCE_PAGE_BLANK",
+            f"{opening['source_path']} has no visible content, so there is nothing to rebuild.",
+        )
+    return ReconstructionSourceRejectedError(
+        "SOURCE_PAGE_BLANK",
+        f"{opening['source_path']} shows nothing unless its application code runs, and ForgeStruct "
+        "could not rebuild that code. No project was published, because it would open as a blank "
+        "page.",
+    )
+
+
 def _generated_scaffold(
     routes: list[tuple[str, str]],
     source_files: Mapping[str, bytes],
     *,
     strategy: str,
+    published_urls: Mapping[str, str],
+    inert_directory: str,
     framed_pages: frozenset[str] = frozenset(),
 ) -> _Scaffold:
     package = json.dumps(
@@ -673,13 +813,8 @@ def _generated_scaffold(
             "version": "0.0.0",
             "type": "module",
             "scripts": {"dev": "vite", "build": "tsc -b && vite build", "preview": "vite preview"},
-            "dependencies": {"react": "18.3.1", "react-dom": "18.3.1"},
-            "devDependencies": {
-                "@types/react": "18.3.12",
-                "@types/react-dom": "18.3.1",
-                "typescript": "5.8.3",
-                "vite": "6.0.1",
-            },
+            "dependencies": GENERATED_DEPENDENCIES,
+            "devDependencies": GENERATED_DEV_DEPENDENCIES,
         },
         indent=2,
     )
@@ -703,7 +838,7 @@ def _generated_scaffold(
             b"});\n"
         ),
     }
-    application = _source_application([path for path, _route in routes], source_files)
+    application = _find_source_application([path for path, _route in routes], source_files)
     if (
         application is not None
         and not application.unsupported
@@ -711,7 +846,10 @@ def _generated_scaffold(
     ):
         return _application_scaffold(application, source_files, generated)
 
-    generated["src/styles.css"] = (
+    # A source file at the same address would replace the generated one in the development server.
+    taken = {path.casefold() for path in published_urls}
+    styles = "generated-styles.css" if "src/styles.css" in taken else "styles.css"
+    generated[f"src/{styles}"] = (
         b"/* The root adds no box, so the source layout applies to the page as it was written. */\n"
         b"#root { display: contents; }\n"
         b".source-page { border: 0; display: block; min-height: 100vh; width: 100%; }\n"
@@ -719,13 +857,16 @@ def _generated_scaffold(
     generated["src/main.tsx"] = (
         b'import { StrictMode } from "react";\n'
         b'import { createRoot } from "react-dom/client";\n'
-        b'import App from "./App";\nimport "./styles.css";\n\n'
+        b'import App from "./App";\nimport "./' + styles.encode() + b'";\n\n'
         b'createRoot(document.getElementById("root")!).render(\n'
         b"  <StrictMode>\n    <App />\n  </StrictMode>,\n);\n"
     )
     scaffold = _Scaffold(generated)
+    if application is not None and application.uses_react:
+        scaffold.react_page = application.source_path
     if application is not None and application.unsupported:
         scaffold.limitations.add("SOURCE_APPLICATION_USES_UNSUPPORTED_MODULES")
+        scaffold.unsupported_modules = application.unsupported
 
     route_by_source = dict(routes)
     converted: dict[str, PageMarkup] = {}
@@ -735,18 +876,23 @@ def _generated_scaffold(
         try:
             if source_path in framed_pages:
                 raise UnsupportedPage(REPAIRED_PAGE_REASON)
-            if application is not None:
+            if application is not None and source_path == application.source_path:
                 raise UnsupportedPage("UNSUPPORTED_MODULES")
             converted[source_path] = convert_page(
                 names[source_path],
                 source_path,
                 source_files,
+                published_urls,
                 route_by_source,
                 _stable_slug(source_path),
             )
         except UnsupportedPage as error:
             rendered[source_path] = render_frame_page(
-                names[source_path], source_path, source_files[source_path], error.reason
+                names[source_path],
+                source_path,
+                source_files[source_path],
+                error.reason,
+                inert_directory,
             )
 
     shared: dict[tuple[str, str], str] = {}
@@ -786,7 +932,7 @@ def _generated_scaffold(
     if "source_document_frame" in renderings:
         generated["src/components/SourcePageFrame.tsx"] = SOURCE_PAGE_FRAME
         scaffold.limitations.add("DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES")
-    if is_modernization and routes:
+    if is_modernization:
         scaffold.modernization_changes.append(
             {
                 "change": "lazy_page_loading",
@@ -798,34 +944,52 @@ def _generated_scaffold(
                 ),
             }
         )
-    if not routes:
-        generated["src/pages/UnmappedSourcePage.tsx"] = (
-            b"export default function UnmappedSourcePage() {\n"
-            b"  return <main><h1>Source pages require review</h1>"
-            b"<p>No HTML page was available to render.</p></main>;\n}\n"
-        )
-        route_entries.append('  "/": UnmappedSourcePage,')
-        imports.append('import UnmappedSourcePage from "./pages/UnmappedSourcePage";')
-
     home = next((path for path, route in routes if route == "/"), None)
     title = rendered[home].title if home is not None else "Reconstructed project"
     generated["index.html"] = _index_html(title, "src/main.tsx")
-    lazy_pages = is_modernization and bool(routes)
     header = (
         'import { type ComponentType, Suspense, lazy } from "react";\n\n'
-        if lazy_pages
+        if is_modernization
         else 'import type { ComponentType } from "react";\n'
     )
-    element = "<Suspense fallback={null}><Page /></Suspense>" if lazy_pages else "<Page />"
-    first_route = json.dumps("/" if home is not None or not routes else routes[0][1])
+    element = "<Suspense fallback={null}><Page /></Suspense>" if is_modernization else "<Page />"
+    first_path, first_route = next((item for item in routes if item[1] == "/"), routes[0])
+    source_addresses = {
+        f"/{path}": route for path, route in routes if f"/{path}" not in route_by_source.values()
+    }
+    directories = {
+        route: address for path, route in routes if (address := page_address(path, route)) != route
+    }
+    if first_route != "/":
+        directories["/"] = page_address(first_path, first_route)
     generated["src/App.tsx"] = (
         f"{header}{chr(10).join(imports)}\n\n"
         "const pages: Record<string, ComponentType> = {\n"
         f"{chr(10).join(route_entries)}\n"
         "};\n\n"
+        "/** The source files of the pages, for links and bookmarks that name the file. */\n"
+        "const sourceAddresses: Record<string, string> = "
+        f"{_typescript_record(source_addresses)};\n\n"
+        "/** Pages that a web server opens as a directory, so relative links resolve there. */\n"
+        f"const directories: Record<string, string> = {_typescript_record(directories)};\n\n"
+        "function currentPath(): string {\n"
+        "  const { pathname } = window.location;\n"
+        "  try {\n"
+        '    return decodeURIComponent(pathname).normalize("NFC");\n'
+        "  } catch {\n"
+        "    return pathname;\n"
+        "  }\n"
+        "}\n\n"
         "export default function App() {\n"
-        '  const route = decodeURI(window.location.pathname).replace(/\\/+$/, "") || "/";\n'
-        f"  const Page = pages[route] ?? pages[{first_route}];\n"
+        "  const path = currentPath();\n"
+        "  const directory = directories[path];\n"
+        "  if (directory !== undefined) {\n"
+        "    const { search, hash } = window.location;\n"
+        '    window.history.replaceState(null, "", encodeURI(directory) + search + hash);\n'
+        "  }\n"
+        '  const route = path.replace(/\\/+$/, "") || "/";\n'
+        f"  const Page = pages[route] ?? pages[sourceAddresses[route] ?? "
+        f"{json.dumps(first_route, ensure_ascii=False)}];\n"
         f"  return {element};\n"
         "}\n"
     ).encode()
@@ -848,23 +1012,41 @@ def build_generated_project(
     if not isinstance(generator_version, str) or not generator_version.strip():
         raise ReconstructionGenerationError("Generator version must be a non-empty string.")
     _validate_lineage(lineage, report_payload, plan_payload)
-    normalized_sources, excluded_source_entries = _filter_source_files(
+    normalized_sources, excluded_source_entries, redacted = _filter_source_files(
         _normalize_source_files(source_files)
     )
-    html_paths = sorted(
-        (
-            path
-            for path in normalized_sources
-            if PurePosixPath(path).suffix.casefold() in {".htm", ".html"}
-        ),
-        key=lambda value: (value.casefold(), value),
-    )
+    html_paths, assets, unpublished = classify_source_files(normalized_sources)
+    html_paths.sort(key=lambda value: (value.casefold(), value))
+    if not html_paths:
+        raise ReconstructionSourceRejectedError(
+            "NO_RECONSTRUCTABLE_PAGE",
+            "The source has no HTML page to rebuild, so no project was published. Upload a web "
+            "project that contains at least one .html file."
+            if source_files
+            else "The source is empty, so no project was published. Upload an archive that "
+            "contains your project files.",
+        )
     routes = _page_routes(plan_payload, html_paths)
+    inert_directory = unused_directory("source", normalized_sources)
+    occupied = {"index.html", "assets/", "page-scripts/", f"{inert_directory}/"}
+    for _path, route in routes:
+        address = route.removeprefix("/").casefold()
+        occupied |= {address, f"{address}.html", f"{address}/index.html"}
+    for path in [path for path in assets if hides_generated_output(path, occupied)]:
+        assets.remove(path)
+        unpublished[path] = PATH_COLLISION
+    published_urls = {path: f"/{path}" for path in assets}
 
     scaffold = _generated_scaffold(
-        routes, normalized_sources, strategy=lineage.strategy, framed_pages=framed_pages
+        routes,
+        normalized_sources,
+        strategy=lineage.strategy,
+        published_urls=published_urls,
+        inert_directory=inert_directory,
+        framed_pages=framed_pages,
     )
     project_files = scaffold.files
+    unusable = _unusable_project(scaffold, normalized_sources, published_urls)
     limitations = _limitations(
         normalized_sources,
         report_payload,
@@ -879,31 +1061,41 @@ def build_generated_project(
             raise ReconstructionGenerationError("A repair may replace only generated modules.")
         project_files[path] = content
         limitations.append("AI_ASSISTED_REPAIR_REQUIRES_REVIEW")
-    for source_path, content in normalized_sources.items():
-        project_files[f"public/source/{source_path}"] = content
 
-    existing_output_paths = {path.casefold() for path in project_files}
-    aliased_sources = {} if scaffold.is_source_application else normalized_sources
-    for source_path, content in aliased_sources.items():
-        root_alias = f"public/{source_path}"
-        folded_alias = root_alias.casefold()
-        conflicts_with_existing = any(
-            folded_alias == existing
-            or folded_alias.startswith(f"{existing}/")
-            or existing.startswith(f"{folded_alias}/")
-            for existing in existing_output_paths
+    if scaffold.is_source_application:
+        # The modules and public files of the application are in the project already.
+        application_path = scaffold.pages[0]["source_path"]
+        base = application_path[: application_path.rfind("/") + 1]
+        used = {f"{base}{path}" for path in project_files} | {application_path}
+        unpublished = {
+            path: unpublished.get(path, UNUSED_FILE)
+            for path in normalized_sources
+            if path not in used
+            or (path in unpublished and not path.startswith((f"{base}src/", f"{base}public/")))
+        }
+    else:
+        framed = [
+            page["source_path"]
+            for page in scaffold.pages
+            if page["rendering"] == "source_document_frame"
+        ]
+        beside_copies, from_root = inert_copy_closure(
+            framed, normalized_sources, {*html_paths, *assets}
         )
-        if folded_alias == "public/index.html":
-            # The React route serves this page, and its original bytes stay under public/source.
-            continue
-        if conflicts_with_existing:
-            limitations.append("SOURCE_ROOT_PATH_COLLISION")
-            continue
-        if source_path.casefold() in _GENERATED_ROOT_RESERVED_NAMES:
-            limitations.append("SOURCE_CONFIGURATION_ROOT_ALIAS_BLOCKED")
-            continue
-        project_files[root_alias] = content
-        existing_output_paths.add(folded_alias)
+        at_root = set(assets)
+        if len(framed) == len(scaffold.pages):
+            # No rebuilt page loads anything, so the files belong next to the inert copies.
+            at_root &= from_root
+            beside_copies |= set(assets) - at_root
+        for path in sorted(at_root):
+            project_files[f"public/{path}"] = normalized_sources[path]
+        for path in sorted(beside_copies):
+            project_files[f"public/{inert_directory}/{path}"] = normalized_sources[path]
+    reasons = set(unpublished.values())
+    limitations.extend(reasons & {PATH_COLLISION, SERVER_SIDE_SOURCE})
+    redacted = {path: count for path, count in redacted.items() if path not in unpublished}
+    if redacted:
+        limitations.append("SENSITIVE_SOURCE_VALUES_REDACTED")
     limitations = sorted(set(limitations))
     readme_lines = [
         "# Reconstructed project",
@@ -911,7 +1103,8 @@ def build_generated_project(
         (
             "This React + TypeScript + Vite project was rebuilt from the uploaded source. Run "
             "`npm install` and then `npm run dev`, or open the folder in a JetBrains IDE and run "
-            "the `dev` script. `public/source` holds the unchanged source files."
+            "the `dev` script. `public` holds the images, styles, scripts, and data of the source "
+            "that the pages load."
         ),
         "",
         "## Provenance",
@@ -979,6 +1172,23 @@ def build_generated_project(
             f"- `{entry['path']}` (SHA-256 `{entry['sha256']}`): `{entry['reason']}`"
             for entry in excluded_source_entries
         )
+    if redacted:
+        readme_lines.extend(["", "## Redacted values"])
+        readme_lines.append(
+            "These files held values that look like passwords or keys. Each value was replaced by "
+            f"`{_REDACTED_VALUE}`, so code that needs the value does not work until you supply it."
+        )
+        readme_lines.extend(f"- `{path}`: {count}" for path, count in sorted(redacted.items()))
+    unpublished_source_entries = unpublished_entries(source_files, unpublished)
+    if unpublished_source_entries:
+        readme_lines.extend(["", "## Source files that are not in this project"])
+        readme_lines.append(
+            "A browser does not need these files. Code for a web server is never copied, because "
+            "everything in `public` can be downloaded by every visitor."
+        )
+        readme_lines.extend(
+            f"- `{entry['path']}`: `{entry['reason']}`" for entry in unpublished_source_entries
+        )
     project_files["README.md"] = "\n".join(readme_lines).encode("utf-8")
 
     canonical_files: dict[str, dict[str, object]] = {}
@@ -998,14 +1208,7 @@ def build_generated_project(
             "python": f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}",
             "zlib": zlib.ZLIB_VERSION,
             "zip_compression": "deflate-9",
-            "frontend": {
-                "@types/react": "18.3.12",
-                "@types/react-dom": "18.3.1",
-                "react": "18.3.1",
-                "react-dom": "18.3.1",
-                "typescript": "5.8.3",
-                "vite": "6.0.1",
-            },
+            "frontend": {**GENERATED_DEPENDENCIES, **GENERATED_DEV_DEPENDENCIES},
         },
         "lineage": {
             "job_id": str(lineage.job_id),
@@ -1022,6 +1225,15 @@ def build_generated_project(
         "files": canonical_files,
         "limitations": limitations,
         "excluded_source_entries": excluded_source_entries,
+        "unpublished_source_entries": unpublished_source_entries,
+        "redacted_source_entries": [
+            {
+                "path": path,
+                "sha256": hashlib.sha256(source_files[path]).hexdigest(),
+                "redactions": count,
+            }
+            for path, count in sorted(redacted.items())
+        ],
         "pages": scaffold.pages,
     }
     if lineage.strategy == "modernization":
@@ -1071,6 +1283,7 @@ def build_generated_project(
         archive_bytes=archive_bytes,
         archive_sha256=hashlib.sha256(archive_bytes).hexdigest(),
         generator_version=generator_version,
+        unusable=unusable,
     )
     verify_generated_project_archive(result.archive_bytes, result.manifest)
     return result

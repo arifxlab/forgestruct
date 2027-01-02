@@ -15,6 +15,7 @@ import html
 import json
 import posixpath
 import re
+import unicodedata
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -220,7 +221,8 @@ def resolve_local_reference(source_path: str, reference: str) -> str | None:
         return None
     if parsed.scheme or parsed.netloc or not parsed.path:
         return None
-    path = unquote(parsed.path)
+    # Inventory paths are in this form, and a browser sends the address as the page spells it.
+    path = unicodedata.normalize("NFC", unquote(parsed.path))
     candidate = (
         path.lstrip("/")
         if path.startswith("/")
@@ -235,21 +237,29 @@ def resolve_local_reference(source_path: str, reference: str) -> str | None:
         return None
 
 
+def page_address(source_path: str, route: str) -> str:
+    """Return the address of a page. An index page is a directory, so relative addresses that its
+    scripts build still resolve inside that directory."""
+
+    is_index = PurePosixPath(source_path).stem.casefold() == "index"
+    return f"{route}/" if is_index and route != "/" else route
+
+
 def rewrite_local_reference(
     source_path: str,
     reference: str,
-    source_files: SourceFiles,
+    published_urls: Mapping[str, str],
     route_by_source: Mapping[str, str],
 ) -> str:
-    """Point a reference at the page route or preserved file that it names in the source."""
+    """Point a reference at the page route or published file that it names in the source."""
 
     target_path = resolve_local_reference(source_path, reference.strip())
     if target_path is None:
         return reference
     if target_path in route_by_source:
-        replacement = route_by_source[target_path]
-    elif target_path in source_files:
-        replacement = f"/source/{target_path}"
+        replacement = page_address(target_path, route_by_source[target_path])
+    elif target_path in published_urls:
+        replacement = published_urls[target_path]
     else:
         return reference
     parsed = urlsplit(reference.strip())
@@ -404,6 +414,7 @@ def _text(node: Node) -> str:
 class _Renderer:
     source_path: str
     source_files: SourceFiles
+    published_urls: Mapping[str, str]
     route_by_source: Mapping[str, str]
     script_prefix: str
     scripts: list[dict[str, object]] = field(default_factory=list)
@@ -412,7 +423,7 @@ class _Renderer:
 
     def url(self, reference: str) -> str:
         return rewrite_local_reference(
-            self.source_path, reference, self.source_files, self.route_by_source
+            self.source_path, reference, self.published_urls, self.route_by_source
         )
 
     def css(self, text: str) -> str:
@@ -462,6 +473,9 @@ class _Renderer:
             content = self.source_files.get(target) if target else None
             if content is not None and _DOCUMENT_WRITE.search(content.decode("utf-8", "replace")):
                 raise UnsupportedPage("DOCUMENT_WRITE")
+            if content is not None and target not in self.published_urls:
+                # A browser cannot run this file as it is, so the script would do nothing.
+                raise UnsupportedPage("UNSUPPORTED_MODULES")
             if target is None:
                 self.limitations.add("EXTERNAL_SCRIPT_REQUIRES_NETWORK_AND_REVIEW")
             entry["src"] = self.url(source)
@@ -707,11 +721,13 @@ def source_page_title(source_path: str, content: bytes) -> str:
     return title or PurePosixPath(source_path).stem
 
 
-def render_frame_page(name: str, source_path: str, content: bytes, reason: str) -> RenderedPage:
-    """Show the untouched source document without letting it run anything."""
+def render_frame_page(
+    name: str, source_path: str, content: bytes, reason: str, directory: str = "source"
+) -> RenderedPage:
+    """Show the source document without letting it run anything."""
 
     title = source_page_title(source_path, content)
-    source_url = f"/source/{quote(source_path, safe='/-._~')}"
+    source_url = f"/{directory}/{quote(source_path, safe='/-._~')}"
     component = (
         'import { useEffect } from "react";\n'
         'import { SourcePageFrame } from "../components/SourcePageFrame";\n\n'
@@ -771,13 +787,14 @@ def convert_page(
     name: str,
     source_path: str,
     source_files: SourceFiles,
+    published_urls: Mapping[str, str],
     route_by_source: Mapping[str, str],
     script_prefix: str,
 ) -> PageMarkup:
     """Convert a page, or raise UnsupportedPage with the reason that it must stay a frame."""
 
     parser = _parse(source_files[source_path])
-    renderer = _Renderer(source_path, source_files, route_by_source, script_prefix)
+    renderer = _Renderer(source_path, source_files, published_urls, route_by_source, script_prefix)
     regions: list[tuple[str, str]] = []
     head: list[dict[str, object]] = []
     title = ""

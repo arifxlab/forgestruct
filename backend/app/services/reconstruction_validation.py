@@ -18,7 +18,10 @@ from backend.app.models.reconstruction import (
     ReconstructionJob,
     ReconstructionProject,
 )
-from backend.app.services.reconstruction_generation_service import load_generated_project_archive
+from backend.app.services.reconstruction_generation_service import (
+    load_generated_project_archive,
+    validation_limits,
+)
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryError,
     coordinate_reconstruction_inventory,
@@ -29,7 +32,6 @@ from backend.app.validation.contracts import (
     ValidationExecutionResult,
     ValidationProfile,
 )
-from backend.app.validation.policy import ValidationLimits
 
 _JAVASCRIPT_SUFFIXES = frozenset({".js", ".jsx", ".mjs"})
 _TYPESCRIPT_SUFFIXES = frozenset({".ts", ".tsx"})
@@ -48,6 +50,10 @@ class ReconstructionValidationInputError(Exception):
 
 class ReconstructionValidationUnavailableError(Exception):
     """No authenticated private validation broker is configured."""
+
+
+class ReconstructionValidationIncompleteError(ReconstructionValidationUnavailableError):
+    """The broker answered, but the isolated check did not run to its end."""
 
 
 async def execute_reconstruction_validation(
@@ -108,7 +114,7 @@ async def execute_reconstruction_validation(
             "No bounded source files are available for the selected validation profile."
         )
 
-    limits = _validation_limits(effective_settings)
+    limits = validation_limits(effective_settings)
     execution_id = uuid4()
     try:
         with tempfile.TemporaryDirectory(prefix="forgestruct-validation-") as temporary_directory:
@@ -207,7 +213,7 @@ async def execute_generated_project_validation(
         ) from error
 
     execution_id = uuid4()
-    limits = _validation_limits(effective_settings)
+    limits = validation_limits(effective_settings)
     try:
         with tempfile.TemporaryDirectory(prefix="forgestruct-generated-validation-") as directory:
             archive_path = Path(directory) / "generated-project.tar"
@@ -229,7 +235,7 @@ async def execute_generated_project_validation(
                 raise
     except ValidationArchiveError as error:
         raise ReconstructionValidationInputError(
-            "Generated project exceeds isolated validation transfer limits."
+            f"The generated project could not be sent to its checks. {error}"
         ) from error
 
 
@@ -244,17 +250,6 @@ def _create_client(settings: Settings) -> ValidationBrokerClient:
         timeout_seconds=settings.validation_broker_timeout_seconds,
         max_request_bytes=settings.validation_broker_max_request_bytes,
         max_response_bytes=settings.validation_max_response_bytes,
-    )
-
-
-def _validation_limits(settings: Settings) -> ValidationLimits:
-    return ValidationLimits(
-        max_request_bytes=settings.validation_broker_max_request_bytes,
-        max_files=settings.validation_max_files,
-        max_file_bytes=settings.validation_max_file_bytes,
-        max_source_bytes=settings.validation_max_source_bytes,
-        max_manifest_bytes=settings.validation_max_manifest_bytes,
-        max_output_bytes=settings.validation_max_response_bytes,
     )
 
 

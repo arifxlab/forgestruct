@@ -55,7 +55,7 @@ def _assert_package_integrity(
         SimpleNamespace(
             id=uuid4(),
             profile=profile,
-            profile_version="generated-project-profile-v2",
+            profile_version="generated-project-profile-v3",
             runtime_version="synthetic-benchmark-only",
             input_sha256=hashlib.sha256(profile.encode("utf-8")).hexdigest(),
             status=ValidationExecutionStatus.SUCCEEDED.value,
@@ -167,17 +167,26 @@ def test_development_corpus_measures_source_evidence_and_package_integrity() -> 
 
         for path in case["required_preserved_assets"]:
             required_assets += 1
-            assert generated.files[f"public/source/{path}"] == source_files[path]
+            # An asset is published once: at its source path, or next to an inert page copy.
+            published = [
+                generated.files[name]
+                for name in (f"public/{path}", f"public/source/{path}")
+                if name in generated.files
+            ]
+            assert published == [source_files[path]]
             preserved_assets += 1
         for path in case.get("excluded_source_paths", []):
-            assert f"public/source/{path}" not in generated.files
+            assert not any(name.endswith(f"/{path}") for name in generated.files)
             assert source_files[path] not in generated.archive_bytes
             secret_marker = source_files[path].decode("utf-8")
             assert secret_marker not in json.dumps(enriched_report)
             assert secret_marker not in json.dumps(plan.payload)
         for path in case.get("inert_source_configuration", []):
-            assert f"public/source/{path}" in generated.files
-            assert f"public/{path}" not in generated.files
+            # Inert means that no visitor, and no build, ever sees the configuration.
+            assert not any(name.endswith(f"/{path}") for name in generated.files)
+            assert path in {
+                entry["path"] for entry in generated.manifest["unpublished_source_entries"]
+            }
 
         limitations = set(generated.manifest["limitations"])
         if "DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES" in limitations:

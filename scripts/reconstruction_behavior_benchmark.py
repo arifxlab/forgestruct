@@ -221,7 +221,9 @@ def write_files(root: Path, files: Mapping[str, bytes]) -> None:
         path.write_bytes(content)
 
 
-def run(command: list[str], directory: Path) -> tuple[bool, str]:
+def run(
+    command: list[str], directory: Path, *, output_limit: int | None = 2000
+) -> tuple[bool, str]:
     executable = shutil.which(command[0])
     if executable is None:
         raise RuntimeError(f"{command[0]} is not installed.")
@@ -235,7 +237,8 @@ def run(command: list[str], directory: Path) -> tuple[bool, str]:
         timeout=COMMAND_TIMEOUT_SECONDS,
         check=False,
     )
-    return completed.returncode == 0, (completed.stdout + completed.stderr)[-2000:]
+    output = completed.stdout + completed.stderr
+    return completed.returncode == 0, output if output_limit is None else output[-output_limit:]
 
 
 def build_case(workspace: Path, corpus_path: Path, case: dict[str, Any], strategy: str) -> Any:
@@ -304,7 +307,9 @@ def damaged_controls(workspace: Path, comparisons: list[dict[str, Any]]) -> list
         name = f"{comparison['case_id']}-{comparison['strategy']}"
         rebuilt = workspace / f"{name}-damaged"
         shutil.copytree(comparison["rebuilt_root"], rebuilt)
-        scripts = [*rebuilt.glob("page-scripts/*.js"), *rebuilt.glob("source/**/*.js")]
+        # Everything that the project publishes as it is, so not the bundle that the build made.
+        published = Path(comparison["rebuilt_root"]).parent / "public"
+        scripts = [rebuilt / path.relative_to(published) for path in published.rglob("*.js")]
         for script in scripts:
             script.write_text("", encoding="utf-8")
         if not scripts:

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import unicodedata
 from dataclasses import dataclass
 from html.parser import HTMLParser
 from pathlib import PurePosixPath
@@ -381,7 +382,7 @@ def _safe_reference_target(
     if not parsed.path:
         return "fragment_or_query", None
 
-    path = unquote(parsed.path)
+    path = unicodedata.normalize("NFC", unquote(parsed.path))
     root_parts = list(PurePosixPath(source_root).parts) if source_root else []
     parts = (
         root_parts.copy()

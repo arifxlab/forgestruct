@@ -40,6 +40,7 @@ from backend.app.services.processing_claim import ProcessingClaim
 from backend.app.services.processing_operation_completion import (
     complete_reconstruction_validation_operation,
 )
+from backend.app.services.reconstruction_generation import ReconstructionSourceRejectedError
 from backend.app.services.reconstruction_generation_service import (
     generate_reconstruction_project,
     load_generated_project_archive,
@@ -47,11 +48,13 @@ from backend.app.services.reconstruction_generation_service import (
 from backend.app.services.reconstruction_packaging_service import (
     create_reconstruction_output_package,
 )
+from backend.app.services.reconstruction_validation import ReconstructionValidationUnavailableError
 from backend.app.services.reconstruction_workflow import (
     ReconstructionStageTransitionError,
     ReconstructionValidationExecutionError,
     run_generated_project_validation_gates,
 )
+from backend.app.validation.client import ValidationBrokerClientError
 from backend.app.validation.contracts import (
     ValidationExecutionRequest,
     ValidationExecutionResult,
@@ -105,7 +108,7 @@ class FakeBroker:
             exit_code=1 if findings else 0,
             input_sha256=request.input_sha256,
             source_manifest_sha256=request.source_manifest_sha256,
-            profile_version="generated-project-profile-v2",
+            profile_version="generated-project-profile-v3",
             runtime_version="docker-runtime-test-v1",
             diagnostics=tuple(findings),
             cleanup_succeeded=True,
@@ -263,7 +266,8 @@ async def test_a_failing_page_is_framed_revalidated_and_packaged(run: Run) -> No
     page = _page_path(original)
     assert "<h1>" in original[page], "The first revision must stay as it was."
     assert "SourcePageFrame" in repaired[page]
-    assert original["public/source/index.html"] == repaired["public/source/index.html"]
+    assert "public/source/index.html" not in original, "A rebuilt page has no inert copy."
+    assert "<h1>" in repaired["public/source/index.html"]
 
     async with run.factory() as session:
         await complete_reconstruction_validation_operation(session, run.claim)
@@ -313,6 +317,68 @@ async def test_a_security_or_unlocated_failure_is_never_repaired(
     assert await run.repairs() == [(1, "skipped", "no_approved_deterministic_repair")]
     assert (await run.job()).status == ReconstructionJobStatus.FAILED
     assert provider.requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("status", "error_code", "says"),
+    [
+        (None, "GENERATED_VALIDATION_BROKER_UNAVAILABLE", "not with your files"),
+        ("failed", "GENERATED_VALIDATION_INCOMPLETE", "stopped before it finished"),
+    ],
+)
+async def test_a_service_problem_is_not_reported_as_a_problem_of_the_project(
+    run: Run, monkeypatch: pytest.MonkeyPatch, status: str | None, error_code: str, says: str
+) -> None:
+    execute = FakeBroker.execute
+
+    async def stop(self: FakeBroker, request: Any, archive_path: Path) -> ValidationExecutionResult:
+        if status is None:
+            raise ValidationBrokerClientError("The validation broker is not reachable.")
+        result = await execute(self, request, archive_path)
+        return result.model_copy(
+            update={"status": ValidationExecutionStatus(status), "exit_code": None}
+        )
+
+    monkeypatch.setattr(FakeBroker, "execute", stop)
+    with pytest.raises((ValidationBrokerClientError, ReconstructionValidationUnavailableError)):
+        await run.validate(lambda _profile, _files: [])
+
+    checkpoint = await run.checkpoint(ReconstructionStage.VALIDATION)
+    assert checkpoint is not None
+    assert checkpoint.last_error_code == error_code
+    assert says in (checkpoint.last_error or "")
+    assert await run.repairs() == [], "A repair cannot help when a check did not run."
+
+
+@pytest.mark.asyncio
+async def test_a_project_over_a_limit_fails_once_before_anything_is_stored(
+    reconstruction_session: AsyncSession,  # noqa: F811
+    tmp_path: Path,
+) -> None:
+    _project, job, _asset, _storage, settings = await make_generation_ready_job(
+        reconstruction_session, tmp_path
+    )
+    factory = async_sessionmaker(reconstruction_session.bind, expire_on_commit=False)
+
+    with pytest.raises(ReconstructionSourceRejectedError, match="file count limit is 3"):
+        await generate_reconstruction_project(
+            factory, job.id, settings=settings.model_copy(update={"validation_max_files": 3})
+        )
+
+    async with factory() as session:
+        checkpoint = await session.scalar(
+            select(ReconstructionStageCheckpoint).where(
+                ReconstructionStageCheckpoint.stage == ReconstructionStage.GENERATION
+            )
+        )
+        stored = await session.scalars(select(GeneratedProjectRevision))
+        failed = await session.get(ReconstructionJob, job.id)
+        assert stored.all() == []
+    assert checkpoint is not None and failed is not None
+    assert checkpoint.last_error_code == "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED"
+    assert "file count limit is 3" in (checkpoint.last_error or "")
+    assert failed.status == ReconstructionJobStatus.FAILED
 
 
 @pytest.mark.asyncio

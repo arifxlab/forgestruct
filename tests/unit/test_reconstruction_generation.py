@@ -88,7 +88,7 @@ def test_standalone_html_generates_reproducible_react_project() -> None:
     assert first.files == second.files
     assert first.archive_bytes == second.archive_bytes
     assert first.archive_sha256 == second.archive_sha256
-    assert first.files["public/source/index.html"] == source_files["index.html"]
+    assert not any(path.startswith("public/") for path in first.files)
     page_component_path = next(path for path in first.files if path.startswith("src/pages/index-"))
     assert b"<main>" in first.files[page_component_path]
     assert b"Catalog" in first.files[page_component_path]
@@ -110,13 +110,12 @@ def test_multifile_project_preserves_styles_scripts_assets_and_hashes() -> None:
 
     result = build_generated_project(source_files, lineage, report, plan)
 
-    assert result.files["public/source/styles/site.css"] == source_files["styles/site.css"]
-    assert result.files["public/source/scripts/site.js"] == source_files["scripts/site.js"]
-    assert result.files["public/source/assets/logo.svg"] == source_files["assets/logo.svg"]
+    assert result.files["public/styles/site.css"] == source_files["styles/site.css"]
+    assert result.files["public/scripts/site.js"] == source_files["scripts/site.js"]
     assert result.files["public/assets/logo.svg"] == source_files["assets/logo.svg"]
     page = result.files[next(path for path in result.files if path.startswith("src/pages/index-"))]
     assert b"SourcePageFrame" not in page
-    assert b"/source/scripts/site.js" in page
+    assert b'"/scripts/site.js"' in page
     for path, digest in result.manifest["files"].items():
         assert hashlib.sha256(result.files[path]).hexdigest() == digest["sha256"]
     assert result.manifest["lineage"]["source_manifest_sha256"] == lineage.source_manifest_sha256
@@ -169,8 +168,11 @@ def test_inventory_adapter_requires_complete_hash_verified_source_bytes() -> Non
 
     result = build_generated_project_from_inventory(inventory, lineage, report, plan)
 
-    assert result.files["public/source/index.html"] == source_files["index.html"]
-    assert result.files["public/source/assets/logo.png"] == source_files["assets/logo.png"]
+    assert (
+        b"faithful"
+        in result.files[next(path for path in result.files if path.startswith("src/pages/index-"))]
+    )
+    assert result.files["public/assets/logo.png"] == source_files["assets/logo.png"]
 
     incomplete_inventory = ReconstructionInventoryResult(
         reconstruction_job_id=lineage.job_id,
@@ -211,8 +213,8 @@ def test_static_html_rewrites_internal_routes_and_asset_references() -> None:
         next(path for path in result.files if path.startswith("src/pages/index-"))
     ].decode()
     assert 'href={"/about"}' in page_component
-    assert 'href={"/source/styles/site.css"}' in page_component
-    assert 'src={"/source/assets/logo.svg"}' in page_component
+    assert 'href={"/styles/site.css"}' in page_component
+    assert 'src={"/assets/logo.svg"}' in page_component
     assert (
         "DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES"
         not in result.manifest["limitations"]
@@ -232,11 +234,7 @@ def test_secret_runtime_files_are_excluded_and_source_build_config_is_inert() ->
 
     result = build_generated_project(source_files, lineage, report, plan)
 
-    assert "public/source/.env" not in result.files
-    assert "public/source/src/credentials.ts" not in result.files
-    assert "public/source/node_modules/example/index.js" not in result.files
-    assert "public/source/package.json" in result.files
-    assert "public/package.json" not in result.files
+    assert not any(path.startswith("public/") for path in result.files)
     assert b"unsafe" not in result.files["package.json"]
     assert secret_value not in result.archive_bytes
     exclusions = {
@@ -245,7 +243,9 @@ def test_secret_runtime_files_are_excluded_and_source_build_config_is_inert() ->
     assert exclusions[".env"] == "SENSITIVE_SOURCE_FILE_EXCLUDED"
     assert exclusions["src/credentials.ts"] == "SENSITIVE_SOURCE_CONTENT_EXCLUDED"
     assert exclusions["node_modules/example/index.js"] == "UNSAFE_RUNTIME_ARTIFACT_EXCLUDED"
-    assert "SOURCE_CONFIGURATION_ROOT_ALIAS_BLOCKED" in result.manifest["limitations"]
+    assert {
+        entry["path"]: entry["reason"] for entry in result.manifest["unpublished_source_entries"]
+    } == {"package.json": "SOURCE_CONFIGURATION_NOT_PUBLISHED"}
 
 
 @pytest.mark.parametrize("path", ["../escape.txt", "/absolute.txt", "C:/drive.txt", "a\\b.txt"])
@@ -266,13 +266,15 @@ def test_generation_rejects_plan_with_different_report_lineage() -> None:
 
 def test_archive_verification_rejects_symlink_members() -> None:
     lineage, report, plan = _generation_inputs()
-    result = build_generated_project({"index.html": b"<main>content</main>"}, lineage, report, plan)
+    result = build_generated_project(
+        {"index.html": b"<main>content</main>", "logo.svg": b"<svg/>"}, lineage, report, plan
+    )
     source = io.BytesIO(result.archive_bytes)
     malformed = io.BytesIO()
     with ZipFile(source) as source_archive, ZipFile(malformed, "w") as target_archive:
         for member in source_archive.infolist():
             data = source_archive.read(member.filename)
-            if member.filename == "public/source/index.html":
+            if member.filename == "public/logo.svg":
                 member.create_system = 3
                 member.external_attr = (stat.S_IFLNK | 0o777) << 16
             target_archive.writestr(member, data)
@@ -284,7 +286,7 @@ def test_archive_verification_rejects_symlink_members() -> None:
 def test_output_package_is_deterministic_lineage_linked_and_integrity_checked() -> None:
     lineage, report, plan = _generation_inputs()
     generated = build_generated_project(
-        {"index.html": b"<main><h1>Catalog</h1></main>"},
+        {"index.html": b"<main><h1>Catalog</h1></main>", "logo.svg": b"<svg/>"},
         lineage,
         report,
         plan,
@@ -310,7 +312,7 @@ def test_output_package_is_deterministic_lineage_linked_and_integrity_checked() 
         SimpleNamespace(
             id=uuid4(),
             profile=profile,
-            profile_version="generated-project-profile-v2",
+            profile_version="generated-project-profile-v3",
             runtime_version="docker-runtime-test-v1",
             input_sha256=hashlib.sha256(profile.encode()).hexdigest(),
             status=ValidationExecutionStatus.SUCCEEDED.value,
@@ -345,8 +347,8 @@ def test_output_package_is_deterministic_lineage_linked_and_integrity_checked() 
     with ZipFile(io.BytesIO(first.archive_bytes)) as source, ZipFile(damaged, "w") as target:
         for item in source.infolist():
             contents = source.read(item.filename)
-            if item.filename == "public/source/index.html":
-                contents = b"<main>tampered</main>"
+            if item.filename == "public/logo.svg":
+                contents = b"<svg>tampered</svg>"
             target.writestr(item, contents)
     with pytest.raises(ReconstructionPackagingError):
         verify_output_package_archive(damaged.getvalue(), first.package_manifest)

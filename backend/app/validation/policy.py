@@ -4,7 +4,7 @@ import hashlib
 import json
 import re
 import unicodedata
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from pathlib import PurePosixPath
 
@@ -48,13 +48,53 @@ def normalize_validation_path(value: str) -> str:
     return normalized
 
 
+class ValidationLimitExceededError(ValueError):
+    """An input is larger than one named limit. The message is safe to show to a person."""
+
+    def __init__(self, limit: str, message: str) -> None:
+        super().__init__(message)
+        self.limit = limit
+
+
+def _megabytes(size: int) -> str:
+    return f"{size / 1_048_576:.1f} MB"
+
+
+def check_input_sizes(sizes: Mapping[str, int], limits: ValidationLimits) -> None:
+    """Reject an input that is too large, and name the limit, the size, and the largest files."""
+
+    if len(sizes) > limits.max_files:
+        raise ValidationLimitExceededError(
+            "file_count",
+            f"The project has {len(sizes)} files, and the file count limit is {limits.max_files}.",
+        )
+    largest = sorted(sizes, key=lambda path: (-sizes[path], path))
+    if largest and sizes[largest[0]] > limits.max_file_bytes:
+        raise ValidationLimitExceededError(
+            "file_size",
+            f"The file {largest[0]} is {_megabytes(sizes[largest[0]])} "
+            f"({sizes[largest[0]]:,} bytes), and the size limit for one file is "
+            f"{_megabytes(limits.max_file_bytes)} ({limits.max_file_bytes:,} bytes).",
+        )
+    total = sum(sizes.values())
+    if total > limits.max_source_bytes:
+        raise ValidationLimitExceededError(
+            "total_size",
+            f"The files of the project are {_megabytes(total)} ({total:,} bytes) together, and the "
+            f"limit is {_megabytes(limits.max_source_bytes)} ({limits.max_source_bytes:,} bytes). "
+            "The largest files are "
+            + ", ".join(f"{path} ({_megabytes(sizes[path])})" for path in largest[:3])
+            + ".",
+        )
+
+
 def validate_input_files(
     files: Sequence[ValidationInputFile], limits: ValidationLimits
 ) -> tuple[ValidationInputFile, ...]:
-    if not files or len(files) > limits.max_files:
-        raise ValueError("Validation input file count is outside the configured limit.")
+    if not files:
+        raise ValueError("Validation input file count is zero.")
+    check_input_sizes({file.path: file.size_bytes for file in files}, limits)
     seen: set[str] = set()
-    total_bytes = 0
     normalized: list[ValidationInputFile] = []
     for file in files:
         path = normalize_validation_path(file.path)
@@ -62,11 +102,6 @@ def validate_input_files(
         if folded in seen:
             raise ValueError("Validation input contains duplicate normalized paths.")
         seen.add(folded)
-        if file.size_bytes > limits.max_file_bytes:
-            raise ValueError("Validation input file size is outside the configured limit.")
-        total_bytes += file.size_bytes
-        if total_bytes > limits.max_source_bytes:
-            raise ValueError("Validation source bytes exceed the configured limit.")
         normalized.append(file.model_copy(update={"path": path}))
     return tuple(sorted(normalized, key=lambda item: (item.path.casefold(), item.path)))
 

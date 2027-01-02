@@ -150,7 +150,7 @@ def analyze_generated_project_files(files: dict[str, bytes]) -> ModernizationAna
         content = files[path]
         if len(content) > MAX_SOURCE_FILE_BYTES:
             raise ModernizationAnalysisError("A generated-project file exceeds the supported size.")
-        if path.startswith("public/source/"):
+        if path.startswith("public/"):
             preserved_source_files += 1
             continue
         if not path.startswith("src/") or pure_path.suffix.lower() not in _ELIGIBLE_SOURCE_SUFFIXES:
@@ -235,7 +235,7 @@ def analyze_generated_project_files(files: dict[str, bytes]) -> ModernizationAna
                 for condition, limitation in (
                     (
                         preserved_source_files > 0,
-                        "Preserved public/source files were not analyzed.",
+                        "Published source files in public/ were not analyzed.",
                     ),
                     (
                         unsupported_source_files > 0,

@@ -4189,10 +4189,12 @@ async def run_generated_project_validation_gates(
 
     from backend.app.services.reconstruction_repair import repair_generated_project
     from backend.app.services.reconstruction_validation import (
+        ReconstructionValidationIncompleteError,
         ReconstructionValidationInputError,
         ReconstructionValidationUnavailableError,
         execute_generated_project_validation,
     )
+    from backend.app.validation.client import ValidationBrokerClientError
 
     async with session_factory() as session:
         checkpoint = await begin_reconstruction_stage(
@@ -4246,7 +4248,7 @@ async def run_generated_project_validation_gates(
                     result=result,
                 )
             if result.exit_code is None or not result.cleanup_succeeded:
-                raise ReconstructionValidationUnavailableError(
+                raise ReconstructionValidationIncompleteError(
                     "Isolated generated validation did not complete with verified cleanup."
                 )
             passed = passed and result.status == ValidationExecutionStatus.SUCCEEDED
@@ -4273,11 +4275,25 @@ async def run_generated_project_validation_gates(
             )
         return True
     except Exception as error:
-        error_code = (
-            "GENERATED_VALIDATION_INPUT_INVALID"
-            if isinstance(error, ReconstructionValidationInputError)
-            else "GENERATED_VALIDATION_FAILED"
-        )
+        error_code = "GENERATED_VALIDATION_FAILED"
+        message = "Mandatory generated-project validation failed; output was not approved."
+        if isinstance(error, ReconstructionValidationInputError):
+            error_code, message = "GENERATED_VALIDATION_INPUT_INVALID", str(error)
+        elif isinstance(error, ReconstructionValidationIncompleteError):
+            error_code = "GENERATED_VALIDATION_INCOMPLETE"
+            message = (
+                "An isolated check stopped before it finished, for example at its time or memory "
+                "limit, so the output was not approved."
+            )
+        elif isinstance(
+            error, (ReconstructionValidationUnavailableError, ValidationBrokerClientError)
+        ):
+            error_code = "GENERATED_VALIDATION_BROKER_UNAVAILABLE"
+            message = (
+                "The isolated validation service did not complete the checks, so the output was "
+                "not approved. This is a problem with the service, not with your files. An "
+                "administrator must check that the validation broker is running."
+            )
         async with session_factory() as session:
             try:
                 failed_checkpoint = await fail_reconstruction_stage(
@@ -4286,7 +4302,7 @@ async def run_generated_project_validation_gates(
                     stage=ReconstructionStage.VALIDATION,
                     attempt_number=attempt_number,
                     error_code=error_code,
-                    error="Mandatory generated-project validation failed; output was not approved.",
+                    error=message,
                 )
                 if (
                     isinstance(error, ReconstructionValidationInputError)

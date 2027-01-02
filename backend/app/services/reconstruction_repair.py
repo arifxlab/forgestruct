@@ -35,7 +35,10 @@ from backend.app.models.reconstruction import (
     ReconstructionRepairAttempt,
     ReconstructionStageCheckpoint,
 )
-from backend.app.services.reconstruction_generation import REPAIRED_PAGE_REASON
+from backend.app.services.reconstruction_generation import (
+    REPAIRED_PAGE_REASON,
+    ReconstructionSourceRejectedError,
+)
 from backend.app.services.reconstruction_generation_service import (
     load_generated_project_archive,
     publish_repaired_project,
@@ -426,14 +429,20 @@ async def repair_generated_project(
             },
         ]
         reason_code = "failed_pages_framed"
-    await publish_repaired_project(
-        session_factory,
-        job_id=job_id,
-        attempt_number=attempt_number,
-        settings=settings,
-        repair=GeneratedProjectRepair(failure.revision.id, reason_code, tuple(failure.findings)),
-        framed_pages=framed,
-        replaced_files=replaced,
-        repairs=repairs,
-    )
+    try:
+        await publish_repaired_project(
+            session_factory,
+            job_id=job_id,
+            attempt_number=attempt_number,
+            settings=settings,
+            repair=GeneratedProjectRepair(
+                failure.revision.id, reason_code, tuple(failure.findings)
+            ),
+            framed_pages=framed,
+            replaced_files=replaced,
+            repairs=repairs,
+        )
+    except ReconstructionSourceRejectedError:
+        # An inert copy of an application is blank. The failed check is the honest result.
+        return False
     return True

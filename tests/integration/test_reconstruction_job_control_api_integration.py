@@ -227,7 +227,7 @@ async def test_validation_results_and_repairs_can_be_read(
             validation_attempt_number=1,
             execution_id=uuid4(),
             profile="generated_project_typecheck",
-            profile_version="generated-project-profile-v2",
+            profile_version="generated-project-profile-v3",
             runtime_version="docker-runtime-test-v1",
             source_manifest_sha256=revision.source_manifest_sha256,
             archive_sha256=revision.archive_sha256,
