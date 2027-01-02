@@ -1,12 +1,17 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { MemoryRouter, Route, Routes } from "react-router-dom";
+import { MemoryRouter, Route, Routes, useLocation } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { setAccessToken } from "@/api/client";
 import { AuthProvider } from "@/auth/auth-context";
 import { ProtectedRoute } from "@/auth/protected-route";
 import { LoginPage } from "@/features/login/login-page";
+
+function CurrentAddress() {
+  const { pathname, search, hash } = useLocation();
+  return <output aria-label="Current address">{pathname + search + hash}</output>;
+}
 
 function renderWithAuth(initialEntry = "/") {
   const queryClient = new QueryClient({
@@ -18,6 +23,7 @@ function renderWithAuth(initialEntry = "/") {
         initialEntries={[initialEntry]}
       >
         <AuthProvider>
+          <CurrentAddress />
           <Routes>
             <Route path="/login" element={<LoginPage />} />
             <Route
@@ -71,6 +77,27 @@ describe("login and route protection", () => {
     expect(fetchMock.mock.calls[0][0]).toBe("/api/auth/login");
     expect(fetchMock.mock.calls[1][0]).toBe("/api/auth/me");
     expect(new Headers(fetchMock.mock.calls[1][1].headers).get("Authorization")).toBe("Bearer memory-token");
+  });
+
+  // The access token is held in memory only, so a reload always leads to the sign-in page. That is
+  // the intended design; see "Sessions" in docs/OPERATIONS.md.
+  it("returns to the exact address after a reload and keeps no token that a reload could find", async () => {
+    const answers = [
+      { access_token: "memory-token", token_type: "bearer", expires_in: 300 },
+      { id: "user-1", email: "user@example.com", created_at: "2026-01-01T00:00:00Z" },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => new Response(JSON.stringify(answers.shift()), { status: 200 })));
+    renderWithAuth("/private?run=run-2#results");
+
+    fireEvent.change(await screen.findByLabelText("Email"), { target: { value: "user@example.com" } });
+    fireEvent.change(screen.getByLabelText("Password"), { target: { value: "long-enough-password" } });
+    fireEvent.click(screen.getByRole("button", { name: "Sign in" }));
+
+    expect(await screen.findByRole("heading", { name: "Private page" })).toBeVisible();
+    await waitFor(() =>
+      expect(screen.getByLabelText("Current address")).toHaveTextContent("/private?run=run-2#results"),
+    );
+    expect(JSON.stringify({ ...localStorage, ...sessionStorage }) + document.cookie).not.toContain("memory-token");
   });
 
   it("shows a safe backend error and does not authenticate on failed login", async () => {

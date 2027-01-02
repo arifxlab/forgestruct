@@ -171,7 +171,7 @@ const validationResult: components["schemas"]["GeneratedProjectValidationResultR
   generated_project_revision_id: partialRevision.id,
   validation_attempt_number: 1,
   profile: "generated_project_typecheck",
-  profile_version: "generated-project-profile-v2",
+  profile_version: "generated-project-profile-v3",
   runtime_version: "docker-runtime-v1",
   archive_sha256: partialRevision.archive_sha256,
   input_sha256: "input-sha256",
@@ -461,6 +461,26 @@ describe("project reconstruction workflow", () => {
     fireEvent.click(await screen.findByRole("button", { name: "Retry as a new run" }));
 
     await waitFor(() => expect(screen.getByLabelText("Current route")).toHaveTextContent("/jobs/job-retried"));
+  });
+
+  it("says why a run failed, and that a retry of the same files cannot help", async () => {
+    mockProjectAccess(true);
+    const message = "The project has 300 files, and the file count limit is 256.";
+    const existingJob = {
+      ...makeJob("failed", "reconstruction"),
+      checkpoints: [{
+        ...checkpoint,
+        status: "failed" as const,
+        last_error_code: "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED",
+        last_error: message,
+      }],
+    };
+    vi.stubGlobal("fetch", createFetchMock({ existingJob }).fetchMock);
+    renderReconstruction(`/workspaces/${workspaceId}/projects/${projectId}/reconstruction/${sessionId}/jobs/${jobId}`);
+
+    expect(await screen.findByText(new RegExp(message))).toHaveTextContent(
+      "Failure code: GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED.",
+    );
   });
 
   it("shows a viewer the check results and repairs, but no run controls", async () => {

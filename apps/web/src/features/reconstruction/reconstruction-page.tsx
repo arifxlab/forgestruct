@@ -772,7 +772,7 @@ function ReconstructionRunDetails({
           {jobQueryError && <p className="text-xs text-muted-foreground">The current run could not be refreshed.</p>}
           {checkpointFailure?.last_error_code && (
             <p className="rounded-md border border-destructive/40 bg-destructive/5 p-3 text-sm text-destructive" role="alert">
-              Run failure code: {checkpointFailure.last_error_code}. Detailed worker diagnostics are not exposed here.
+              {checkpointFailure.last_error ?? "The run failed."} Failure code: {checkpointFailure.last_error_code}.
             </p>
           )}
           {activeJobNote(job)}
