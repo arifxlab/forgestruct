@@ -562,6 +562,10 @@ The registry-backed endpoints are `GET /projects/{project_id}/transformation-cap
 
 CSV-to-XLSX explicitly writes all cell values as strings, and JSON-to-XLSX also retains JSON-to-CSV formula-prefix protections; neither evaluates formulas. XLSX-to-JSON returns sparse row/column coordinates and cached values only. JSON/CSV-to-HTML escapes untrusted content, emits no scripts or source-generated links, and uses a restrictive CSP. There is no HTML-to-file conversion, format chaining, PDF/DOCX conversion, or inline output preview in M6.
 
+## Sessions
+
+The web application keeps the access token in memory only. It is never written to a cookie, to local storage, or to session storage, so a script that runs in the page later cannot find it there. The consequence is that a reload, a new tab, or a closed browser ends the session. After the next sign-in the application opens the address that was requested, with its query and fragment. Sessions that survive a reload need a server-side session design, which is [not part of this release](reviews/SPRINT_14_FINAL_REVIEW_HANDOFF.md).
+
 ## Isolated reconstruction validation (M12.5)
 
 M12.5 adds an unpublished internal validation broker. The broker is the only Compose service with `/var/run/docker.sock`; the processing worker calls it on `forgestruct-validation-control` with a dedicated token loaded from a protected file. The broker has no application env file, database/Redis/provider credentials, storage volume, or application data-network attachment. Do not publish a broker port or attach it to the application data/edge network. The worker must not be granted a runtime socket.
@@ -585,6 +589,32 @@ Operational checks and recovery:
 - `tests/integration/test_validation_runtime_integration.py` exercises and inspects a real Docker runtime when available. `tests/integration/test_validation_compose_broker_integration.py` is an opt-in live Compose smoke test; set `FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER` to a test broker's exact name/ID only for that run. Fake-runtime tests are not isolation proof.
 
 The worker runs the security, type-check, and build gates of every generated project through this broker. No public route accepts code to validate. See [`M12.5_ISOLATED_VALIDATION_EXECUTION.md`](M12.5_ISOLATED_VALIDATION_EXECUTION.md) for the threat model and residual risks.
+
+### Limits of a generated project
+
+The limits of step 4 apply to the **generated** project, not only to the upload. It contains the browser files of the source once each, at most one more copy for a page that stays a source document, and about 10 generated files plus one for each page. The worker checks the limits before it stores the project, so a source that is too large fails in the generation stage, once, with the name of the limit:
+
+| Failure code | Default limit | Setting |
+|---|---|---|
+| `GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED` | 256 files | `VALIDATION_MAX_FILES` |
+| `GENERATED_PROJECT_FILE_SIZE_LIMIT_EXCEEDED` | 4 MiB for one file | `VALIDATION_MAX_FILE_BYTES` |
+| `GENERATED_PROJECT_TOTAL_SIZE_LIMIT_EXCEEDED` | 16 MiB for all files | `VALIDATION_MAX_SOURCE_BYTES` |
+
+The defaults are also the maxima. A setting can only make a limit smaller, and the broker and the worker need the same value.
+
+### When a reconstruction run fails
+
+The run page shows the code and its explanation. The results of each check are listed below it.
+
+| Failure code | Meaning | What to do |
+|---|---|---|
+| `GENERATED_VALIDATION_BROKER_UNAVAILABLE` | The worker has no broker, or the broker does not answer. The files are not the cause. | Check that the broker runs and that `VALIDATION_BROKER_URL` and the token are set for the processing worker. Then retry the run. |
+| `GENERATED_VALIDATION_INCOMPLETE` | A check reached its time or memory limit, or its container could not be removed. | Look at the broker log. Retry the run when the machine is less busy. |
+| `GENERATED_VALIDATION_FAILED` | A security, type, or build check found a problem. | Read the findings of the check. |
+| `GENERATED_PROJECT_*_LIMIT_EXCEEDED` | The project is larger than the isolated checks allow. | Remove or compress files. A retry of the same files fails again. |
+| `NO_RECONSTRUCTABLE_PAGE` | The upload has no HTML page. | Upload the files of a web page, including its HTML file. |
+| `SOURCE_APPLICATION_NOT_SUPPORTED` | The application needs npm packages other than React. The message names them. | Not supported. Upload the built site instead, if there is one. |
+| `SOURCE_PAGE_BLANK` | The opening page shows nothing unless code runs that ForgeStruct could not rebuild. | Check that the upload contains the source files that the page loads. |
 
 ### Releasing, disabling, and rolling back reconstruction
 

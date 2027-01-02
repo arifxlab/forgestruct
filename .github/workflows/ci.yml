@@ -348,6 +348,13 @@ jobs:
               "artifacts/test-reports/reconstruction-benchmark/$corpus.json" \
               | tee -a "$GITHUB_STEP_SUMMARY"
           done
+      - name: Open generated projects in their production preview and audit their dependencies
+        run: |
+          set -euo pipefail
+          uv run python -m scripts.generated_preview_check \
+            artifacts/test-reports/reconstruction-benchmark/production-preview.json \
+            --screenshots artifacts/test-reports/reconstruction-benchmark/production-preview \
+            | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Upload benchmark results
         if: always()
         uses: actions/upload-artifact@v4
@@ -918,9 +925,21 @@ jobs:
           unset BOOTSTRAP_EMAIL BOOTSTRAP_PASSWORD BOOTSTRAP_WORKSPACE_NAME
           export PLATFORM_OPERATOR_EMAIL='owner@example.test'
           uv run python -m scripts.provision_platform_operator
-      - name: Run the API, workers, and frontend, and check the setup
+      - name: Prepare and start the validation broker
         run: |
           mkdir -p artifacts/clean-checkout
+          docker build --file infrastructure/docker/Dockerfile.validation-executor --tag forgestruct-validation-executor:local .
+          mkdir -p -m 700 "$HOME/.forgestruct-validation"
+          uv run python -c 'import secrets; print(secrets.token_urlsafe(48))' > "$HOME/.forgestruct-validation/validation_broker_token"
+          chmod 600 "$HOME/.forgestruct-validation/validation_broker_token"
+          grep -q validation-broker /etc/hosts || echo '127.0.0.1 validation-broker' | sudo tee -a /etc/hosts
+          export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
+          export VALIDATION_EXECUTOR_IMAGE="$(docker image inspect --format '{{.Id}}' forgestruct-validation-executor:local)"
+          uv run uvicorn backend.app.validation.broker_server:app --host 127.0.0.1 --port 8081 > artifacts/clean-checkout/broker.log 2>&1 &
+      - name: Run the API, workers, and frontend, and check the setup
+        run: |
+          export VALIDATION_BROKER_URL='http://validation-broker:8081'
+          export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
           uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000 > artifacts/clean-checkout/api.log 2>&1 &
           uv run python -m backend.app.workers.registration > artifacts/clean-checkout/registration.log 2>&1 &
           uv run python -m backend.app.workers.processing > artifacts/clean-checkout/processing.log 2>&1 &
@@ -929,6 +948,7 @@ jobs:
             --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5173/api/health/ready
           export CHECK_EMAIL='owner@example.test'
           export CHECK_PASSWORD='replace-with-a-long-local-password'
+          export CHECK_RECONSTRUCTION=1
           uv run python scripts/check_local_setup.py
       - name: Run the lint, type, and frontend checks
         run: |
