@@ -1,0 +1,43 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Our bread | Corner Bakery</title>
+  <link rel="icon" href="../images/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="../index.html"><img src="../images/logo.svg" alt="Corner Bakery" width="48" height="48"></a>
+    <button class="menu-button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav id="site-nav">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="menu.html">Our bread</a></li>
+        <li><a href="order.html">Order</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main>
+    <h1>Our bread</h1>
+    <div class="tabs" role="tablist">
+      <button role="tab" data-panel="loaves" aria-selected="true">Loaves</button>
+      <button role="tab" data-panel="rolls" aria-selected="false">Rolls</button>
+    </div>
+    <div class="panel" id="loaves">
+      <table>
+        <caption>Loaves</caption>
+        <tr><th>Bread</th><th>Price</th></tr>
+        <tr><td>Sourdough</td><td>4.50</td></tr>
+        <tr><td>Rye</td><td>4.20</td></tr>
+      </table>
+    </div>
+    <div class="panel" id="rolls" hidden>
+      <dl><dt>Poppy seed<dd>0.90<dt>Spelt<dd>1.10</dl>
+    </div>
+  </main>
+  <footer><p>Open daily from 07:00 &ndash; 15:00 &copy; Corner Bakery</p></footer>
+  <script src="../scripts/menu.js" defer></script>
+  <script src="../scripts/tabs.js"></script>
+</body>
+</html>

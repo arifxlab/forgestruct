@@ -120,7 +120,7 @@ def test_generated_project_profiles_are_fixed_and_cover_all_project_files(
     assert tuple(item.path for item in result.files) == tuple(sorted(item[0] for item in files))
     assert _matches_profile("src/App.tsx", profile)
     assert _matches_profile("public/source/index.html", profile)
-    assert _PROFILE_VERSIONS[profile] == "generated-project-profile-v1"
+    assert _PROFILE_VERSIONS[profile] == "generated-project-profile-v3"
 
 
 def test_composite_generated_validation_profile_cannot_be_executed_by_broker() -> None:

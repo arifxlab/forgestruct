@@ -34,6 +34,7 @@ const job: ReconstructionJob = {
   source_count: 2,
   manifest_sha256: "manifest-sha256",
   recovery_count: 0,
+  ai_repair_enabled: false,
   sources: [],
   checkpoints: [],
   created_at: timestamp,

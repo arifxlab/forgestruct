@@ -710,6 +710,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/cancel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Cancel Reconstruction Job Endpoint */
+        post: operations["cancel_reconstruction_job_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__cancel_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/retry": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Retry Reconstruction Job Endpoint */
+        post: operations["retry_reconstruction_job_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__retry_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/validation-results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Validation Results Endpoint */
+        get: operations["list_validation_results_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__validation_results_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/repair-attempts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List Repair Attempts Endpoint */
+        get: operations["list_repair_attempts_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__repair_attempts_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/generated-revisions": {
         parameters: {
             query?: never;
@@ -2319,6 +2387,44 @@ export interface components {
              */
             created_at: string;
         };
+        /** GeneratedProjectValidationResultResponse */
+        GeneratedProjectValidationResultResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /**
+             * Generated Project Revision Id
+             * Format: uuid
+             */
+            generated_project_revision_id: string;
+            /** Validation Attempt Number */
+            validation_attempt_number: number;
+            /** Profile */
+            profile: string;
+            /** Profile Version */
+            profile_version: string;
+            /** Runtime Version */
+            runtime_version: string;
+            /** Archive Sha256 */
+            archive_sha256: string;
+            /** Input Sha256 */
+            input_sha256: string;
+            /** Status */
+            status: string;
+            /** Exit Code */
+            exit_code: number | null;
+            /** Cleanup Succeeded */
+            cleanup_succeeded: boolean;
+            /** Diagnostics */
+            diagnostics: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
         /** HTTPValidationError */
         HTTPValidationError: {
             /** Detail */
@@ -3065,6 +3171,12 @@ export interface components {
             reconstruction_mode: components["schemas"]["ReconstructionMode"];
             /** Sources */
             sources: components["schemas"]["ReconstructionSourceCreate"][];
+            /**
+             * Ai Repair Enabled
+             * @description Allow one AI-assisted repair of generated files that fail a check. This sends redacted content of those files to the AI provider of this server.
+             * @default false
+             */
+            ai_repair_enabled: boolean;
         };
         /** ReconstructionJobResponse */
         ReconstructionJobResponse: {
@@ -3093,6 +3205,8 @@ export interface components {
             manifest_sha256: string;
             /** Recovery Count */
             recovery_count: number;
+            /** Ai Repair Enabled */
+            ai_repair_enabled: boolean;
             /** Sources */
             sources: components["schemas"]["ReconstructionJobSourceResponse"][];
             /** Checkpoints */
@@ -3218,6 +3332,38 @@ export interface components {
              */
             updated_at: string;
         };
+        /** ReconstructionRepairAttemptResponse */
+        ReconstructionRepairAttemptResponse: {
+            /**
+             * Id
+             * Format: uuid
+             */
+            id: string;
+            /** Attempt Number */
+            attempt_number: number;
+            /**
+             * Source Revision Id
+             * Format: uuid
+             */
+            source_revision_id: string;
+            /** Resulting Revision Id */
+            resulting_revision_id: string | null;
+            status: components["schemas"]["ReconstructionRepairStatus"];
+            /** Reason Code */
+            reason_code: string;
+            /** Triggering Findings */
+            triggering_findings: string[];
+            /**
+             * Created At
+             * Format: date-time
+             */
+            created_at: string;
+        };
+        /**
+         * ReconstructionRepairStatus
+         * @enum {string}
+         */
+        ReconstructionRepairStatus: "applied" | "skipped" | "failed";
         /** ReconstructionSourceCreate */
         ReconstructionSourceCreate: {
             /**
@@ -3317,7 +3463,7 @@ export interface components {
          * SecurityAuditAction
          * @enum {string}
          */
-        SecurityAuditAction: "workspace_member_added" | "workspace_member_role_changed" | "workspace_member_removed" | "project_deletion_requested" | "file_deletion_requested" | "ai_analysis_requested" | "user_created" | "workspace_created" | "platform_operator_granted";
+        SecurityAuditAction: "workspace_member_added" | "workspace_member_role_changed" | "workspace_member_removed" | "project_deletion_requested" | "file_deletion_requested" | "ai_analysis_requested" | "reconstruction_ai_repair_allowed" | "user_created" | "workspace_created" | "platform_operator_granted";
         /**
          * SecurityAuditActor
          * @enum {string}
@@ -5383,6 +5529,138 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ReconstructionJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    cancel_reconstruction_job_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__cancel_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                reconstruction_project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconstructionJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    retry_reconstruction_job_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__retry_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                reconstruction_project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconstructionJobResponse"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_validation_results_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__validation_results_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                reconstruction_project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GeneratedProjectValidationResultResponse"][];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    list_repair_attempts_endpoint_projects__project_id__reconstruction_projects__reconstruction_project_id__jobs__job_id__repair_attempts_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                project_id: string;
+                reconstruction_project_id: string;
+                job_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReconstructionRepairAttemptResponse"][];
                 };
             };
             /** @description Validation Error */

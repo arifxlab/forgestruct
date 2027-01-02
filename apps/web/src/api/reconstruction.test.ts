@@ -18,6 +18,7 @@ describe("reconstruction API client", () => {
     await reconstructionApi.createJob("project/one", "session/one", {
       strategy: "faithful",
       reconstruction_mode: "analysis_only",
+      ai_repair_enabled: false,
       sources: [{ file_asset_id: "file-1", source_path: "src/main.py", role: "source" }],
     });
 
@@ -29,6 +30,7 @@ describe("reconstruction API client", () => {
     expect(JSON.parse(String(request.body))).toEqual({
       strategy: "faithful",
       reconstruction_mode: "analysis_only",
+      ai_repair_enabled: false,
       sources: [{ file_asset_id: "file-1", source_path: "src/main.py", role: "source" }],
     });
   });

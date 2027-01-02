@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "corpus_version": "m12.9-v2",
+  "provenance": "ForgeStruct-authored synthetic projects; no customer or third-party project data.",
+  "split": "development",
+  "cases": [
+    {
+      "case_id": "task-board",
+      "description": "One standalone HTML file with inline styles and scripts, a form, inline handlers, saved state, and a dynamic table.",
+      "baseline": "static",
+      "expected_rendering": {"index.html": "react_markup"}
+    },
+    {
+      "case_id": "bakery-site",
+      "description": "Three linked pages with shared navigation, a shared style sheet, a menu script, tabs, and a validated order form.",
+      "baseline": "static",
+      "expected_rendering": {
+        "index.html": "react_markup",
+        "pages/menu.html": "react_markup",
+        "pages/order.html": "react_markup"
+      }
+    },
+    {
+      "case_id": "expense-tracker",
+      "description": "A React and TypeScript source project with state, a reducer, components, and a style module.",
+      "baseline": "build",
+      "expected_rendering": {"index.html": "react_source"}
+    },
+    {
+      "case_id": "legacy-writer",
+      "description": "A page that writes its content while it is parsed. It must stay an inert source frame.",
+      "baseline": "static",
+      "expected_rendering": {"index.html": "source_document_frame"}
+    },
+    {
+      "case_id": "chart-app",
+      "description": "A React source project that needs a package the trusted toolchain does not install.",
+      "baseline": "none",
+      "expected_rendering": {"index.html": "source_document_frame"}
+    }
+  ]
+}

@@ -1,0 +1,104 @@
+<!DOCTYPE html>
+<html lang="en" class="no-js">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="A small task board">
+  <title>Task board</title>
+  <style>
+    * { box-sizing: border-box; }
+    body { margin: 0; font-family: Arial, sans-serif; display: flex; flex-direction: column; min-height: 100vh; }
+    header { background: #1f3a5f; color: #fff; padding: 16px 24px; }
+    main { flex: 1; max-width: 720px; padding: 24px; width: 100%; }
+    form { display: flex; gap: 8px; margin-bottom: 16px; }
+    table { border-collapse: collapse; width: 100%; }
+    td, th { border: 1px solid #ccd; padding: 6px 8px; text-align: left; }
+    .done td:first-child { text-decoration: line-through; color: #777; }
+    body.compact td, body.compact th { padding: 2px 4px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>Task board</h1>
+    <p id="summary">Loading</p>
+  </header>
+  <main>
+    <form id="new-task">
+      <label for="title">Task</label>
+      <input id="title" name="title" type="text" required maxlength="60" placeholder="What needs doing?">
+      <select id="priority" name="priority">
+        <option value="low">Low</option>
+        <option value="normal" selected>Normal</option>
+        <option value="high">High</option>
+      </select>
+      <button type="submit">Add task</button>
+    </form>
+    <p>
+      <label><input type="checkbox" id="hide-done"> Hide finished tasks</label>
+      <button type="button" onclick="toggleCompact(this)">Compact view</button>
+      <button type="button" id="clear" disabled>Clear finished</button>
+    </p>
+    <table>
+      <thead>
+        <tr><th scope="col">Task<th scope="col">Priority<th scope="col" colspan="2">Actions
+      <tbody id="rows">
+    </table>
+    <details><summary>Help</summary><p>Tasks are saved in this browser.</p></details>
+  </main>
+  <script>
+    document.documentElement.className = "js";
+    var tasks = JSON.parse(localStorage.getItem("tasks") || "null") || [
+      { title: "Review the plan", priority: "high", done: false },
+      { title: "Book a room", priority: "low", done: true }
+    ];
+    function save() { localStorage.setItem("tasks", JSON.stringify(tasks)); render(); }
+    function toggleCompact(button) {
+      var compact = document.body.classList.toggle("compact");
+      button.textContent = compact ? "Normal view" : "Compact view";
+    }
+    function render() {
+      var rows = document.getElementById("rows");
+      var hide = document.getElementById("hide-done").checked;
+      rows.innerHTML = "";
+      tasks.forEach(function (task, index) {
+        var row = rows.insertRow();
+        row.className = task.done ? "done" : "";
+        if (hide && task.done) { row.classList.add("hidden"); }
+        row.insertCell().textContent = task.title;
+        row.insertCell().textContent = task.priority;
+        [["Toggle", function () { task.done = !task.done; }],
+         ["Delete", function () { tasks.splice(index, 1); }]].forEach(function (action) {
+          var button = document.createElement("button");
+          button.type = "button";
+          button.textContent = action[0];
+          button.addEventListener("click", function () { action[1](); save(); });
+          row.insertCell().appendChild(button);
+        });
+      });
+      var finished = tasks.filter(function (task) { return task.done; }).length;
+      document.getElementById("summary").textContent = finished + " of " + tasks.length + " finished";
+      document.getElementById("clear").disabled = finished === 0;
+    }
+  </script>
+  <script>
+    document.addEventListener("DOMContentLoaded", function () {
+      document.getElementById("new-task").addEventListener("submit", function (event) {
+        event.preventDefault();
+        var title = document.getElementById("title");
+        tasks.push({ title: title.value.trim(), priority: document.getElementById("priority").value, done: false });
+        title.value = "";
+        save();
+      });
+      document.getElementById("hide-done").addEventListener("change", render);
+      document.getElementById("clear").addEventListener("click", function () {
+        if (confirm("Remove the finished tasks?")) {
+          tasks = tasks.filter(function (task) { return !task.done; });
+          save();
+        }
+      });
+      render();
+    });
+  </script>
+</body>
+</html>

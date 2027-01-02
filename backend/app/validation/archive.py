@@ -19,7 +19,9 @@ from backend.app.validation.contracts import (
     ValidationProfile,
 )
 from backend.app.validation.policy import (
+    ValidationLimitExceededError,
     ValidationLimits,
+    check_input_sizes,
     normalize_validation_path,
     validate_input_files,
 )
@@ -80,15 +82,22 @@ def build_validation_archive(
     ):
         raise ValidationArchiveError("Source manifest digest is malformed.")
 
-    file_records = tuple(
-        ValidationInputFile(
-            path=path,
-            size_bytes=len(content),
-            sha256=hashlib.sha256(content).hexdigest(),
+    try:
+        # Before the records are built, because their own bounds would not name the limit.
+        check_input_sizes({path: len(content) for path, content in files}, limits)
+        file_records = tuple(
+            ValidationInputFile(
+                path=path,
+                size_bytes=len(content),
+                sha256=hashlib.sha256(content).hexdigest(),
+            )
+            for path, content in files
         )
-        for path, content in files
-    )
-    validated_files = validate_input_files(file_records, limits)
+        validated_files = validate_input_files(file_records, limits)
+    except ValidationLimitExceededError as error:
+        raise ValidationArchiveError(str(error)) from error
+    except ValueError as error:
+        raise ValidationArchiveError("Input transfer contains an unsupported file.") from error
     content_by_path: dict[str, bytes] = {}
     for path, content in files:
         normalized = normalize_validation_path(path)

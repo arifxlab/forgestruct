@@ -1,6 +1,11 @@
 from typing import Protocol
 
-from backend.app.ai.contracts import AIProviderRequest, AIProviderResponse
+from backend.app.ai.contracts import (
+    AIProviderRequest,
+    AIProviderResponse,
+    AIRepairRequest,
+    AIRepairResponse,
+)
 
 
 class AIProviderError(RuntimeError):
@@ -21,3 +26,5 @@ class AIProvider(Protocol):
     provider_id: str
 
     async def analyze(self, request: AIProviderRequest) -> AIProviderResponse: ...
+
+    async def repair(self, request: AIRepairRequest) -> AIRepairResponse: ...

@@ -139,7 +139,10 @@ from backend.app.services.reconstruction_behavior_analysis import (
     ReconstructionBehaviorAnalysisError,
     ReconstructionBehaviorAnalysisLimitError,
 )
-from backend.app.services.reconstruction_generation import ReconstructionGenerationError
+from backend.app.services.reconstruction_generation import (
+    ReconstructionGenerationError,
+    ReconstructionSourceRejectedError,
+)
 from backend.app.services.reconstruction_generation_service import generate_reconstruction_project
 from backend.app.services.reconstruction_inventory import (
     ReconstructionInventoryError,
@@ -154,6 +157,7 @@ from backend.app.services.reconstruction_source_analysis import (
     analyze_reconstruction_sources,
 )
 from backend.app.services.reconstruction_validation import (
+    ReconstructionValidationIncompleteError,
     ReconstructionValidationInputError,
     ReconstructionValidationUnavailableError,
 )
@@ -455,6 +459,13 @@ def _classify_failure(
             "Reconstruction analysis failed and will be retried.",
         )
     if operation_type == ProcessingOperationType.RECONSTRUCTION_GENERATION:
+        if isinstance(error, ReconstructionSourceRejectedError):
+            # The run shows the full reason. It can name uploaded files, so it is not repeated here.
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "ForgeStruct cannot rebuild this source. The reconstruction run shows the reason.",
+            )
         if isinstance(error, (ReconstructionGenerationError, ReconstructionInventoryError)):
             return (
                 ProcessingFailureDisposition.PERMANENT,
@@ -496,6 +507,12 @@ def _classify_failure(
                 ProcessingFailureDisposition.INTEGRITY,
                 "GENERATED_VALIDATION_STAGE_REJECTED",
                 "Generated validation could not use the pinned workflow checkpoint.",
+            )
+        if isinstance(error, ReconstructionValidationIncompleteError):
+            return (
+                ProcessingFailureDisposition.RETRYABLE,
+                "GENERATED_VALIDATION_INCOMPLETE",
+                "The isolated checks stopped before they finished.",
             )
         if isinstance(
             error,

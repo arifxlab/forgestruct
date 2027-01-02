@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+import unicodedata
 from bisect import bisect_right
 from dataclasses import dataclass
 from html.parser import HTMLParser
@@ -334,7 +335,7 @@ def _resolve_local_reference(
         return "external", None
     if not parsed.path:
         return "fragment_or_query", None
-    path = unquote(parsed.path)
+    path = unicodedata.normalize("NFC", unquote(parsed.path))
     root_parts = list(PurePosixPath(source_root).parts) if source_root else []
     parts = (
         root_parts.copy()

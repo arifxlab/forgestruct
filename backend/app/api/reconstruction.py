@@ -1,3 +1,5 @@
+from collections.abc import Iterator
+from contextlib import contextmanager
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from typing import Annotated
@@ -17,15 +19,18 @@ from backend.app.db.session import AsyncSessionFactory, get_db_session
 from backend.app.models.reconstruction import (
     AnalysisReport,
     GeneratedProjectRevision,
+    GeneratedProjectValidationResult,
     OutputPackage,
     ReconstructionJob,
     ReconstructionPlan,
     ReconstructionProject,
+    ReconstructionRepairAttempt,
 )
 from backend.app.models.user import User
 from backend.app.schemas.reconstruction import (
     AnalysisReportResponse,
     GeneratedProjectRevisionResponse,
+    GeneratedProjectValidationResultResponse,
     OutputPackageResponse,
     ReconstructionAnalysisArtifactsResponse,
     ReconstructionJobCreate,
@@ -33,23 +38,78 @@ from backend.app.schemas.reconstruction import (
     ReconstructionPlanResponse,
     ReconstructionProjectCreate,
     ReconstructionProjectResponse,
+    ReconstructionRepairAttemptResponse,
 )
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
 from backend.app.services.reconstruction_generation_service import copy_generated_project_archive
 from backend.app.services.reconstruction_packaging_service import copy_output_package_archive
 from backend.app.services.reconstruction_workflow import (
     ReconstructionAnalysisArtifactError,
+    ReconstructionJobTransitionError,
     ReconstructionProjectNotAvailableError,
     ReconstructionProjectNotFoundError,
     ReconstructionSourceAssetNotFoundError,
     ReconstructionSourceAssetUnavailableError,
     ReconstructionSourceSpec,
     admit_reconstruction_job,
+    cancel_reconstruction_job,
     create_reconstruction_project,
     get_analysis_report_revision,
+    retry_reconstruction_job,
 )
 
 router = APIRouter(tags=["Software Reconstruction"])
+
+
+@contextmanager
+def _admission_errors() -> Iterator[None]:
+    """Turn the reasons why a job cannot be queued into API responses."""
+
+    try:
+        yield
+    except ReconstructionProjectNotFoundError:
+        raise HTTPException(status_code=404, detail="Reconstruction session not found.") from None
+    except ReconstructionProjectNotAvailableError:
+        raise HTTPException(
+            status_code=409, detail="Archived projects cannot start reconstruction runs."
+        ) from None
+    except ReconstructionSourceAssetNotFoundError:
+        raise HTTPException(
+            status_code=404, detail="A source asset was not found in this project."
+        ) from None
+    except ReconstructionSourceAssetUnavailableError:
+        raise HTTPException(
+            status_code=409, detail="A source asset is not available for reconstruction."
+        ) from None
+    except ValueError as error:
+        raise HTTPException(status_code=422, detail=str(error)) from None
+
+
+async def _require_job(
+    session: AsyncSession, project_id: UUID, session_id: UUID, job_id: UUID
+) -> None:
+    """Check the scope of the job, and leave no transaction open for the service that follows."""
+
+    found = await session.scalar(
+        _job_query(project_id, session_id, job_id).with_only_columns(ReconstructionJob.id)
+    )
+    await session.rollback()
+    if found is None:
+        raise HTTPException(status_code=404, detail="Reconstruction job not found.")
+
+
+async def _job_response(session: AsyncSession, job_id: UUID) -> ReconstructionJobResponse:
+    job = await session.scalar(
+        select(ReconstructionJob)
+        .options(
+            selectinload(ReconstructionJob.sources), selectinload(ReconstructionJob.checkpoints)
+        )
+        .where(ReconstructionJob.id == job_id)
+        .execution_options(populate_existing=True)
+    )
+    if job is None:
+        raise HTTPException(status_code=500, detail="The reconstruction job could not be reloaded.")
+    return ReconstructionJobResponse.model_validate(job)
 
 
 @router.post(
@@ -131,8 +191,9 @@ async def create_reconstruction_job_endpoint(
     reconstruction_project_id: UUID,
     payload: ReconstructionJobCreate,
     session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: Annotated[User, Depends(get_current_user)],
 ) -> ReconstructionJobResponse:
-    try:
+    with _admission_errors():
         job = await admit_reconstruction_job(
             session,
             project_id=project_id,
@@ -147,34 +208,90 @@ async def create_reconstruction_job_endpoint(
                 )
                 for source in payload.sources
             ],
+            ai_repair_allowed_by=user.id if payload.ai_repair_enabled else None,
         )
-    except ReconstructionProjectNotFoundError:
-        raise HTTPException(status_code=404, detail="Reconstruction session not found.") from None
-    except ReconstructionProjectNotAvailableError:
-        raise HTTPException(
-            status_code=409, detail="Archived projects cannot start reconstruction runs."
-        ) from None
-    except ReconstructionSourceAssetNotFoundError:
-        raise HTTPException(
-            status_code=404, detail="A source asset was not found in this project."
-        ) from None
-    except ReconstructionSourceAssetUnavailableError:
-        raise HTTPException(
-            status_code=409, detail="A source asset is not available for reconstruction."
-        ) from None
-    except ValueError as error:
-        raise HTTPException(status_code=422, detail=str(error)) from None
+    return await _job_response(session, job.id)
 
-    persisted_job = await session.scalar(
-        select(ReconstructionJob)
-        .options(
-            selectinload(ReconstructionJob.sources), selectinload(ReconstructionJob.checkpoints)
-        )
-        .where(ReconstructionJob.id == job.id)
+
+@router.post(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/cancel",
+    response_model=ReconstructionJobResponse,
+    dependencies=[Depends(require_project_writer)],
+)
+async def cancel_reconstruction_job_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> ReconstructionJobResponse:
+    await _require_job(session, project_id, reconstruction_project_id, job_id)
+    try:
+        await cancel_reconstruction_job(session, job_id)
+    except ReconstructionJobTransitionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return await _job_response(session, job_id)
+
+
+@router.post(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/retry",
+    response_model=ReconstructionJobResponse,
+    status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(require_project_writer)],
+)
+async def retry_reconstruction_job_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+    user: Annotated[User, Depends(get_current_user)],
+) -> ReconstructionJobResponse:
+    await _require_job(session, project_id, reconstruction_project_id, job_id)
+    try:
+        with _admission_errors():
+            job = await retry_reconstruction_job(session, job_id, requested_by=user.id)
+    except ReconstructionJobTransitionError as error:
+        raise HTTPException(status_code=409, detail=str(error)) from None
+    return await _job_response(session, job.id)
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/validation-results",
+    response_model=list[GeneratedProjectValidationResultResponse],
+    dependencies=[Depends(require_project_reader)],
+)
+async def list_validation_results_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[GeneratedProjectValidationResultResponse]:
+    await _require_job(session, project_id, reconstruction_project_id, job_id)
+    rows = await session.scalars(
+        select(GeneratedProjectValidationResult)
+        .where(GeneratedProjectValidationResult.reconstruction_job_id == job_id)
+        .order_by(GeneratedProjectValidationResult.created_at, GeneratedProjectValidationResult.id)
     )
-    if persisted_job is None:
-        raise HTTPException(status_code=500, detail="The reconstruction job could not be reloaded.")
-    return ReconstructionJobResponse.model_validate(persisted_job)
+    return [GeneratedProjectValidationResultResponse.model_validate(row) for row in rows]
+
+
+@router.get(
+    "/projects/{project_id}/reconstruction-projects/{reconstruction_project_id}/jobs/{job_id}/repair-attempts",
+    response_model=list[ReconstructionRepairAttemptResponse],
+    dependencies=[Depends(require_project_reader)],
+)
+async def list_repair_attempts_endpoint(
+    project_id: UUID,
+    reconstruction_project_id: UUID,
+    job_id: UUID,
+    session: Annotated[AsyncSession, Depends(get_db_session)],
+) -> list[ReconstructionRepairAttemptResponse]:
+    await _require_job(session, project_id, reconstruction_project_id, job_id)
+    rows = await session.scalars(
+        select(ReconstructionRepairAttempt)
+        .where(ReconstructionRepairAttempt.reconstruction_job_id == job_id)
+        .order_by(ReconstructionRepairAttempt.attempt_number)
+    )
+    return [ReconstructionRepairAttemptResponse.model_validate(row) for row in rows]
 
 
 @router.get(

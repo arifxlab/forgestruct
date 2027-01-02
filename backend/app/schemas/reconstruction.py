@@ -10,6 +10,7 @@ from backend.app.models.enums import (
     ReconstructionJobStatus,
     ReconstructionMode,
     ReconstructionOutcome,
+    ReconstructionRepairStatus,
     ReconstructionStage,
     ReconstructionStrategy,
 )
@@ -62,6 +63,13 @@ class ReconstructionJobCreate(BaseModel):
     strategy: ReconstructionStrategy
     reconstruction_mode: ReconstructionMode
     sources: list[ReconstructionSourceCreate] = Field(min_length=1, max_length=250)
+    ai_repair_enabled: bool = Field(
+        default=False,
+        description=(
+            "Allow one AI-assisted repair of generated files that fail a check. This sends "
+            "redacted content of those files to the AI provider of this server."
+        ),
+    )
 
     @model_validator(mode="after")
     def ensure_unique_sources(self) -> ReconstructionJobCreate:
@@ -71,6 +79,12 @@ class ReconstructionJobCreate(BaseModel):
         paths = [source.source_path.casefold() for source in self.sources]
         if len(set(paths)) != len(paths):
             raise ValueError("Source paths must be unique after normalization.")
+        return self
+
+    @model_validator(mode="after")
+    def ensure_repair_has_output(self) -> ReconstructionJobCreate:
+        if self.ai_repair_enabled and self.reconstruction_mode == ReconstructionMode.ANALYSIS_ONLY:
+            raise ValueError("An analysis-only run has no output that AI could repair.")
         return self
 
 
@@ -100,6 +114,7 @@ class ReconstructionJobResponse(BaseModel):
     source_count: int
     manifest_sha256: str
     recovery_count: int
+    ai_repair_enabled: bool
     sources: list[ReconstructionJobSourceResponse]
     checkpoints: list[ReconstructionStageCheckpointResponse]
     created_at: datetime
@@ -189,6 +204,37 @@ class GeneratedProjectRevisionResponse(BaseModel):
     archive_size_bytes: int
     outcome: ReconstructionOutcome
     limitation_codes: list[str]
+    created_at: datetime
+
+
+class GeneratedProjectValidationResultResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    generated_project_revision_id: UUID
+    validation_attempt_number: int
+    profile: str
+    profile_version: str
+    runtime_version: str
+    archive_sha256: str
+    input_sha256: str
+    status: str
+    exit_code: int | None
+    cleanup_succeeded: bool
+    diagnostics: list[str]
+    created_at: datetime
+
+
+class ReconstructionRepairAttemptResponse(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: UUID
+    attempt_number: int
+    source_revision_id: UUID
+    resulting_revision_id: UUID | None
+    status: ReconstructionRepairStatus
+    reason_code: str
+    triggering_findings: list[str]
     created_at: datetime
 
 

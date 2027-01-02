@@ -1,0 +1,9 @@
+@import url("base.css");
+.site-header { align-items: center; background: #f4e3c8; display: flex; gap: 16px; padding: 8px 16px; }
+.site-header nav ul { display: flex; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.menu-open .site-header { background: #e2c48f; }
+.hero { background-color: #7a4a1d; background-repeat: no-repeat; color: #fff; padding: 48px 24px; }
+.call { color: #ffe9b8; }
+.tabs [aria-selected="true"] { font-weight: bold; }
+.errors { color: #a01818; }
+footer { background: url("../images/logo.svg") no-repeat right; border-top: 1px solid #d9c7a5; }

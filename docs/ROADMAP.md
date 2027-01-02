@@ -524,12 +524,13 @@ ForgeStruct follows a working-software-first delivery strategy:
 
 The goal is a maintainable, extensible platform built through verified engineering increments—not premature implementation of every planned subsystem.
 
-## 19. M12.6 — Faithful Reconstruction Generation
+## 19. M12 — Software Reconstruction Engine
 
-**Status: Implementation merged and CI-verified for its tested scope; M12 overall remains PARTIAL.**
+**Status: implemented and waiting for independent review; M12 remains PARTIAL.** [`M12_EXIT_CRITERIA.md`](M12_EXIT_CRITERIA.md) is the current record.
 
-- Deterministic generation consumes the pinned source manifest and exact report/plan revisions, emits a separate React + TypeScript + Vite project, and records normalized paths, per-file hashes, archive hash, provenance, exclusions, uncertainty, and generator/toolchain versions.
-- Static HTML becomes React/TSX where supported; dynamic pages that require source-native script/form behavior remain in the generated source-document frame and are explicitly identified as a limitation.
-- The existing durable processing worker now sequences generation, mandatory isolated security/type/build validation, and eligible packaging. It does not execute user scripts, lifecycle hooks, source build configs, or user-selected commands.
-- Published revisions and packages are immutable and parent-project scoped. Project deletion uses a tombstone and the existing retryable purge worker; output objects are retained until authorized deletion, and project deletion does not complete while dependent storage intents remain.
-- PR #57 main CI run `51958640626` passed the backend/migration checks, generated-project Docker validation, authenticated browser workflow, and non-deleting reconciliation smoke; it also passed the coordinated restore drill and CSV processing/sandbox tests. Local database/runtime setup limitations are not substituted for CI evidence. Independent held-out adjudication, behavior-equivalence acceptance, broader cross-account browser coverage, production TLS/network enforcement, and production readiness remain open; see the M0–M12 matrix before starting M13.
+- A run analyzes pinned source files and, if asked, generates a separate React, TypeScript, and Vite project. Sources are never changed.
+- Pages become typed React components and keep their own scripts. React sources are built directly. A page that cannot be reproduced is shown in an inert frame and named as a limitation.
+- Modernization is a separate strategy that shares identical regions and loads pages on demand.
+- Security, type check, and build run in isolated containers. Output that fails the type check or build can be repaired at most three times. AI-assisted repair is optional and off by default.
+- A person can cancel or retry a run. Revisions and packages are immutable and are purged with the project.
+- Open: an independent held-out evaluation, an independent security review, and the owner's release approval.

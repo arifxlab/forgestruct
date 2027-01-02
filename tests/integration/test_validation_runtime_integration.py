@@ -68,6 +68,7 @@ from backend.app.services.reconstruction_packaging import (
     PACKAGE_MANIFEST_PATH,
     verify_output_package_archive,
 )
+from backend.app.services.reconstruction_repair import pages_to_frame
 from backend.app.staging.local import LocalDurableStaging
 from backend.app.storage.local import LocalStorageBackend
 from backend.app.validation.archive import (
@@ -87,6 +88,8 @@ from backend.app.validation.contracts import (
 from backend.app.validation.docker_runtime import DockerRuntime
 from docker.errors import DockerException, ImageNotFound
 from pydantic import SecretStr
+from scripts.generated_preview_check import CASES_PATH, case_sources
+from scripts.reconstruction_behavior_benchmark import case_files, generate_project
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
 from sqlalchemy.ext.asyncio import (
@@ -468,7 +471,7 @@ def test_real_docker_runtime_validates_generated_react_project_profiles(tmp_path
             assert result.status == ValidationExecutionStatus.SUCCEEDED, result.diagnostics
             assert result.exit_code == 0
             assert result.cleanup_succeeded
-            assert result.profile_version == "generated-project-profile-v1"
+            assert result.profile_version == "generated-project-profile-v3"
             _assert_resources_removed(client, request.execution_id)
 
         untrusted_files = dict(files)
@@ -502,6 +505,117 @@ def test_real_docker_runtime_validates_generated_react_project_profiles(tmp_path
         assert build_result.exit_code == 0
         assert build_result.cleanup_succeeded
         _assert_resources_removed(client, build_request.execution_id)
+    finally:
+        runtime.close()
+
+
+def test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair(tmp_path: Path) -> None:
+    """The fixed gates judge generator output as it is, and a repair from their real findings."""
+
+    runtime, client = _configured_runtime(tmp_path / "runtime")
+    corpora = Path(__file__).resolve().parents[1] / "fixtures" / "reconstruction"
+    projects: dict[str, dict[str, bytes]] = {}
+    for version in ("m12.9-v1", "m12.9-v2"):
+        corpus_path = corpora / version / "corpus.json"
+        corpus = json.loads(corpus_path.read_text(encoding="utf-8"))
+        for case in corpus["cases"]:
+            if case.get("split", corpus.get("split")) == "development":
+                projects[case["case_id"]] = case_files(corpus_path, case)
+    for case in json.loads(CASES_PATH.read_text(encoding="utf-8"))["cases"]:
+        projects[case["case_id"]] = case_sources(case)
+    gates = (
+        ValidationProfile.GENERATED_PROJECT_SECURITY,
+        ValidationProfile.GENERATED_PROJECT_TYPECHECK,
+        ValidationProfile.GENERATED_PROJECT_BUILD,
+    )
+
+    def run_gates(
+        name: str, files: dict[str, bytes], selected: tuple[ValidationProfile, ...] = gates
+    ) -> list[Any]:
+        prepared = [
+            _prepare_request(
+                tmp_path / f"{name}-{gate.value}",
+                runtime.settings,
+                profile=gate,
+                files=tuple(sorted(item for item in files.items() if item[0] != MANIFEST_PATH)),
+            )
+            for gate in selected
+        ]
+        with ThreadPoolExecutor(max_workers=runtime.settings.max_concurrent_executions) as pool:
+            results = list(pool.map(lambda item: runtime.execute(*item), prepared))
+        for request, _ in prepared:
+            _assert_resources_removed(client, request.execution_id)
+        return results
+
+    try:
+        runtime.preflight()
+        modernization = ReconstructionStrategy.MODERNIZATION
+        for index, (case_id, files) in enumerate(sorted(projects.items())):
+            build = generate_project(case_id, files, modernization)
+            for result in run_gates(f"case-{index}", dict(build.files)):
+                assert result.status == ValidationExecutionStatus.SUCCEEDED, (
+                    case_id,
+                    result.profile,
+                    result.diagnostics,
+                )
+                assert result.cleanup_succeeded
+
+        broken = dict(projects["expense-tracker"])
+        broken["src/main.tsx"] += b"\nexport const total: number = 'not a number';\n"
+        failed = generate_project("broken", broken, ReconstructionStrategy.FAITHFUL)
+        security, typecheck, _build = run_gates("broken", dict(failed.files))
+        assert security.status == ValidationExecutionStatus.SUCCEEDED
+        assert typecheck.status == ValidationExecutionStatus.FAILED
+        framed = pages_to_frame(failed.manifest, typecheck.diagnostics)
+        assert framed == {"index.html"}, typecheck.diagnostics
+        repaired = generate_project(
+            "broken", broken, ReconstructionStrategy.FAITHFUL, framed_pages=framed
+        )
+        for result in run_gates("repaired", dict(repaired.files)):
+            assert result.status == ValidationExecutionStatus.SUCCEEDED, result.diagnostics
+
+        # The gates also find these defects themselves, so a generator defect cannot pass them.
+        sound = dict(
+            generate_project(
+                "sound", {"index.html": b"<h1>Sound</h1>"}, ReconstructionStrategy.FAITHFUL
+            ).files
+        )
+        for name, path in {
+            "shadowed-entry": "public/src/main.tsx",
+            "shadowed-page": "public/index.html",
+            "server-source": "public/checkout.php",
+        }.items():
+            security, _typecheck, _build = run_gates(name, {**sound, path: b"// source"})
+            assert security.status == ValidationExecutionStatus.FAILED, name
+            assert any(path in item for item in security.diagnostics), security.diagnostics
+        config = sound["vite.config.ts"]
+        assert config.count(b"= [];") == 1
+        for index, (page_files, trusted) in enumerate(
+            [
+                (b'["lamp.html","guide/index.html"]', True),
+                (b'["../lamp.html"]', False),
+                (b'["/lamp.html"]', False),
+                (b'["index.html"]', False),
+                (b'["assets/index.js"]', False),
+                (b'["lamp.html"].concat(process.env.HOME)', False),
+            ]
+        ):
+            changed = config.replace(b"= [];", b"= " + page_files + b";")
+            (security,) = run_gates(
+                f"page-files-{index}", {**sound, "vite.config.ts": changed}, gates[:1]
+            )
+            assert (security.status == ValidationExecutionStatus.SUCCEEDED) is trusted, page_files
+        changed = config.replace(b"= [];", b'= ["lamp.html"];')
+        (security,) = run_gates(
+            "hidden-page",
+            {**sound, "vite.config.ts": changed, "public/lamp.html": b"<h1>Source</h1>"},
+            gates[:1],
+        )
+        assert any("public/lamp.html" in item for item in security.diagnostics)
+        shell = b'<!doctype html><html><body><div id="root"></div></body></html>'
+        _security, _typecheck, build = run_gates("no-entry", {**sound, "index.html": shell})
+        assert build.status == ValidationExecutionStatus.FAILED
+        assert build.diagnostics
     finally:
         runtime.close()
 
@@ -917,7 +1031,7 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             revisions_response = await client.get(f"{base_path}/generated-revisions")
             assert revisions_response.status_code == 200
             revisions = revisions_response.json()
-            assert len(revisions) == 1
+            assert len(revisions) == 1, "No repair was needed."
             revision = revisions[0]
             assert revision["outcome"] == "partial"
             assert revision["repair_attempt_number"] is None
@@ -930,16 +1044,14 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             )
             with ZipFile(BytesIO(revision_response.content)) as revision_archive:
                 generated_manifest = json.loads(revision_archive.read(MANIFEST_PATH))
-                source_frame = revision_archive.read("src/components/SourcePageFrame.tsx").decode(
-                    "utf-8"
-                )
+                # The generated route serves this page, so the original is not delivered next to it.
+                assert html_source not in map(revision_archive.read, revision_archive.namelist())
             verify_generated_project_archive(revision_response.content, generated_manifest)
+            assert [page["rendering"] for page in generated_manifest["pages"]] == ["react_markup"]
             assert (
-                "DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES"
-                in generated_manifest["limitations"]
+                "SOURCE_SCRIPTS_RUN_UNMODIFIED_IN_RECONSTRUCTION"
+                in (generated_manifest["limitations"])
             )
-            assert 'sandbox=""' in source_frame
-            assert "allow-scripts" not in source_frame
 
             packages_response = await client.get(f"{base_path}/output-packages")
             assert packages_response.status_code == 200
@@ -1268,17 +1380,12 @@ async def test_standalone_html_upload_reconstruct_validate_and_download_package(
             with ZipFile(BytesIO(multi_archive_response.content)) as multi_archive:
                 multi_manifest = json.loads(multi_archive.read(MANIFEST_PATH))
                 for source_path, content in multi_file_contents.items():
-                    assert multi_archive.read(f"public/source/{source_path}") == content
-                source_frame = multi_archive.read("src/components/SourcePageFrame.tsx").decode(
-                    "utf-8"
-                )
+                    if source_path.endswith(".html"):
+                        assert f"public/{source_path}" not in multi_archive.namelist()
+                    else:
+                        assert multi_archive.read(f"public/{source_path}") == content
             verify_generated_project_archive(multi_archive_response.content, multi_manifest)
-            assert (
-                "DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES"
-                in multi_manifest["limitations"]
-            )
-            assert 'sandbox=""' in source_frame
-            assert "allow-scripts" not in source_frame
+            assert {page["rendering"] for page in multi_manifest["pages"]} == {"react_markup"}
 
             multi_packages = (await client.get(f"{multi_base_path}/output-packages")).json()
             assert len(multi_packages) == 1

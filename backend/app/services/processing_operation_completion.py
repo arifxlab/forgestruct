@@ -2,7 +2,7 @@
 
 from uuid import UUID, uuid4
 
-from sqlalchemy import func, insert, select, update
+from sqlalchemy import and_, func, insert, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from backend.app.models.csv_extraction import CsvExtraction, CsvExtractionRow
@@ -693,7 +693,12 @@ async def complete_reconstruction_validation_operation(
             select(ReconstructionStageCheckpoint).where(
                 ReconstructionStageCheckpoint.reconstruction_job_id == claim.reconstruction_job_id,
                 ReconstructionStageCheckpoint.stage == ReconstructionStage.REPAIR,
-                ReconstructionStageCheckpoint.status == ReconstructionCheckpointStatus.SKIPPED,
+                ReconstructionStageCheckpoint.status.in_(
+                    (
+                        ReconstructionCheckpointStatus.SKIPPED,
+                        ReconstructionCheckpointStatus.SUCCEEDED,
+                    )
+                ),
             )
         )
         if job is None or validation_checkpoint is None or repair_checkpoint is None:
@@ -723,11 +728,18 @@ async def complete_reconstruction_validation_operation(
         )
         result_by_profile = {result.profile: result for result in validation_results}
         repair = await session.scalar(
-            select(ReconstructionRepairAttempt).where(
+            select(ReconstructionRepairAttempt.id).where(
                 ReconstructionRepairAttempt.reconstruction_job_id == claim.reconstruction_job_id,
-                ReconstructionRepairAttempt.attempt_number == 1,
-                ReconstructionRepairAttempt.source_revision_id == revision_id,
-                ReconstructionRepairAttempt.status == ReconstructionRepairStatus.SKIPPED,
+                or_(
+                    and_(
+                        ReconstructionRepairAttempt.source_revision_id == revision_id,
+                        ReconstructionRepairAttempt.status == ReconstructionRepairStatus.SKIPPED,
+                    ),
+                    and_(
+                        ReconstructionRepairAttempt.resulting_revision_id == revision_id,
+                        ReconstructionRepairAttempt.status == ReconstructionRepairStatus.APPLIED,
+                    ),
+                ),
             )
         )
         if (

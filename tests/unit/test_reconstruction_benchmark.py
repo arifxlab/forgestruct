@@ -2,12 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import json
-from collections.abc import Mapping
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 from uuid import uuid4
-from zipfile import ZIP_DEFLATED, ZipFile, ZipInfo
 
 from backend.app.models.enums import ReconstructionStrategy
 from backend.app.services.reconstruction_artifact_hashing import canonical_artifact_sha256
@@ -19,12 +16,6 @@ from backend.app.services.reconstruction_generation import (
     build_generated_project,
     verify_generated_project_archive,
 )
-from backend.app.services.reconstruction_inventory import (
-    ReconstructionInventoryEntry,
-    ReconstructionInventoryResult,
-    ReconstructionInventorySource,
-    ReconstructionInventoryTextFile,
-)
 from backend.app.services.reconstruction_packaging import (
     build_output_package,
     verify_output_package_archive,
@@ -32,110 +23,11 @@ from backend.app.services.reconstruction_packaging import (
 from backend.app.services.reconstruction_planning import build_reconstruction_plan
 from backend.app.services.reconstruction_source_analysis import build_reconstruction_source_report
 from backend.app.validation.contracts import ValidationExecutionStatus
+from scripts.reconstruction_behavior_benchmark import inventory_for_files
 
 CORPUS_PATH = (
     Path(__file__).resolve().parents[1] / "fixtures" / "reconstruction" / "m12.9-v1" / "corpus.json"
 )
-_TEXT_SUFFIXES = {".css", ".htm", ".html", ".js", ".jsx", ".mjs", ".ts", ".tsx"}
-_FILE_TYPES = {
-    ".css": "css",
-    ".html": "html",
-    ".htm": "html",
-    ".js": "javascript",
-    ".json": "json",
-    ".svg": "image",
-    ".woff": "font",
-    ".woff2": "font",
-}
-
-
-def _inventory_for_case(
-    case_id: str, source_files: Mapping[str, bytes]
-) -> ReconstructionInventoryResult:
-    archive_buffer = BytesIO()
-    with ZipFile(archive_buffer, "w", compression=ZIP_DEFLATED, compresslevel=9) as archive:
-        for path, content in sorted(source_files.items()):
-            member = ZipInfo(path, date_time=(1980, 1, 1, 0, 0, 0))
-            member.compress_type = ZIP_DEFLATED
-            archive.writestr(member, content)
-    archive_bytes = archive_buffer.getvalue()
-
-    asset_id = uuid4()
-    source_path = f"benchmark/{case_id}.zip"
-    entries = tuple(
-        ReconstructionInventoryEntry(
-            file_asset_id=asset_id,
-            source_path=source_path,
-            role="primary",
-            source_entry_path=path,
-            logical_path=path,
-            size_bytes=len(content),
-            sha256=hashlib.sha256(content).hexdigest(),
-            file_type=_FILE_TYPES.get(Path(path).suffix.casefold(), "text"),
-        )
-        for path, content in sorted(source_files.items())
-    )
-    inventory_sha256 = hashlib.sha256(
-        json.dumps(
-            [
-                {"path": entry.logical_path, "sha256": entry.sha256, "size_bytes": entry.size_bytes}
-                for entry in entries
-            ],
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
-    source_sha256 = hashlib.sha256(archive_bytes).hexdigest()
-    manifest_sha256 = hashlib.sha256(
-        json.dumps(
-            {
-                "source_path": source_path,
-                "source_sha256": source_sha256,
-                "inventory_sha256": inventory_sha256,
-            },
-            separators=(",", ":"),
-            sort_keys=True,
-        ).encode("utf-8")
-    ).hexdigest()
-    total_expanded_bytes = sum(len(content) for content in source_files.values())
-    text_files = tuple(
-        ReconstructionInventoryTextFile(
-            file_asset_id=asset_id,
-            source_path=source_path,
-            role="primary",
-            source_entry_path=path,
-            logical_path=path,
-            source_root="",
-            content=content,
-            limitation=None,
-        )
-        for path, content in sorted(source_files.items())
-        if Path(path).suffix.casefold() in _TEXT_SUFFIXES
-    )
-    return ReconstructionInventoryResult(
-        reconstruction_job_id=uuid4(),
-        manifest_sha256=manifest_sha256,
-        sources=(
-            ReconstructionInventorySource(
-                file_asset_id=asset_id,
-                source_path=source_path,
-                role="primary",
-                source_filename=f"{case_id}.zip",
-                source_sha256=source_sha256,
-                source_size_bytes=len(archive_bytes),
-                source_format="zip",
-                inventory_sha256=inventory_sha256,
-                file_count=len(entries),
-                total_bytes=total_expanded_bytes,
-            ),
-        ),
-        entries=entries,
-        file_count=len(entries),
-        total_input_bytes=len(archive_bytes),
-        total_expanded_bytes=total_expanded_bytes,
-        max_path_depth=max((len(path.split("/")) for path in source_files), default=0),
-        text_files=text_files,
-    )
 
 
 def _assert_package_integrity(
@@ -163,7 +55,7 @@ def _assert_package_integrity(
         SimpleNamespace(
             id=uuid4(),
             profile=profile,
-            profile_version="generated-project-profile-v1",
+            profile_version="generated-project-profile-v3",
             runtime_version="synthetic-benchmark-only",
             input_sha256=hashlib.sha256(profile.encode("utf-8")).hexdigest(),
             status=ValidationExecutionStatus.SUCCEEDED.value,
@@ -216,7 +108,7 @@ def test_development_corpus_measures_source_evidence_and_package_integrity() -> 
     package_integrity_cases = 0
     for case in development_cases:
         source_files = {path: content.encode("utf-8") for path, content in case["files"].items()}
-        inventory = _inventory_for_case(case["case_id"], source_files)
+        inventory = inventory_for_files(case["case_id"], source_files)
         source_report = build_reconstruction_source_report(inventory)
         enriched_report = build_reconstruction_behavior_evidence(inventory, source_report)
         evidence = enriched_report["behavior_ui"]["evidence"]
@@ -275,17 +167,26 @@ def test_development_corpus_measures_source_evidence_and_package_integrity() -> 
 
         for path in case["required_preserved_assets"]:
             required_assets += 1
-            assert generated.files[f"public/source/{path}"] == source_files[path]
+            # An asset is published once: at its source path, or next to an inert page copy.
+            published = [
+                generated.files[name]
+                for name in (f"public/{path}", f"public/source/{path}")
+                if name in generated.files
+            ]
+            assert published == [source_files[path]]
             preserved_assets += 1
         for path in case.get("excluded_source_paths", []):
-            assert f"public/source/{path}" not in generated.files
+            assert not any(name.endswith(f"/{path}") for name in generated.files)
             assert source_files[path] not in generated.archive_bytes
             secret_marker = source_files[path].decode("utf-8")
             assert secret_marker not in json.dumps(enriched_report)
             assert secret_marker not in json.dumps(plan.payload)
         for path in case.get("inert_source_configuration", []):
-            assert f"public/source/{path}" in generated.files
-            assert f"public/{path}" not in generated.files
+            # Inert means that no visitor, and no build, ever sees the configuration.
+            assert not any(name.endswith(f"/{path}") for name in generated.files)
+            assert path in {
+                entry["path"] for entry in generated.manifest["unpublished_source_entries"]
+            }
 
         limitations = set(generated.manifest["limitations"])
         if "DYNAMIC_SOURCE_PAGES_PRESERVED_IN_SOURCE_DOCUMENT_FRAMES" in limitations:

@@ -16,9 +16,9 @@ const PROFILE_VERSIONS = Object.freeze({
   frontend_manifest: "fixed-static-profile-v1",
   javascript_syntax: "fixed-static-profile-v1",
   typescript_syntax: "fixed-static-profile-v1",
-  generated_project_security: "generated-project-profile-v1",
-  generated_project_typecheck: "generated-project-profile-v1",
-  generated_project_build: "generated-project-profile-v1",
+  generated_project_security: "generated-project-profile-v3",
+  generated_project_typecheck: "generated-project-profile-v3",
+  generated_project_build: "generated-project-profile-v3",
 });
 const PROFILE_SUFFIXES = Object.freeze({
   frontend_manifest: new Set(["package.json"]),
@@ -30,6 +30,9 @@ const GENERATED_PROJECT_PROFILES = new Set([
   "generated_project_typecheck",
   "generated_project_build",
 ]);
+
+const SERVER_SOURCE =
+  /(?:\.(?:aspx?|cgi|cs|cshtml|go|java|jspx?|php[3-7s]?|phtml|pl|py|rb|sh|sql)|\.htpasswd)$/;
 
 function collectFiles(directory, relativeDirectory, output) {
   const entries = fs.readdirSync(directory, { withFileTypes: true });
@@ -132,6 +135,7 @@ function generatedTypeDiagnostics(files, diagnostics) {
   }
   const typeRoot = path.join(TOOLCHAIN_ROOT, "@types");
   const program = ts.createProgram(sourceFiles, {
+    allowImportingTsExtensions: true,
     allowSyntheticDefaultImports: true,
     baseUrl: TOOLCHAIN_ROOT,
     esModuleInterop: true,
@@ -143,6 +147,7 @@ function generatedTypeDiagnostics(files, diagnostics) {
     noEmit: true,
     paths: {
       react: ["@types/react/index.d.ts"],
+      "react-dom": ["@types/react-dom/index.d.ts"],
       "react/*": ["@types/react/*"],
       "react-dom/*": ["@types/react-dom/*"],
     },
@@ -180,6 +185,56 @@ function sameObject(actual, expected) {
   );
 }
 
+// The template of reconstruction_generation.py. Only the list of page files may vary.
+const VITE_CONFIG_START =
+  'import { defineConfig } from "vite";\n\n' +
+  "// The original addresses of the pages. The build writes the application to each,\n" +
+  "// so that links and bookmarks work on any web server.\n" +
+  "const pageFiles: string[] = ";
+const VITE_CONFIG_END =
+  ";\n\n" +
+  "export default defineConfig({\n" +
+  '  publicDir: "public",\n' +
+  '  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n' +
+  "  plugins: [\n" +
+  "    {\n" +
+  '      name: "page-files",\n' +
+  '      enforce: "post",\n' +
+  "      generateBundle(_options, bundle) {\n" +
+  '        const page = bundle["index.html"];\n' +
+  '        if (page?.type !== "asset") throw new Error("index.html was not built.");\n' +
+  "        for (const fileName of pageFiles) {\n" +
+  '          this.emitFile({ type: "asset", fileName, source: page.source });\n' +
+  "        }\n" +
+  "      },\n" +
+  "    },\n" +
+  "  ],\n" +
+  "});\n";
+
+/** Returns the page files of a trusted Vite configuration, or null for any other configuration. */
+function trustedPageFiles(text) {
+  if (!text?.startsWith(VITE_CONFIG_START) || !text.endsWith(VITE_CONFIG_END)) {
+    return null;
+  }
+  const list = text.slice(VITE_CONFIG_START.length, -VITE_CONFIG_END.length);
+  let names;
+  try {
+    names = JSON.parse(list);
+  } catch {
+    return null;
+  }
+  const isPageFile = (name) =>
+    typeof name === "string" &&
+    /\.html?$/i.test(name) &&
+    name.toLowerCase() !== "index.html" &&
+    !/[\\\u0000-\u001f\u007f]/.test(name) &&
+    name.split("/").every((segment) => !["", ".", ".."].includes(segment));
+  // The exact spelling must match as well, so that nothing but the list can be there.
+  return Array.isArray(names) && names.every(isPageFile) && JSON.stringify(names) === list
+    ? names
+    : null;
+}
+
 function generatedSecurityDiagnostics(files, diagnostics) {
   const forbiddenSegments = new Set([
     ".git",
@@ -192,10 +247,19 @@ function generatedSecurityDiagnostics(files, diagnostics) {
   ]);
   const privateKey = /-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----/;
   const secretToken = /\b(?:AKIA[0-9A-Z]{16}|gh[pousr]_[A-Za-z0-9]{30,}|sk-[A-Za-z0-9]{24,}|xox[baprs]-[A-Za-z0-9-]{20,})\b/;
-  const secretAssignment = /\b(?:password|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|api[_-]?key)\b\s*[:=]\s*["']?([A-Za-z0-9._~+/=-]{16,})/gi;
-  const containsSecretAssignment = (text) => {
+  const secretAssignment = /\b(?:password|secret(?:[_-]?key)?|access[_-]?token|refresh[_-]?token|api[_-]?key)\b\s*[:=]\s*(["']?)([A-Za-z0-9._~+/=-]{16,})/gi;
+  const containsSecretAssignment = (text, isCode) => {
     for (const match of text.matchAll(secretAssignment)) {
-      const value = (match[1] ?? "").toLowerCase();
+      const value = match[2].toLowerCase();
+      const next = text[match.index + match[0].length] ?? "";
+      // In a script, a bare word is a variable or a call, for example passwordField.value.trim().
+      if (
+        isCode &&
+        match[1] === "" &&
+        (!/[0-9]/.test(value) || value.includes(".") || next === "(" || next === "[")
+      ) {
+        continue;
+      }
       if (
         value.startsWith("process.env.") ||
         value.startsWith("import.meta.env.") ||
@@ -225,14 +289,8 @@ function generatedSecurityDiagnostics(files, diagnostics) {
     "@types/react": "18.3.12",
     "@types/react-dom": "18.3.1",
     typescript: "5.8.3",
-    vite: "6.0.1",
+    vite: "6.4.6",
   };
-  const expectedViteConfig =
-    'import { defineConfig } from "vite";\n' +
-    'export default defineConfig({\n' +
-    '  publicDir: "public",\n' +
-    '  esbuild: { jsx: "automatic", jsxImportSource: "react" },\n' +
-    '});\n';
   const required = new Map(files.map((file) => [file.path, file]));
   const packageFile = required.get("package.json");
   if (packageFile === undefined) {
@@ -245,7 +303,7 @@ function generatedSecurityDiagnostics(files, diagnostics) {
       if (
         manifest === null ||
         Object.keys(manifest).sort().join("\0") !== keys.sort().join("\0") ||
-        manifest.name !== "faithful-reconstruction" ||
+        !["faithful-reconstruction", "modernized-reconstruction"].includes(manifest.name) ||
         manifest.private !== true ||
         manifest.version !== "0.0.0" ||
         manifest.type !== "module" ||
@@ -260,8 +318,25 @@ function generatedSecurityDiagnostics(files, diagnostics) {
     }
   }
   const viteConfig = required.get("vite.config.ts");
-  if (viteConfig === undefined || decodeUtf8(viteConfig) !== expectedViteConfig) {
+  const pageFiles = viteConfig === undefined ? null : trustedPageFiles(decodeUtf8(viteConfig));
+  if (pageFiles === null) {
     addDiagnostic(diagnostics, "Generated Vite configuration differs from the trusted template.");
+  }
+  // Vite serves public/ first, so a file there can replace a generated page or the entry module.
+  const generatedPaths = new Set(
+    [...files.map((file) => file.path), ...(pageFiles ?? [])].map((item) => item.toLowerCase()),
+  );
+  for (const file of files) {
+    const publicPath = /^public\/(.+)$/.exec(file.path.toLowerCase())?.[1];
+    if (publicPath === undefined) {
+      continue;
+    }
+    if (generatedPaths.has(publicPath)) {
+      addDiagnostic(diagnostics, `${file.path}: a public file would replace generated output.`);
+    }
+    if (SERVER_SOURCE.test(publicPath)) {
+      addDiagnostic(diagnostics, `${file.path}: server-side source must not be published.`);
+    }
   }
   for (const file of files) {
     const pathSegments = file.path.toLowerCase().split("/");
@@ -277,10 +352,58 @@ function generatedSecurityDiagnostics(files, diagnostics) {
     const text = decodeUtf8(file);
     if (
       text !== null &&
-      (privateKey.test(text) || secretToken.test(text) || containsSecretAssignment(text))
+      (privateKey.test(text) ||
+        secretToken.test(text) ||
+        containsSecretAssignment(text, /\.(?:[cm]?js|jsx|tsx?|html?)$/i.test(name)))
     ) {
       addDiagnostic(diagnostics, "Generated project contains secret-like source content.");
     }
+  }
+}
+
+/**
+ * A build can succeed and still open as a blank page, for example when the page loads its entry
+ * from somewhere else. So the page must load a built script, and that script must contain the code of
+ * the project.
+ */
+function builtPageDiagnostics(output, diagnostics) {
+  const page = output.find((item) => item.type === "asset" && item.fileName === "index.html");
+  const sourcePage = fs.readFileSync(path.join(ROOT, "index.html"), "utf8");
+  const entryPath = /<script type="module" src="\/([^"]+)"><\/script>/.exec(sourcePage)?.[1];
+  if (page === undefined || entryPath === undefined || !/<div id="root"><\/div>/.test(sourcePage)) {
+    addDiagnostic(diagnostics, "index.html: the page or its entry script is missing.");
+    return;
+  }
+  const scripts = [...String(page.source).matchAll(/<script\b[^>]*\bsrc="\/([^"]+)"/g)];
+  const loaded = new Set(scripts.map((match) => match[1]));
+  const entry = output.find(
+    (item) => item.type === "chunk" && item.isEntry && loaded.has(item.fileName),
+  );
+  if (loaded.size !== 1 || entry === undefined) {
+    addDiagnostic(diagnostics, "index.html: the built page does not load its built entry script.");
+    return;
+  }
+  const chunks = new Map(
+    output.filter((item) => item.type === "chunk").map((item) => [item.fileName, item]),
+  );
+  const modules = new Map();
+  const pending = [entry.fileName];
+  for (const fileName of pending) {
+    const chunk = chunks.get(fileName);
+    for (const [id, module] of Object.entries(chunk?.modules ?? {})) {
+      modules.set(id, module.renderedLength);
+    }
+    for (const imported of chunk?.imports ?? []) {
+      if (!pending.includes(imported)) {
+        pending.push(imported);
+      }
+    }
+  }
+  // Rollup leaves out an entry that only imports other modules, so those count as well.
+  const sourceRoot = `${path.dirname(path.join(ROOT, entryPath))}/`;
+  const ownCode = [...modules].some(([id, length]) => id.startsWith(sourceRoot) && length > 0);
+  if (!ownCode) {
+    addDiagnostic(diagnostics, `${entryPath}: the built page does not contain this script.`);
   }
 }
 
@@ -289,7 +412,7 @@ async function generatedBuildDiagnostics(diagnostics) {
     const viteUrl = pathToFileURL(path.join(TOOLCHAIN_ROOT, "vite", "dist", "node", "index.js"));
     const viteModule = await import(viteUrl.href);
     const vite = viteModule.build === undefined ? viteModule.default : viteModule;
-    await vite.build({
+    const result = await vite.build({
       base: "/",
       configFile: false,
       envDir: false,
@@ -307,21 +430,34 @@ async function generatedBuildDiagnostics(diagnostics) {
             find: "react-dom/client",
             replacement: path.join(TOOLCHAIN_ROOT, "react-dom", "client.js"),
           },
+          {
+            find: "react-dom",
+            replacement: path.join(TOOLCHAIN_ROOT, "react-dom", "index.js"),
+          },
           { find: "react", replacement: path.join(TOOLCHAIN_ROOT, "react", "index.js") },
         ],
       },
       root: ROOT,
       build: {
         cssMinify: false,
-        emptyOutDir: true,
         minify: false,
-        outDir: "/tmp/forgestruct-generated-build",
         reportCompressedSize: false,
         sourcemap: false,
+        // The output stays in memory. It is inspected here and never delivered.
+        write: false,
       },
     });
-  } catch {
-    addDiagnostic(diagnostics, "Generated project build failed under the fixed Vite profile.");
+    builtPageDiagnostics((Array.isArray(result) ? result : [result])[0].output, diagnostics);
+  } catch (error) {
+    const detail = String(error?.message ?? "")
+      .replace(/\u001b\[[0-9;]*m/g, "")
+      .replaceAll(`${ROOT}/`, "")
+      .replace(/\s+/g, " ")
+      .trim();
+    addDiagnostic(
+      diagnostics,
+      `Generated project build failed under the fixed Vite profile. ${detail}`.trim(),
+    );
   }
 }
 

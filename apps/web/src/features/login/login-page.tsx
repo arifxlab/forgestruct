@@ -1,5 +1,5 @@
 import { useState, type FormEvent } from "react";
-import { Navigate, useLocation, useNavigate } from "react-router-dom";
+import { Navigate, useLocation } from "react-router-dom";
 
 import { ApiError } from "@/api/client";
 import { Button } from "@/components/ui/button";
@@ -9,7 +9,6 @@ import { useAuth } from "@/auth/auth-context";
 
 export function LoginPage() {
   const { signIn, isLoading, user } = useAuth();
-  const navigate = useNavigate();
   const location = useLocation();
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
@@ -22,8 +21,6 @@ export function LoginPage() {
     setIsSubmitting(true);
     try {
       await signIn(email, password);
-      const from = (location.state as { from?: string } | null)?.from;
-      navigate(from?.startsWith("/") ? from : "/", { replace: true });
     } catch (error) {
       setErrorMessage(
         error instanceof ApiError
@@ -36,7 +33,9 @@ export function LoginPage() {
   }
 
   if (user) {
-    return <Navigate to="/" replace />;
+    // The page that asked for this sign-in, for example after a reload.
+    const from = (location.state as { from?: string } | null)?.from;
+    return <Navigate to={from?.startsWith("/") ? from : "/"} replace />;
   }
 
   return (

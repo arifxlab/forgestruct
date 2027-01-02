@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <title>Order | Corner Bakery</title>
+  <link rel="icon" href="../images/logo.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="../styles/site.css">
+</head>
+<body>
+  <header class="site-header">
+    <a class="brand" href="../index.html"><img src="../images/logo.svg" alt="Corner Bakery" width="48" height="48"></a>
+    <button class="menu-button" aria-expanded="false" aria-controls="site-nav">Menu</button>
+    <nav id="site-nav">
+      <ul>
+        <li><a href="../index.html">Home</a></li>
+        <li><a href="menu.html">Our bread</a></li>
+        <li><a href="order.html">Order</a></li>
+      </ul>
+    </nav>
+  </header>
+  <main>
+    <h1>Order for tomorrow</h1>
+    <form id="order" novalidate>
+      <p><label>Name <input name="name" autocomplete="name"></label></p>
+      <p><label>Email <input name="email" type="email"></label></p>
+      <p><label>Loaves <input name="loaves" type="number" min="1" max="12" value="1"></label></p>
+      <fieldset><legend>Collect</legend>
+        <label><input type="radio" name="slot" value="early" checked> 07:00</label>
+        <label><input type="radio" name="slot" value="late"> 12:00</label>
+      </fieldset>
+      <p><label>Notes <textarea name="notes" rows="3" cols="30">No nuts</textarea></label></p>
+      <p><output id="total">4.50</output></p>
+      <button>Place order</button> <button type="reset">Start again</button>
+    </form>
+    <ul id="errors" class="errors"></ul>
+    <p id="result" role="status"></p>
+  </main>
+  <footer><p>Open daily from 07:00 &ndash; 15:00 &copy; Corner Bakery</p></footer>
+  <script src="../scripts/menu.js" defer></script>
+  <script type="module" src="../scripts/order.js"></script>
+</body>
+</html>

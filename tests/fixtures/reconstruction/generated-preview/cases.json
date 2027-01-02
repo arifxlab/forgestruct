@@ -1,0 +1,332 @@
+{
+ "description": "Source projects, and what a person must see in the production preview of their reconstruction.",
+ "cases": [
+  {
+   "case_id": "react-entry-with-the-generated-name",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Counter</title></head><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body></html>\n",
+    "src/main.tsx": "import { createRoot } from \"react-dom/client\";\nimport { Counter } from \"./counter\";\nimport \"./styles.css\";\n\ncreateRoot(document.getElementById(\"root\")!).render(<Counter />);\n",
+    "src/counter.tsx": "import { useState } from \"react\";\n\nexport function Counter() {\n  const [count, setCount] = useState(0);\n  return (\n    <main>\n      <h1>Counter from the source application</h1>\n      <img src=\"/images/badge.png\" alt=\"Badge\" />\n      <button onClick={() => setCount(count + 1)}>Add</button>\n      <p>{`Count is ${count}`}</p>\n    </main>\n  );\n}\n",
+    "src/styles.css": "h1 { color: rgb(20, 90, 60); }\n",
+    "package.json": "{\"scripts\":{\"build\":\"vite build\"}}\n"
+   },
+   "images": [
+    {
+     "path": "public/images/badge.png",
+     "width": 40
+    }
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": [
+      "Counter from the source application",
+      "Count is 0"
+     ],
+     "images": 1,
+     "steps": [
+      {
+       "click": "Add",
+       "shows": "Count is 1"
+      }
+     ]
+    },
+    {
+     "open": "/src/main.tsx",
+     "not_served": true
+    },
+    {
+     "open": "/src/counter.tsx",
+     "not_served": true
+    }
+   ]
+  },
+  {
+   "case_id": "react-entry-next-to-other-pages",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>App</title></head><body><div id=\"root\"></div><script type=\"module\" src=\"/src/main.tsx\"></script></body></html>\n",
+    "docs/help.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Help</title></head><body><h1>Help of the source project</h1></body></html>\n",
+    "src/main.tsx": "import { createRoot } from \"react-dom/client\";\n\ncreateRoot(document.getElementById(\"root\")!).render(<h1>Application beside a page</h1>);\n",
+    "src/App.tsx": "export const App = () => <p>Never imported</p>;\n"
+   },
+   "visits": [
+    {
+     "open": "/",
+     "shows": "Application beside a page"
+    },
+    {
+     "open": "/src/App.tsx",
+     "not_served": true
+    }
+   ]
+  },
+  {
+   "case_id": "plain-page-with-generated-file-names",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Notes</title></head><body><h1>Notes</h1><p id=\"state\">Waiting</p><script src=\"src/main.js\"></script><script src=\"assets/index.js\"></script></body></html>\n",
+    "src/main.js": "document.getElementById(\"state\").textContent = \"Script in src ran\";\n",
+    "src/main.tsx": "export const unused = \"TypeScript that no browser can run\";\n",
+    "src/App.tsx": "export const unused = \"TypeScript that no browser can run\";\n",
+    "assets/index.js": "document.body.append(\"Script in assets ran\");\n",
+    "vite.config.ts": "throw new Error('source configuration');\n",
+    "forgestruct-manifest.json": "{\"fake\":true}\n"
+   },
+   "absent_from_package": [
+    "TypeScript that no browser can run",
+    "source configuration"
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": [
+      "Notes",
+      "Script in src ran",
+      "Script in assets ran"
+     ],
+     "hides": "Waiting"
+    }
+   ]
+  },
+  {
+   "case_id": "linked-html-pages",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Lamps</title></head><body><h1>Lamp catalogue</h1><nav><a href=\"lamps.html\">All lamps</a> <a href=\"lamps.html?colour=red#desk\">Red lamps</a> <a href=\"guide/index.html\">Guide</a> <a href=\"/guide/\">Guide folder</a></nav></body></html>\n",
+    "lamps.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>All lamps</title></head><body><h1>Every lamp</h1><p id=\"query\">No filter</p><button id=\"more\">Show price</button><p id=\"desk\"></p><a href=\"index.html\">Back</a><script src=\"js/lamps.js\"></script></body></html>\n",
+    "js/lamps.js": "const colour = new URLSearchParams(location.search).get(\"colour\");\nif (colour) document.getElementById(\"query\").textContent = `Filtered by ${colour}`;\ndocument.getElementById(\"more\").addEventListener(\"click\", () => {\n  document.getElementById(\"desk\").textContent = \"Price is 40\";\n});\nfetch(\"parts/offer.html\").then((answer) => answer.text()).then((text) => {\n  document.body.insertAdjacentHTML(\"beforeend\", text);\n});\n",
+    "parts/offer.html": "<aside>Offer from a page fragment</aside>\n",
+    "guide/index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Guide</title></head><body><h1>Lamp guide</h1><img src=\"bulb.png\" alt=\"Bulb\"><a href=\"../lamps.html\">Lamps again</a></body></html>\n"
+   },
+   "images": [
+    {
+     "path": "guide/bulb.png",
+     "width": 30
+    }
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": "Lamp catalogue",
+     "steps": [
+      {
+       "click": "Red lamps",
+       "shows": [
+        "Every lamp",
+        "Filtered by red",
+        "Offer from a page fragment"
+       ]
+      },
+      {
+       "click": "Show price",
+       "shows": "Price is 40"
+      },
+      {
+       "click": "Back",
+       "shows": "Lamp catalogue"
+      },
+      {
+       "click": "Guide",
+       "shows": "Lamp guide",
+       "images": 1
+      },
+      {
+       "click": "Lamps again",
+       "shows": "Every lamp"
+      }
+     ]
+    },
+    {
+     "open": "/lamps.html",
+     "shows": [
+      "Every lamp",
+      "Offer from a page fragment"
+     ],
+     "steps": [
+      {
+       "click": "Show price",
+       "shows": "Price is 40"
+      }
+     ]
+    },
+    {
+     "open": "/lamps.html?colour=blue#desk",
+     "shows": "Filtered by blue"
+    },
+    {
+     "open": "/lamps",
+     "shows": "Every lamp"
+    },
+    {
+     "open": "/guide/",
+     "shows": "Lamp guide",
+     "images": 1
+    },
+    {
+     "open": "/guide",
+     "shows": "Lamp guide",
+     "images": 1
+    },
+    {
+     "open": "/guide/index.html",
+     "shows": "Lamp guide",
+     "images": 1
+    },
+    {
+     "open": "/index.html",
+     "shows": "Lamp catalogue"
+    }
+   ]
+  },
+  {
+   "case_id": "page-kept-as-source-document",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Kept</title><link rel=\"stylesheet\" href=\"css/kept.css\"></head><body><h1>Kept document</h1><img src=\"art/wave.png\" alt=\"Wave\"><script>document.write(\"<p>Written while loading</p>\")</script></body></html>\n",
+    "plain.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Plain</title></head><body><h1>Plain page</h1><img src=\"art/wave.png\" alt=\"Wave\"></body></html>\n",
+    "css/kept.css": "h1 { color: rgb(120, 30, 30); }\n"
+   },
+   "images": [
+    {
+     "path": "art/wave.png",
+     "width": 50
+    }
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "frame": true,
+     "shows": "Kept document",
+     "images": 1
+    },
+    {
+     "open": "/plain.html",
+     "shows": "Plain page",
+     "images": 1
+    },
+    {
+     "open": "/plain",
+     "shows": "Plain page",
+     "images": 1
+    }
+   ]
+  },
+  {
+   "case_id": "unicode-names",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Names</title><link rel=\"stylesheet\" href=\"stil/sch\u00f6n.css\"></head><body><h1>Names</h1><img src=\"bilder/gr\u00fc\u00dfe.png\" alt=\"1\"><img src=\"bilder/%E6%97%A5%E6%9C%AC.png\" alt=\"2\"><img src=\"bilder/re\u0301sume\u0301.png\" alt=\"3\"><img src=\"bilder/\ud83d\ude00 smile.png\" alt=\"4\"><a href=\"\u00fcber.html\">\u00dcber uns</a></body></html>\n",
+    "\u00fcber.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>\u00dcber</title></head><body><h1>\u00dcber diese Seite</h1><img src=\"bilder/gr\u00fc\u00dfe.png\" alt=\"1\"></body></html>\n",
+    "stil/sch\u00f6n.css": "body { background: url('../bilder/\u65e5\u672c.png'); }\n"
+   },
+   "images": [
+    {
+     "path": "bilder/gr\u00fc\u00dfe.png",
+     "width": 20
+    },
+    {
+     "path": "bilder/\u65e5\u672c.png",
+     "width": 21
+    },
+    {
+     "path": "bilder/re\u0301sume\u0301.png",
+     "width": 22
+    },
+    {
+     "path": "bilder/\ud83d\ude00 smile.png",
+     "width": 23
+    }
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": "Names",
+     "images": 4,
+     "steps": [
+      {
+       "click": "\u00dcber uns",
+       "shows": "\u00dcber diese Seite",
+       "images": 1
+      }
+     ]
+    },
+    {
+     "open": "/%C3%BCber.html",
+     "shows": "\u00dcber diese Seite",
+     "images": 1
+    },
+    {
+     "open": "/%C3%BCber",
+     "shows": "\u00dcber diese Seite",
+     "images": 1
+    }
+   ]
+  },
+  {
+   "case_id": "server-files-and-secrets",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Shop</title></head><body><h1>Shop</h1><p id=\"stock\">Loading</p><script src=\"js/data.js\"></script><script src=\"js/shop.js\"></script></body></html>\n",
+    "js/data.js": "const settings = { apiKey: \"k9f3mQ7xT2vL8pR4sW6y\", items: 12 };\n",
+    "js/shop.js": "document.getElementById(\"stock\").textContent = `${settings.items} items in stock`;\n",
+    "checkout.php": "<?php $total = 'php server source'; ?>\n",
+    "server/index.js": "const express = require('express');\nexpress().listen(3000); // node server source\n",
+    "db/schema.sql": "CREATE TABLE sql_server_source (id int);\n",
+    ".env": "TOKEN=environment-server-source\n",
+    "config/app.ini": "[ini server source]\n",
+    "styles/site.scss": "$scss-build-source: 1;\n"
+   },
+   "absent_from_package": [
+    "k9f3mQ7xT2vL8pR4sW6y",
+    "php server source",
+    "node server source",
+    "sql_server_source",
+    "environment-server-source",
+    "ini server source",
+    "scss-build-source"
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": [
+      "Shop",
+      "12 items in stock"
+     ]
+    },
+    {
+     "open": "/checkout.php",
+     "not_served": true
+    },
+    {
+     "open": "/server/index.js",
+     "not_served": true
+    },
+    {
+     "open": "/db/schema.sql",
+     "not_served": true
+    }
+   ]
+  },
+  {
+   "case_id": "large-asset-collection",
+   "files": {
+    "index.html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Gallery</title></head><body><h1>Gallery</h1><img src=\"photos/0.png\" alt=\"0\"><img src=\"photos/1.png\" alt=\"1\"><img src=\"photos/2.png\" alt=\"2\"><img src=\"photos/3.png\" alt=\"3\"><img src=\"photos/4.png\" alt=\"4\"><img src=\"photos/5.png\" alt=\"5\"><img src=\"photos/6.png\" alt=\"6\"><img src=\"photos/7.png\" alt=\"7\"><img src=\"photos/8.png\" alt=\"8\"><img src=\"photos/9.png\" alt=\"9\"><img src=\"photos/10.png\" alt=\"10\"><img src=\"photos/11.png\" alt=\"11\"><img src=\"photos/12.png\" alt=\"12\"><img src=\"photos/13.png\" alt=\"13\"><img src=\"photos/14.png\" alt=\"14\"><img src=\"photos/15.png\" alt=\"15\"><img src=\"photos/16.png\" alt=\"16\"><img src=\"photos/17.png\" alt=\"17\"><img src=\"photos/18.png\" alt=\"18\"><img src=\"photos/19.png\" alt=\"19\"><img src=\"photos/20.png\" alt=\"20\"><img src=\"photos/21.png\" alt=\"21\"><img src=\"photos/22.png\" alt=\"22\"><img src=\"photos/23.png\" alt=\"23\"><img src=\"photos/24.png\" alt=\"24\"><img src=\"photos/25.png\" alt=\"25\"><img src=\"photos/26.png\" alt=\"26\"><img src=\"photos/27.png\" alt=\"27\"><img src=\"photos/28.png\" alt=\"28\"><img src=\"photos/29.png\" alt=\"29\"><img src=\"photos/30.png\" alt=\"30\"><img src=\"photos/31.png\" alt=\"31\"><img src=\"photos/32.png\" alt=\"32\"><img src=\"photos/33.png\" alt=\"33\"><img src=\"photos/34.png\" alt=\"34\"><img src=\"photos/35.png\" alt=\"35\"><img src=\"photos/36.png\" alt=\"36\"><img src=\"photos/37.png\" alt=\"37\"><img src=\"photos/38.png\" alt=\"38\"><img src=\"photos/39.png\" alt=\"39\"><img src=\"photos/40.png\" alt=\"40\"><img src=\"photos/41.png\" alt=\"41\"><img src=\"photos/42.png\" alt=\"42\"><img src=\"photos/43.png\" alt=\"43\"><img src=\"photos/44.png\" alt=\"44\"><img src=\"photos/45.png\" alt=\"45\"><img src=\"photos/46.png\" alt=\"46\"><img src=\"photos/47.png\" alt=\"47\"><img src=\"photos/48.png\" alt=\"48\"><img src=\"photos/49.png\" alt=\"49\"><img src=\"photos/50.png\" alt=\"50\"><img src=\"photos/51.png\" alt=\"51\"><img src=\"photos/52.png\" alt=\"52\"><img src=\"photos/53.png\" alt=\"53\"><img src=\"photos/54.png\" alt=\"54\"><img src=\"photos/55.png\" alt=\"55\"><img src=\"photos/56.png\" alt=\"56\"><img src=\"photos/57.png\" alt=\"57\"><img src=\"photos/58.png\" alt=\"58\"><img src=\"photos/59.png\" alt=\"59\"><img src=\"photos/60.png\" alt=\"60\"><img src=\"photos/61.png\" alt=\"61\"><img src=\"photos/62.png\" alt=\"62\"><img src=\"photos/63.png\" alt=\"63\"><img src=\"photos/64.png\" alt=\"64\"><img src=\"photos/65.png\" alt=\"65\"><img src=\"photos/66.png\" alt=\"66\"><img src=\"photos/67.png\" alt=\"67\"><img src=\"photos/68.png\" alt=\"68\"><img src=\"photos/69.png\" alt=\"69\"><img src=\"photos/70.png\" alt=\"70\"><img src=\"photos/71.png\" alt=\"71\"><img src=\"photos/72.png\" alt=\"72\"><img src=\"photos/73.png\" alt=\"73\"><img src=\"photos/74.png\" alt=\"74\"><img src=\"photos/75.png\" alt=\"75\"><img src=\"photos/76.png\" alt=\"76\"><img src=\"photos/77.png\" alt=\"77\"><img src=\"photos/78.png\" alt=\"78\"><img src=\"photos/79.png\" alt=\"79\"><img src=\"photos/80.png\" alt=\"80\"><img src=\"photos/81.png\" alt=\"81\"><img src=\"photos/82.png\" alt=\"82\"><img src=\"photos/83.png\" alt=\"83\"><img src=\"photos/84.png\" alt=\"84\"><img src=\"photos/85.png\" alt=\"85\"><img src=\"photos/86.png\" alt=\"86\"><img src=\"photos/87.png\" alt=\"87\"><img src=\"photos/88.png\" alt=\"88\"><img src=\"photos/89.png\" alt=\"89\"><img src=\"photos/90.png\" alt=\"90\"><img src=\"photos/91.png\" alt=\"91\"><img src=\"photos/92.png\" alt=\"92\"><img src=\"photos/93.png\" alt=\"93\"><img src=\"photos/94.png\" alt=\"94\"><img src=\"photos/95.png\" alt=\"95\"><img src=\"photos/96.png\" alt=\"96\"><img src=\"photos/97.png\" alt=\"97\"><img src=\"photos/98.png\" alt=\"98\"><img src=\"photos/99.png\" alt=\"99\"><img src=\"photos/100.png\" alt=\"100\"><img src=\"photos/101.png\" alt=\"101\"><img src=\"photos/102.png\" alt=\"102\"><img src=\"photos/103.png\" alt=\"103\"><img src=\"photos/104.png\" alt=\"104\"><img src=\"photos/105.png\" alt=\"105\"><img src=\"photos/106.png\" alt=\"106\"><img src=\"photos/107.png\" alt=\"107\"><img src=\"photos/108.png\" alt=\"108\"><img src=\"photos/109.png\" alt=\"109\"><img src=\"photos/110.png\" alt=\"110\"><img src=\"photos/111.png\" alt=\"111\"><img src=\"photos/112.png\" alt=\"112\"><img src=\"photos/113.png\" alt=\"113\"><img src=\"photos/114.png\" alt=\"114\"><img src=\"photos/115.png\" alt=\"115\"><img src=\"photos/116.png\" alt=\"116\"><img src=\"photos/117.png\" alt=\"117\"><img src=\"photos/118.png\" alt=\"118\"><img src=\"photos/119.png\" alt=\"119\"><img src=\"photos/120.png\" alt=\"120\"><img src=\"photos/121.png\" alt=\"121\"><img src=\"photos/122.png\" alt=\"122\"><img src=\"photos/123.png\" alt=\"123\"><img src=\"photos/124.png\" alt=\"124\"><img src=\"photos/125.png\" alt=\"125\"><img src=\"photos/126.png\" alt=\"126\"><img src=\"photos/127.png\" alt=\"127\"><img src=\"photos/128.png\" alt=\"128\"><img src=\"photos/129.png\" alt=\"129\"><img src=\"photos/130.png\" alt=\"130\"><img src=\"photos/131.png\" alt=\"131\"><img src=\"photos/132.png\" alt=\"132\"><img src=\"photos/133.png\" alt=\"133\"><img src=\"photos/134.png\" alt=\"134\"><img src=\"photos/135.png\" alt=\"135\"><img src=\"photos/136.png\" alt=\"136\"><img src=\"photos/137.png\" alt=\"137\"><img src=\"photos/138.png\" alt=\"138\"><img src=\"photos/139.png\" alt=\"139\"><img src=\"photos/140.png\" alt=\"140\"><img src=\"photos/141.png\" alt=\"141\"><img src=\"photos/142.png\" alt=\"142\"><img src=\"photos/143.png\" alt=\"143\"><img src=\"photos/144.png\" alt=\"144\"><img src=\"photos/145.png\" alt=\"145\"><img src=\"photos/146.png\" alt=\"146\"><img src=\"photos/147.png\" alt=\"147\"><img src=\"photos/148.png\" alt=\"148\"><img src=\"photos/149.png\" alt=\"149\"><img src=\"photos/150.png\" alt=\"150\"><img src=\"photos/151.png\" alt=\"151\"><img src=\"photos/152.png\" alt=\"152\"><img src=\"photos/153.png\" alt=\"153\"><img src=\"photos/154.png\" alt=\"154\"><img src=\"photos/155.png\" alt=\"155\"><img src=\"photos/156.png\" alt=\"156\"><img src=\"photos/157.png\" alt=\"157\"><img src=\"photos/158.png\" alt=\"158\"><img src=\"photos/159.png\" alt=\"159\"><img src=\"photos/160.png\" alt=\"160\"><img src=\"photos/161.png\" alt=\"161\"><img src=\"photos/162.png\" alt=\"162\"><img src=\"photos/163.png\" alt=\"163\"><img src=\"photos/164.png\" alt=\"164\"><img src=\"photos/165.png\" alt=\"165\"><img src=\"photos/166.png\" alt=\"166\"><img src=\"photos/167.png\" alt=\"167\"><img src=\"photos/168.png\" alt=\"168\"><img src=\"photos/169.png\" alt=\"169\"><img src=\"photos/170.png\" alt=\"170\"><img src=\"photos/171.png\" alt=\"171\"><img src=\"photos/172.png\" alt=\"172\"><img src=\"photos/173.png\" alt=\"173\"><img src=\"photos/174.png\" alt=\"174\"><img src=\"photos/175.png\" alt=\"175\"><img src=\"photos/176.png\" alt=\"176\"><img src=\"photos/177.png\" alt=\"177\"><img src=\"photos/178.png\" alt=\"178\"><img src=\"photos/179.png\" alt=\"179\"><img src=\"photos/180.png\" alt=\"180\"><img src=\"photos/181.png\" alt=\"181\"><img src=\"photos/182.png\" alt=\"182\"><img src=\"photos/183.png\" alt=\"183\"><img src=\"photos/184.png\" alt=\"184\"><img src=\"photos/185.png\" alt=\"185\"><img src=\"photos/186.png\" alt=\"186\"><img src=\"photos/187.png\" alt=\"187\"><img src=\"photos/188.png\" alt=\"188\"><img src=\"photos/189.png\" alt=\"189\"><img src=\"photos/190.png\" alt=\"190\"><img src=\"photos/191.png\" alt=\"191\"><img src=\"photos/192.png\" alt=\"192\"><img src=\"photos/193.png\" alt=\"193\"><img src=\"photos/194.png\" alt=\"194\"><img src=\"photos/195.png\" alt=\"195\"><img src=\"photos/196.png\" alt=\"196\"><img src=\"photos/197.png\" alt=\"197\"><img src=\"photos/198.png\" alt=\"198\"><img src=\"photos/199.png\" alt=\"199\"><img src=\"large/0.png\" alt=\"0\"><img src=\"large/1.png\" alt=\"1\"><img src=\"large/2.png\" alt=\"2\"><img src=\"large/3.png\" alt=\"3\"></body></html>\n"
+   },
+   "images": [
+    {
+     "path": "photos/{index}.png",
+     "width": 8,
+     "count": 200
+    },
+    {
+     "path": "large/{index}.png",
+     "width": 9,
+     "count": 4,
+     "padding_bytes": 3900000
+    }
+   ],
+   "visits": [
+    {
+     "open": "/",
+     "shows": "Gallery",
+     "images": 204
+    }
+   ]
+  }
+ ]
+}

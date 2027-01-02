@@ -107,7 +107,7 @@ Revision `f0e2d17c8a9b` adds shared source provenance to existing extraction res
 
 Sprint 9 adds `users`, `workspace_memberships`, operator privilege, indexed operation creation timestamps, and nullable attempt-start/finish timestamps on registration and processing operations. Sprint 10 revision `3e7268d45f91` adds DOCX extraction tables and its operation type. Sprint 11 revision `a11c5c7e902d` adds normalized XLSX workbook, worksheet, and cell tables and expands the processing-operation type constraint. M8 revision `c8d41e7f2a90` adds the AI analysis provenance table and the `ai_analysis` operation type.
 
-The current Alembic head is `a6c2e84b1d35`, which lets an event of an administration script name a person. It checks every stored audit event while it locks that table. It follows `f3a9c15d7e20`, which adds an empty column to `worker_processes` for the workers' free-space report, and `e8b47d2c6a19`, which adds the append-only [security audit trail](#security-audit-trail) as one empty table. Before these comes `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale. Read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade that includes it. Before that comes `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
+The current Alembic head is `c9d4e7f1a820`, which adds the choice to allow AI-assisted repair to reconstruction jobs and its audit action. It changes the type and check of `security_audit_events.action`, so it locks that table briefly. It follows `a6c2e84b1d35`, which lets an event of an administration script name a person. It checks every stored audit event while it locks that table. It follows `f3a9c15d7e20`, which adds an empty column to `worker_processes` for the workers' free-space report, and `e8b47d2c6a19`, which adds the append-only [security audit trail](#security-audit-trail) as one empty table. Before these comes `d3a81f5c2e47`, which makes the database rule for operator reasons independent of the locale. Read [its rollout notes](#rolling-out-revision-d3a81f5c2e47) before a production upgrade that includes it. Before that comes `b6e2c94d1f70`, which adds the append-only history of retries and recoveries, and `a7d3f05b91ce`, which adds the recovery, inspection, quarantine, batch, and reconciliation records. Before those comes `c4e8a7d15b92`, a data-only revision that corrects ready-staging intents of registrations older than `d04e2bc597a1` (see [Durable storage-intent cutover and inventory](#durable-storage-intent-cutover-and-inventory)). That revision follows `b7e91f36c4ad`, which adds byte accounting to persistent storage write intents for quota decisions and follows the M12 reconstruction schema head `f0b64a179c32`. The M12 reconstruction chain begins at `a82d10f44c6e` (down revision `a9f11c72e6d4`) and proceeds through `c7f5a1d9e204`, `f4a2d8e617bc`, `d7b1c9a4f263`, `e9c2a3715f04`, and `f0b64a179c32`. Staging quota reservations and S3 backup transport reuse the existing schema; they add no migration. Inspect the complete chain and current head with `uv run alembic history --verbose` and `uv run alembic heads` before production upgrades.
 
 ## Request, transfer, and disk limits
 
@@ -562,6 +562,10 @@ The registry-backed endpoints are `GET /projects/{project_id}/transformation-cap
 
 CSV-to-XLSX explicitly writes all cell values as strings, and JSON-to-XLSX also retains JSON-to-CSV formula-prefix protections; neither evaluates formulas. XLSX-to-JSON returns sparse row/column coordinates and cached values only. JSON/CSV-to-HTML escapes untrusted content, emits no scripts or source-generated links, and uses a restrictive CSP. There is no HTML-to-file conversion, format chaining, PDF/DOCX conversion, or inline output preview in M6.
 
+## Sessions
+
+The web application keeps the access token in memory only. It is never written to a cookie, to local storage, or to session storage, so a script that runs in the page later cannot find it there. The consequence is that a reload, a new tab, or a closed browser ends the session. After the next sign-in the application opens the address that was requested, with its query and fragment. Sessions that survive a reload need a server-side session design, which is [not part of this release](reviews/SPRINT_14_FINAL_REVIEW_HANDOFF.md).
+
 ## Isolated reconstruction validation (M12.5)
 
 M12.5 adds an unpublished internal validation broker. The broker is the only Compose service with `/var/run/docker.sock`; the processing worker calls it on `forgestruct-validation-control` with a dedicated token loaded from a protected file. The broker has no application env file, database/Redis/provider credentials, storage volume, or application data-network attachment. Do not publish a broker port or attach it to the application data/edge network. The worker must not be granted a runtime socket.
@@ -584,7 +588,40 @@ Operational checks and recovery:
 - Executor processes are wrapped by trusted GNU `timeout` as well as a broker-side deadline. If the broker is killed, the executor process self-terminates at its in-container deadline; the restarted broker sweeps residual containers/volumes. A daemon/host outage can delay cleanup and requires operator verification after recovery.
 - `tests/integration/test_validation_runtime_integration.py` exercises and inspects a real Docker runtime when available. `tests/integration/test_validation_compose_broker_integration.py` is an opt-in live Compose smoke test; set `FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER` to a test broker's exact name/ID only for that run. Fake-runtime tests are not isolation proof.
 
-M12.5 exposes no public validation route and does not schedule a production validation stage yet. M12.6 generation is absent. The current profiles perform only package-manifest JSON parsing and JavaScript/TypeScript syntax parsing; they do not install dependencies, execute package scripts, invoke Vite, type-check, build, preview, or launch a browser. See [`M12.5_ISOLATED_VALIDATION_EXECUTION.md`](M12.5_ISOLATED_VALIDATION_EXECUTION.md) for the threat model, fixed profile contract, and residual risks.
+The worker runs the security, type-check, and build gates of every generated project through this broker. No public route accepts code to validate. See [`M12.5_ISOLATED_VALIDATION_EXECUTION.md`](M12.5_ISOLATED_VALIDATION_EXECUTION.md) for the threat model and residual risks.
+
+### Limits of a generated project
+
+The limits of step 4 apply to the **generated** project, not only to the upload. It contains the browser files of the source once each, at most one more copy for a page that stays a source document, and about 10 generated files plus one for each page. The worker checks the limits before it stores the project, so a source that is too large fails in the generation stage, once, with the name of the limit:
+
+| Failure code | Default limit | Setting |
+|---|---|---|
+| `GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED` | 256 files | `VALIDATION_MAX_FILES` |
+| `GENERATED_PROJECT_FILE_SIZE_LIMIT_EXCEEDED` | 4 MiB for one file | `VALIDATION_MAX_FILE_BYTES` |
+| `GENERATED_PROJECT_TOTAL_SIZE_LIMIT_EXCEEDED` | 16 MiB for all files | `VALIDATION_MAX_SOURCE_BYTES` |
+
+The defaults are also the maxima. A setting can only make a limit smaller, and the broker and the worker need the same value.
+
+### When a reconstruction run fails
+
+The run page shows the code and its explanation. The results of each check are listed below it.
+
+| Failure code | Meaning | What to do |
+|---|---|---|
+| `GENERATED_VALIDATION_BROKER_UNAVAILABLE` | The worker has no broker, or the broker does not answer. The files are not the cause. | Check that the broker runs and that `VALIDATION_BROKER_URL` and the token are set for the processing worker. Then retry the run. |
+| `GENERATED_VALIDATION_INCOMPLETE` | A check reached its time or memory limit, or its container could not be removed. | Look at the broker log. Retry the run when the machine is less busy. |
+| `GENERATED_VALIDATION_FAILED` | A security, type, or build check found a problem. | Read the findings of the check. |
+| `GENERATED_PROJECT_*_LIMIT_EXCEEDED` | The project is larger than the isolated checks allow. | Remove or compress files. A retry of the same files fails again. |
+| `NO_RECONSTRUCTABLE_PAGE` | The upload has no HTML page. | Upload the files of a web page, including its HTML file. |
+| `SOURCE_APPLICATION_NOT_SUPPORTED` | The application needs npm packages other than React. The message names them. | Not supported. Upload the built site instead, if there is one. |
+| `SOURCE_PAGE_BLANK` | The opening page shows nothing unless code runs that ForgeStruct could not rebuild. | Check that the upload contains the source files that the page loads. |
+
+### Releasing, disabling, and rolling back reconstruction
+
+- **Release:** rebuild the executor image and set `VALIDATION_EXECUTOR_IMAGE` to its new ID **together with** the new application version. The profile version changed, and the broker refuses results of an executor with another version.
+- **Disable generation:** stop `validation-broker`. Reconstruction runs then fail at validation and produce no package. Analysis-only runs, published revisions, and downloads keep working. Failed runs can be retried later.
+- **Disable AI-assisted repair:** it is off for every run unless a person allows it, and without a configured provider it never runs. The deterministic repair does not need it.
+- **Roll back:** stop the API and the workers, cancel or finish running jobs, downgrade `c9d4e7f1a820`, and restore the earlier version with its executor image. The downgrade refuses to run if the audit trail records an allowed AI repair, because that trail must not be changed. Published revisions and packages stay readable.
 
 ## Known limitations
 
@@ -615,6 +652,8 @@ Downgrading revision `7a34d9c2e501` removes worker-process liveness history. Sto
 Downgrading revision `b6e2c94d1f70` removes the history of retries and recoveries. Stop API and worker processes before applying this downgrade: this version writes to that table, so its recoveries and lease reclaims fail once the table is gone. As a safeguard, the downgrade first takes an exclusive lock on the table, which waits for events that are being written, and then refuses to run if any event exists. Export the events and drop the table deliberately only under an approved retention procedure. The upgrade only adds the table and changes no existing row.
 
 Revision `d3a81f5c2e47` replaces the database rule that an operator event needs a reason with one that does not depend on the database locale. A database that already ran `b6e2c94d1f70` needs only the normal `alembic upgrade head`; do not downgrade it first. The upgrade keeps every event, but it locks the event table; see the rollout notes below. If operator events with a blank reason exist, it prints a notice and leaves the constraint `NOT VALID`. New events are still checked, and backups and restores work. Do not edit or delete the old events to validate it. Downgrading this revision changes nothing except the recorded revision: the events and the rule stay, and the previous version works with them.
+
+Downgrading revision `c9d4e7f1a820` removes the record of which reconstruction jobs allowed AI-assisted repair. It refuses to run if the audit trail contains such a choice.
 
 Downgrading revision `a6c2e84b1d35` restores the rule that only events of API users name a person. It refuses to run if a script event names one, because the audit trail must not be changed. Downgrading `f3a9c15d7e20` removes only the workers' latest free-space report.
 

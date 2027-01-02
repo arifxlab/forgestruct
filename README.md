@@ -297,6 +297,38 @@ Start the processing worker in a third terminal. Keep both workers running for u
 uv run python -m backend.app.workers.processing
 ```
 
+### Start the validation broker for reconstruction
+
+Uploads, extraction, and transformations work without this step. **Reconstruction needs it:** every rebuilt project is checked in an isolated container, and the validation broker starts that container. Without the broker a run stops at the validation stage with `GENERATED_VALIDATION_BROKER_UNAVAILABLE`, and no project is published.
+
+These commands are for Linux, macOS, or WSL 2, because the broker accepts only a local Unix Docker socket. CI runs them on Linux; macOS and WSL 2 are not tested. Build the image of the isolated checks, create a token, and give the broker its name on this machine:
+
+```bash
+docker build --file infrastructure/docker/Dockerfile.validation-executor --tag forgestruct-validation-executor:local .
+mkdir -p -m 700 "$HOME/.forgestruct-validation"
+uv run python -c 'import secrets; print(secrets.token_urlsafe(48))' > "$HOME/.forgestruct-validation/validation_broker_token"
+chmod 600 "$HOME/.forgestruct-validation/validation_broker_token"
+grep -q validation-broker /etc/hosts || echo '127.0.0.1 validation-broker' | sudo tee -a /etc/hosts
+```
+
+The directory must contain nothing but the token file. Start the broker in its own terminal:
+
+```bash
+export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
+export VALIDATION_EXECUTOR_IMAGE="$(docker image inspect --format '{{.Id}}' forgestruct-validation-executor:local)"
+uv run uvicorn backend.app.validation.broker_server:app --host 127.0.0.1 --port 8081
+```
+
+Stop the processing worker, and start it again with the address and the token of the broker:
+
+```bash
+export VALIDATION_BROKER_URL='http://validation-broker:8081'
+export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
+uv run python -m backend.app.workers.processing
+```
+
+After an update of ForgeStruct, build the image again and restart the broker with the new image ID. An older image uses an older set of checks, and its results are refused. The broker can control Docker on this machine, so never bind it to another address than `127.0.0.1`. The container stack in `docker-compose.yml` has its own broker; [`docs/OPERATIONS.md`](docs/OPERATIONS.md#isolated-reconstruction-validation-m125) describes its setup, the limits, and [what to do when a run fails](docs/OPERATIONS.md#when-a-reconstruction-run-fails).
+
 ### Run the React frontend
 
 In a fourth terminal at the repository root:
@@ -307,13 +339,15 @@ npm --prefix apps/web run dev -- --host 127.0.0.1 --port 5173
 
 Open `http://127.0.0.1:5173/` in your browser and sign in with the bootstrapped owner credentials. Vite proxies `/api/*` to `http://127.0.0.1:8000/*` and strips the `/api` prefix; the frontend and API therefore use the same browser origin during development. To use a different backend address, set `API_PROXY_TARGET` in the frontend process environment before starting Vite.
 
-The normal workspace journey is: sign in → open the workspace → create/open a project → upload a supported file → follow registration/processing status → open extraction results or search completed extractions. XLSX export is available from a completed workbook extraction. Background status will not advance unless both worker processes are running. Health endpoints are `http://127.0.0.1:8000/health/live` and `http://127.0.0.1:8000/health/ready`.
+The normal workspace journey is: sign in → open the workspace → create/open a project → upload a supported file → follow registration/processing status → open extraction results or search completed extractions. XLSX export is available from a completed workbook extraction. Background status will not advance unless both worker processes are running. Reloading the browser page ends the session: sign in again, and the same page opens. [Sessions](docs/OPERATIONS.md#sessions) explains why. Health endpoints are `http://127.0.0.1:8000/health/live` and `http://127.0.0.1:8000/health/ready`.
 
 To check the whole setup, set `CHECK_EMAIL` and `CHECK_PASSWORD` to the owner credentials and run this in another terminal. It signs in through the web proxy, creates a project, uploads a text file, and waits for both workers to process it:
 
 ```powershell
 uv run python scripts/check_local_setup.py
 ```
+
+If the validation broker runs, also set `CHECK_RECONSTRUCTION` to `1`. The script then rebuilds a small page and downloads the result.
 
 The Operations navigation item requires the separate platform-operator capability; workspace ownership does not grant it. To grant the local owner access, run this once from the repository root after user bootstrap, with the API stopped only if your environment requires exclusive database access. In a Linux or macOS shell, use `export` and `unset` as above:
 
@@ -359,7 +393,7 @@ uv run python -m scripts.run_backend_tests --unit-only
 
 ## Project Status
 
-**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **9 PASS / 4 PARTIAL / 0 NOT VERIFIED** milestones. PRs #62 and #63 supply the M0 evidence. M2 was accepted at `772579e`. M3 was accepted at `9396219` (PR #71). M7 is implemented and waits for review and acceptance. PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
+**Acceptance status:** M0–M12 remain in final acceptance before M13. The latest code-bearing baseline is PR #59 (`1c012f8`); PR #58 (`1977b9c`) was a documentation-only merge. The core worker/runtime baseline remains PR #37 (`3356557`), and the acceptance matrix records **9 PASS / 4 PARTIAL / 0 NOT VERIFIED** milestones. PRs #62 and #63 supply the M0 evidence. M2 was accepted at `772579e`. M3 was accepted at `9396219` (PR #71). M7 is implemented and waits for review and acceptance. M12 is implemented and waits for review; see [`docs/M12_EXIT_CRITERIA.md`](docs/M12_EXIT_CRITERIA.md). PR #44 covers all eight registered transformations, PR #47 adds owner TXT search, PR #49 verifies viewer search access/revocation denial, and PR #55 adds separate-workspace owner denial. PR #59 adds viewer access to the project-scoped reconstruction-session list and denial after membership revocation. PR #51 adds Prometheus export and PR #53 adds opt-in local reconciliation; production monitoring and scheduled cleanup remain unverified. M13 has not started and must not start until all original M0–M12 criteria pass with appropriate evidence.
 
 PR #59 main run [51962366815](https://github.com/arifxlab/forgestruct/actions/runs/51962366815) passed all seven jobs, including authenticated reconstruction-session access checks. PR #58 docs-only main run [51960662472](https://github.com/arifxlab/forgestruct/actions/runs/51960662472) passed all seven jobs; PR #57 main run [51958640626](https://github.com/arifxlab/forgestruct/actions/runs/51958640626) passed all seven jobs with the non-deleting reconciliation smoke; PR #55 main run [51955104322](https://github.com/arifxlab/forgestruct/actions/runs/51955104322) verifies separate-owner search denial. Earlier runs verify PR #53 inventory/backup-guard tests, PR #51 exporter tests, PR #49 viewer search access/revocation, PR #47 owner TXT search, and PR #44 all eight transformations. The maintenance smoke does not launch the long-running daemon or establish production scheduling/alerting. See the [M0–M12 acceptance matrix](docs/M0_M12_ACCEPTANCE_MATRIX.md) for milestone verdicts and remaining criteria.
 

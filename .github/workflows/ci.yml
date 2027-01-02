@@ -188,18 +188,19 @@ jobs:
             | tee -a artifacts/test-reports/validation-runtime/environment.txt
           printf 'FORGESTRUCT_VALIDATION_BROKER_TEST_CONTAINER=%s\n' \
             "$broker_id" >> "$GITHUB_ENV"
-      - name: Run the six Docker/broker acceptance tests
+      - name: Run the seven Docker/broker acceptance tests
         id: validation_tests
         run: |
           uv run python -m scripts.run_backend_tests -q \
             tests/integration/test_validation_compose_broker_integration.py::test_live_compose_broker_accepts_authenticated_fixed_profile \
             tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_enforces_isolation_and_runs_fixed_profiles \
             tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_validates_generated_react_project_profiles \
+            tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair \
             tests/integration/test_validation_runtime_integration.py::test_real_docker_runtime_isolates_concurrent_workspaces \
             tests/integration/test_validation_runtime_integration.py::test_real_runtime_through_authenticated_broker_api \
             tests/integration/test_validation_runtime_integration.py::test_standalone_html_upload_reconstruct_validate_and_download_package \
             --junitxml=artifacts/test-reports/validation-runtime/junit.xml
-      - name: Require all six acceptance tests to pass
+      - name: Require all seven acceptance tests to pass
         id: acceptance_junit
         if: always()
         run: >-
@@ -250,7 +251,7 @@ jobs:
             echo "- Local Docker preflight: ${DOCKER_PREFLIGHT_OUTCOME}"
             echo "- Executor image build: ${BUILD_EXECUTOR_OUTCOME}"
             echo "- Broker startup/health: ${START_BROKER_OUTCOME}"
-            echo "- Six-test pytest command: ${VALIDATION_TESTS_OUTCOME}"
+            echo "- Seven-test pytest command: ${VALIDATION_TESTS_OUTCOME}"
             echo "- Strict JUnit acceptance gate: ${ACCEPTANCE_JUNIT_OUTCOME}"
             echo "- Scoped cleanup: ${CLEANUP_LAB_OUTCOME}"
             if [[ "$INSTALL_PYTHON_OUTCOME" != "success" || \
@@ -266,7 +267,7 @@ jobs:
             elif [[ "$CLEANUP_LAB_OUTCOME" != "success" ]]; then
               echo '- Result: **TESTS PASSED; scoped cleanup failed, so the job remains failed**'
             else
-              echo '- Result: **PASS — all six tests passed, with zero skips and failures**'
+              echo '- Result: **PASS — all seven tests passed, with zero skips and failures**'
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
@@ -314,6 +315,52 @@ jobs:
         with:
           name: frontend-test-reports-node-${{ matrix.node-version }}
           path: apps/web/artifacts/test-reports/frontend/node-${{ matrix.node-version }}/junit.xml
+          if-no-files-found: warn
+
+  reconstruction-benchmark:
+    name: Reconstruction behavior benchmark
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@v6
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+      - run: uv sync --locked
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.12.0
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci --prefix apps/web
+      - name: Install Playwright Chromium and system dependencies
+        run: npm exec --prefix apps/web -- playwright install --with-deps chromium
+      # The held-out split is not run here, so that a change cannot be tuned against it unnoticed.
+      - name: Compare source and rebuilt development projects in a browser
+        run: |
+          set -euo pipefail
+          for corpus in m12.9-v1 m12.9-v2; do
+            uv run python -m scripts.reconstruction_behavior_benchmark \
+              "tests/fixtures/reconstruction/$corpus/corpus.json" \
+              "artifacts/test-reports/reconstruction-benchmark/$corpus.json" \
+              | tee -a "$GITHUB_STEP_SUMMARY"
+          done
+      - name: Open generated projects in their production preview and audit their dependencies
+        run: |
+          set -euo pipefail
+          uv run python -m scripts.generated_preview_check \
+            artifacts/test-reports/reconstruction-benchmark/production-preview.json \
+            --screenshots artifacts/test-reports/reconstruction-benchmark/production-preview \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Upload benchmark results
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: reconstruction-behavior-benchmark
+          path: artifacts/test-reports/reconstruction-benchmark/
           if-no-files-found: warn
 
   dependency-security:
@@ -878,9 +925,21 @@ jobs:
           unset BOOTSTRAP_EMAIL BOOTSTRAP_PASSWORD BOOTSTRAP_WORKSPACE_NAME
           export PLATFORM_OPERATOR_EMAIL='owner@example.test'
           uv run python -m scripts.provision_platform_operator
-      - name: Run the API, workers, and frontend, and check the setup
+      - name: Prepare and start the validation broker
         run: |
           mkdir -p artifacts/clean-checkout
+          docker build --file infrastructure/docker/Dockerfile.validation-executor --tag forgestruct-validation-executor:local .
+          mkdir -p -m 700 "$HOME/.forgestruct-validation"
+          uv run python -c 'import secrets; print(secrets.token_urlsafe(48))' > "$HOME/.forgestruct-validation/validation_broker_token"
+          chmod 600 "$HOME/.forgestruct-validation/validation_broker_token"
+          grep -q validation-broker /etc/hosts || echo '127.0.0.1 validation-broker' | sudo tee -a /etc/hosts
+          export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
+          export VALIDATION_EXECUTOR_IMAGE="$(docker image inspect --format '{{.Id}}' forgestruct-validation-executor:local)"
+          uv run uvicorn backend.app.validation.broker_server:app --host 127.0.0.1 --port 8081 > artifacts/clean-checkout/broker.log 2>&1 &
+      - name: Run the API, workers, and frontend, and check the setup
+        run: |
+          export VALIDATION_BROKER_URL='http://validation-broker:8081'
+          export VALIDATION_BROKER_TOKEN_FILE="$HOME/.forgestruct-validation/validation_broker_token"
           uv run uvicorn backend.app.main:app --reload --host 127.0.0.1 --port 8000 > artifacts/clean-checkout/api.log 2>&1 &
           uv run python -m backend.app.workers.registration > artifacts/clean-checkout/registration.log 2>&1 &
           uv run python -m backend.app.workers.processing > artifacts/clean-checkout/processing.log 2>&1 &
@@ -889,6 +948,7 @@ jobs:
             --retry 60 --retry-delay 1 --retry-all-errors http://127.0.0.1:5173/api/health/ready
           export CHECK_EMAIL='owner@example.test'
           export CHECK_PASSWORD='replace-with-a-long-local-password'
+          export CHECK_RECONSTRUCTION=1
           uv run python scripts/check_local_setup.py
       - name: Run the lint, type, and frontend checks
         run: |

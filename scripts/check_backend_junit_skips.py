@@ -18,6 +18,8 @@ _RUNTIME_TESTS = (
     "tests.integration.test_validation_runtime_integration::"
     "test_real_docker_runtime_validates_generated_react_project_profiles",
     "tests.integration.test_validation_runtime_integration::"
+    "test_real_docker_runtime_accepts_reconstructions_and_a_framed_repair",
+    "tests.integration.test_validation_runtime_integration::"
     "test_real_docker_runtime_isolates_concurrent_workspaces",
     "tests.integration.test_validation_runtime_integration::"
     "test_real_runtime_through_authenticated_broker_api",
@@ -135,7 +137,7 @@ def check_junit_report(path: Path, *, require_all_passed: bool = False) -> Accou
         or failed_count != 0
     ):
         errors.append(
-            "Dedicated-environment acceptance requires 6 passed, 0 skipped, and 0 failed; "
+            "Dedicated-environment acceptance requires 7 passed, 0 skipped, and 0 failed; "
             f"observed {passed_count} passed, {skipped_count} skipped, and {failed_count} failed."
         )
 
@@ -156,9 +158,9 @@ def render_summary(result: AccountabilityResult, *, require_all_passed: bool = F
         passed_note = "not dedicated-environment acceptance"
     elif result.errors:
         acceptance_status = "NOT ACCEPTED"
-        passed_note = "must equal six for dedicated-environment acceptance"
+        passed_note = "must equal seven for dedicated-environment acceptance"
     else:
-        acceptance_status = "PASS (6 passed, 0 skipped, 0 failed)"
+        acceptance_status = "PASS (7 passed, 0 skipped, 0 failed)"
         passed_note = "dedicated-environment acceptance criteria met"
     heading = (
         "## Dedicated validation acceptance"
@@ -168,11 +170,11 @@ def render_summary(result: AccountabilityResult, *, require_all_passed: bool = F
     lines = [
         heading,
         "",
-        "- Docker/broker infrastructure-dependent tests: **6**",
-        f"- Infrastructure-dependent tests skipped: **{result.skipped} of 6**",
-        f"- Approved skip reasons: **{len(result.approved_skip_categories)} of 6**",
-        f"- Passed outcomes: **{result.passed} of 6** ({passed_note})",
-        f"- Failed outcomes: **{result.failed} of 6**",
+        "- Docker/broker infrastructure-dependent tests: **7**",
+        f"- Infrastructure-dependent tests skipped: **{result.skipped} of 7**",
+        f"- Approved skip reasons: **{len(result.approved_skip_categories)} of 7**",
+        f"- Passed outcomes: **{result.passed} of 7** ({passed_note})",
+        f"- Failed outcomes: **{result.failed} of 7**",
         "- Skipped outcomes counted as passes: **0**",
         f"- Dedicated-environment acceptance: **{acceptance_status}**",
         f"- Skip accountability check: **{status}**",
@@ -200,7 +202,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument(
         "--require-all-passed",
         action="store_true",
-        help="Fail unless all six infrastructure-dependent tests passed without skips or failures.",
+        help="Fail unless all seven infrastructure-dependent tests ran and passed.",
     )
     args = parser.parse_args(argv)
 

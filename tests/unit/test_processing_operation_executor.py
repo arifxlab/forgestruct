@@ -75,8 +75,15 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureDisposition,
     ProcessingFailureLeaseLostError,
     ProcessingFailureResult,
+    _validate_failure_input,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
+from backend.app.services.reconstruction_generation import ReconstructionSourceRejectedError
+from backend.app.services.reconstruction_validation import (
+    ReconstructionValidationIncompleteError,
+    ReconstructionValidationInputError,
+    ReconstructionValidationUnavailableError,
+)
 from backend.app.services.registered_transformation import RegisteredTransformationResult
 from backend.app.services.transformation_adapters import (
     TransformationAdapterError,
@@ -524,6 +531,57 @@ def test_docx_failure_classification_uses_safe_stable_codes(
     assert actual_disposition == disposition
     assert actual_code == error_code
     assert str(error) not in public_message
+
+
+@pytest.mark.parametrize(
+    ("operation_type", "error", "disposition", "error_code"),
+    [
+        (
+            ProcessingOperationType.RECONSTRUCTION_GENERATION,
+            # The name of an uploaded file can be long, and can look like a credential.
+            ReconstructionSourceRejectedError(
+                "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED", "password=" + "x" * 900
+            ),
+            ProcessingFailureDisposition.PERMANENT,
+            "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED",
+        ),
+        (
+            ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+            ReconstructionValidationInputError("too large"),
+            ProcessingFailureDisposition.PERMANENT,
+            "GENERATED_VALIDATION_INPUT_INVALID",
+        ),
+        (
+            ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+            ReconstructionValidationUnavailableError("no broker"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "GENERATED_VALIDATION_BROKER_UNAVAILABLE",
+        ),
+        (
+            ProcessingOperationType.RECONSTRUCTION_VALIDATION,
+            ReconstructionValidationIncompleteError("timed out"),
+            ProcessingFailureDisposition.RETRYABLE,
+            "GENERATED_VALIDATION_INCOMPLETE",
+        ),
+    ],
+)
+def test_reconstruction_failures_name_their_cause_and_retry_only_if_that_can_help(
+    operation_type: ProcessingOperationType,
+    error: Exception,
+    disposition: ProcessingFailureDisposition,
+    error_code: str,
+) -> None:
+    actual_disposition, actual_code, message = executor_module._classify_failure(
+        error, operation_type
+    )
+
+    assert (actual_disposition, actual_code) == (disposition, error_code)
+    assert _validate_failure_input(
+        disposition=actual_disposition,
+        error_code=actual_code,
+        error_message=message,
+        max_attempts=8,
+    ) == (error_code, message)
 
 
 @pytest.mark.parametrize(
