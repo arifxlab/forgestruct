@@ -460,7 +460,12 @@ def _classify_failure(
         )
     if operation_type == ProcessingOperationType.RECONSTRUCTION_GENERATION:
         if isinstance(error, ReconstructionSourceRejectedError):
-            return (ProcessingFailureDisposition.PERMANENT, error.error_code, str(error))
+            # The run shows the full reason. It can name uploaded files, so it is not repeated here.
+            return (
+                ProcessingFailureDisposition.PERMANENT,
+                error.error_code,
+                "ForgeStruct cannot rebuild this source. The reconstruction run shows the reason.",
+            )
         if isinstance(error, (ReconstructionGenerationError, ReconstructionInventoryError)):
             return (
                 ProcessingFailureDisposition.PERMANENT,

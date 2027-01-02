@@ -75,6 +75,7 @@ from backend.app.services.processing_operation_failure import (
     ProcessingFailureDisposition,
     ProcessingFailureLeaseLostError,
     ProcessingFailureResult,
+    _validate_failure_input,
 )
 from backend.app.services.processing_operation_lease import ProcessingLeaseLostError
 from backend.app.services.reconstruction_generation import ReconstructionSourceRejectedError
@@ -537,7 +538,10 @@ def test_docx_failure_classification_uses_safe_stable_codes(
     [
         (
             ProcessingOperationType.RECONSTRUCTION_GENERATION,
-            ReconstructionSourceRejectedError("GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED", "257"),
+            # The name of an uploaded file can be long, and can look like a credential.
+            ReconstructionSourceRejectedError(
+                "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED", "password=" + "x" * 900
+            ),
             ProcessingFailureDisposition.PERMANENT,
             "GENERATED_PROJECT_FILE_COUNT_LIMIT_EXCEEDED",
         ),
@@ -567,11 +571,17 @@ def test_reconstruction_failures_name_their_cause_and_retry_only_if_that_can_hel
     disposition: ProcessingFailureDisposition,
     error_code: str,
 ) -> None:
-    actual_disposition, actual_code, _message = executor_module._classify_failure(
+    actual_disposition, actual_code, message = executor_module._classify_failure(
         error, operation_type
     )
 
     assert (actual_disposition, actual_code) == (disposition, error_code)
+    assert _validate_failure_input(
+        disposition=actual_disposition,
+        error_code=actual_code,
+        error_message=message,
+        max_attempts=8,
+    ) == (error_code, message)
 
 
 @pytest.mark.parametrize(
